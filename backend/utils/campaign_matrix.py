@@ -102,7 +102,8 @@ def summarize(directory):
     signatures = {r["experiment_sha256"] for _, r in records}
     if len(signatures) != 1:
         raise ValueError("Matrix mixes different evaluation or agenda implementations.")
-    settings = {tuple(r[k] for k in MATCH_FIELDS if k not in {"fixture_sha256", "rules_seed"}) for _, r in records}
+    keys = [k for k in MATCH_FIELDS if k not in {"fixture_sha256", "rules_seed"}]
+    settings = {tuple(r[k] for k in keys) for _, r in records}
     if len(settings) != 1:
         raise ValueError("Matrix mixes model configurations.")
     groups = {}
@@ -178,6 +179,9 @@ def summarize(directory):
             attempts.append({"report": path.name, "sha256": sha256(raw).hexdigest(), "status": partial["status"],
                              "finished_interactions": len(partial["steps"]), "error": partial.get("error")})
     return {"runs": len(records), "experiment_sha256": signatures.pop(), "interrupted_attempts": attempts,
+            "conditions": {**dict(zip(keys, settings.pop())), "rules_seeds": list(SEEDS),
+                           "fixtures": {c[0]: r["fixture_sha256"] for c, r in records},
+                           "proposals": {c[4].name: r["proposal_sha256"] for c, r in records if c[4]}},
             "role_preflight_retries": {cell[-1].name: json.loads(sidecar.read_bytes())
                                        for cell, _ in records if (sidecar := cell[-1].with_suffix(".local-retries.json")).exists()},
             "interactions": sum(len(r["steps"]) for _, r in records), "by_scenario_and_arm": groups,
