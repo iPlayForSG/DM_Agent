@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Annotated, Literal, TYPE_CHECKING
 from uuid import uuid4
 
@@ -103,7 +104,7 @@ class CampaignWorld(WorldModel):
             raise ValueError("World entry does not exist.")
         return self.entries[entry_id]
 
-    def context(self, user_input: str, max_chars: int) -> str:
+    def context(self, user_input: str, max_chars: int, *, separate_active_clocks: bool = False) -> str:
         # 优先取本回合点名的人物/地点，然后补近期事实。预算不足时跳过整条，避免半截秘密被误读。
         query = user_input.casefold()
         mentioned = {
@@ -118,6 +119,8 @@ class CampaignWorld(WorldModel):
         lines = []
         remaining = max_chars
         for entry_id, entry in ordered:
+            if separate_active_clocks and isinstance(entry.fact, Clock) and entry.progress < entry.fact.segments:
+                continue
             line = json.dumps({entry_id: entry.model_dump(exclude_none=True)}, ensure_ascii=False)
             if len(line) + 1 <= remaining:
                 lines.append(line)
@@ -164,18 +167,84 @@ class RecordWorldEntry(WorldModel):
         )
 
 
+def clock_event_excerpt(event) -> str:
+    if event.type == "world_updated" and event.payload.get("discovery_published"):
+        return event.content
+    if (event.payload.get("visibility") == "hidden" or event.payload.get("turn_status") in {"failed", "rules_feedback"}
+            or event.payload.get("adventure_id")):
+        return ""
+    if event.type in {"assistant_response", "skill_check", "search_recorded", "evidence_recorded", "time_advanced",
+                      "scene_changed", "attack_resolved", "spell_cast", "item_used", "encounter_ended", "encounter_started",
+                      "inventory_item_added", "log_entry", "chapter_recorded", "major_experience_recorded"}:
+        return event.content.strip() or event.summary.strip()
+    return ""
+
+
+def clock_sources(state: GameState):
+    """最近一个已结束回合与当前回合可核对的事件，排除玩家意图、隐藏和失败收据。"""
+    actions = 0
+    sources = []
+    for event in reversed(state.timeline):
+        if event.type == "player_action":
+            actions += 1
+            if actions >= 2:
+                break
+            continue
+        if clock_event_excerpt(event):
+            sources.append(event)
+    return sources
+
+
+def agenda_context(state: GameState, *, can_advance: bool = True) -> str:
+    clocks = [(key, entry) for key, entry in state.world.entries.items()
+              if isinstance(entry.fact, Clock) and entry.progress < entry.fact.segments]
+    if not clocks:
+        return ""
+    # 所有活跃时钟都参与核查，与其他世界条目的相关性排序、篇幅预算独立。
+    lines = ["DM 私有议程：在最终叙述前逐项核查时钟。"]
+    if can_advance:
+        lines.append("只在触发事件已经发生时串行调用 advance_world_clock。传实际旧刻度、具体 basis 与清单或成功工具"
+                     "返回的 source_event_id（逐字 source_quote 可选）。没有来源就暂缓；不得把工具调用 ID 或玩家意图当成事件。"
+                     "一次事件每个时钟仅计一次。")
+    else:
+        lines.append("本次阶段/意图没有时钟写权限，仅供 DM 了解局势。")
+    events = clock_sources(state)[:6]
+    for key, entry in clocks:
+        # 字词重合只帮助寻找证据，是否真的符合触发条件仍由 DM 判断。
+        terms = set(re.findall(r"(?=([\u4e00-\u9fff]{2}))|([a-z]{3,})", entry.fact.trigger.lower()))
+        words = {a or b for a, b in terms} - {"每次", "完成", "一次", "一格", "推进", "之后", "队伍"}
+        used = {e.payload.get("source_event_id") for e in state.timeline if e.payload.get("clock_id") == key}
+        matches = [e.event_id for e in events if e.event_id not in used
+                   and any(word in clock_event_excerpt(e).lower() for word in words)]
+        lines.append(f"- {key} | {entry.fact.title} | {entry.progress}/{entry.fact.segments} | {entry.fact.trigger}"
+                     f" | 待核对：{', '.join(matches) or '无词面匹配，可核对新的工具收据'}")
+    lines.append("近期可核对事件（ID 与原文）：")
+    for event in events:
+        lines.append(f"- {event.event_id} | {clock_event_excerpt(event)[:650]}")
+    return "\n".join(lines)
+
+
 class AdvanceWorldClock(WorldModel):
-    """Advance a clock after its fictional trigger occurs. Supply the observed starting progress to prevent duplicate advances."""
+    """Advance a clock after its fictional trigger occurs. Use the observed starting progress. Cite the source_event_id from the agenda or a successful tool's clock_evidence; source_quote optionally selects an exact passage."""
 
     entry_id: WorldID
     expected_progress: int = Field(ge=0, le=23)
     steps: int = Field(ge=1, le=24)
     basis: Note
+    source_event_id: Title | None = None
+    source_quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=240)] | None = None
 
     def apply(self, state: GameState) -> WorldEntry:
         entry = state.world.require(self.entry_id)
         if not isinstance(entry.fact, Clock) or entry.progress != self.expected_progress:
             raise ValueError("Clock kind or expected progress does not match.")
+        if self.source_event_id or self.source_quote:
+            source = next((event for event in clock_sources(state) if event.event_id == self.source_event_id), None)
+            if not source or (self.source_quote and self.source_quote not in clock_event_excerpt(source)):
+                raise ValueError("Cite an exact quote from an eligible recent event.")
+            if any(event.type == "world_updated" and event.payload.get("clock_id") == self.entry_id
+                   and event.payload.get("source_event_id") == self.source_event_id for event in state.timeline):
+                raise ValueError("This event has already advanced this clock.")
         progress = self.expected_progress + self.steps
         if progress > entry.fact.segments:
             raise ValueError("Advance exceeds the clock size.")

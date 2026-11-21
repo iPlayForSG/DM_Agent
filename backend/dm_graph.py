@@ -21,7 +21,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command, interrupt
 from adventure_service import build_ai_adventure_prompt, parse_generated_adventure
-from agent_tools import AgentToolExecution, AgentToolService
+from agent_tools import AgentToolExecution, AgentToolService, merge_patch
 from agents.game_master import GameMasterAgent
 from agents.specs import AgentRole
 from game_logic import GameLogic
@@ -110,6 +110,7 @@ class DMGraphRunner(TurnPlanning, TurnContext, TurnValidation):
         self.checkpoint_db_path = ""
         self.checkpoint_warning = ""
         self.dm_agent: Optional[GameMasterAgent] = None
+        self.preparation = None
         self._checkpointer = self._create_checkpointer()
 
     @staticmethod
@@ -1314,6 +1315,30 @@ class DMGraphRunner(TurnPlanning, TurnContext, TurnValidation):
             ),
         }
 
+    def _stage_adventure_preparation(self, graph_state: DMGraphState) -> DMGraphState:
+        allowed = graph_state.get("allowed_tools", [])
+        if self.preparation is None or "record_world_entry" not in allowed:
+            return {}
+        if self.dm_agent is None or "record_world_entry" not in self.dm_agent.tool_names:
+            return {}
+        state = GameState.model_validate(graph_state["game_state"])
+        staged = self.preparation.stage(
+            state, lambda candidate, name, args: self._execute_single_tool(candidate, name, args, allowed)
+        )
+        if staged is None:
+            return {}
+        candidate, receipt, writes = staged
+        delta = dict(graph_state.get("state_delta", {}))
+        for write in writes:
+            delta = merge_patch(delta, write.state_patch)
+        # 一笔私有准备保留一次隐藏收据。逐条写入已通过 DM 的真实工具与阶段守卫，
+        # 将每条都写入聊天会挤掉最近的玩家对话。此处仍由 finalize_turn 决定提交。
+        return {
+            "game_state": candidate.model_dump(mode="json"),
+            "state_delta": delta,
+            "timeline_append": [*graph_state.get("timeline_append", []), receipt.model_dump(mode="json")],
+        }
+
     def _build_graph(self):
         self.dm_agent = GameMasterAgent(self)
         builder = StateGraph(DMGraphState)
@@ -1321,6 +1346,7 @@ class DMGraphRunner(TurnPlanning, TurnContext, TurnValidation):
         builder.add_node("input_gate", self._input_gate)
         builder.add_node("plan_turn", self._plan_turn)
         builder.add_node("route_phase", self._route_phase)
+        builder.add_node("stage_preparation", self._stage_adventure_preparation)
         builder.add_node("rules_context", self._retrieve_rules)
         builder.add_node("memory_context", self._prepare_context)
         builder.add_node("dm_agent", self.dm_agent.as_parent_node)
@@ -1329,7 +1355,8 @@ class DMGraphRunner(TurnPlanning, TurnContext, TurnValidation):
         builder.add_edge("prepare_turn", "input_gate")
         builder.add_edge("input_gate", "plan_turn")
         builder.add_edge("plan_turn", "route_phase")
-        builder.add_edge("route_phase", "rules_context")
+        builder.add_edge("route_phase", "stage_preparation")
+        builder.add_edge("stage_preparation", "rules_context")
         builder.add_edge("rules_context", "memory_context")
         # 阶段决定上下文和工具白名单，但 DM 的身份与叙事声音在整场战役中保持连续。
         builder.add_edge("memory_context", "dm_agent")

@@ -432,6 +432,8 @@ class CampaignFlowState(BaseModel):
     reply_max_chars: int = 0
     available_adventures: List[AdventureHook] = Field(default_factory=list)
     selected_adventure_id: Optional[str] = None
+    # 仅在新选择冒险时启用。旧档缺省关闭，后续普通回合或章末不会补写陌生设定。
+    preparation_enabled: bool = False
     setup_complete: bool = False
     current_chapter_number: int = 0
     current_chapter_title: str = ""

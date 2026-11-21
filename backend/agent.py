@@ -338,12 +338,13 @@ class DMAgent:
         self.dm_graph_runner.close()
 
     def _create_dm_graph_runner(self) -> DMGraphRunner:
+        from preparation_queue import PreparationQueue
         model_enabled = (
             bool(self.api_key and self.base_url and self.model_name)
             if self.model_provider == OPENAI_COMPATIBLE_PROVIDER
             else self.model_provider in SUPPORTED_MODEL_PROVIDERS
         )
-        return DMGraphRunner(
+        runner = DMGraphRunner(
             rag_engine=self.rag_engine,
             tool_service=self.tool_service,
             model_name=self.model_name,
@@ -355,6 +356,13 @@ class DMAgent:
             cli_timeout_s=self.cli_timeout_s,
             enable_model=model_enabled,
         )
+        runner.preparation = PreparationQueue()
+        return runner
+
+    def schedule_adventure_preparation(self, committed: GameState) -> None:
+        runner = self.dm_graph_runner
+        if runner.enable_model and runner.preparation is not None:
+            runner.preparation.schedule(committed, runner._create_model)
 
     def _apply_llm_environment(self) -> None:
         os.environ["LLM_PROVIDER"] = self.model_provider

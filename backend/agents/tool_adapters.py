@@ -10,7 +10,7 @@ from langgraph.types import Command
 from agent_tools import merge_patch
 from models import GameState
 from combat_flow import after_tool
-from world_state import WORLD_TOOLS
+from world_state import WORLD_TOOLS, Clock, clock_event_excerpt
 
 from .specs import AGENT_SPECS, AgentRole
 from .state import DMBrainState
@@ -134,6 +134,14 @@ class AgentToolFactory:
                 }
             ],
         }
+        if execution.ok and execution.timeline_event and any(
+            isinstance(entry.fact, Clock) and entry.progress < entry.fact.segments for entry in state.world.entries.values()
+        ):
+            excerpt = clock_event_excerpt(execution.timeline_event)
+            if excerpt:
+                # 新事件在回合开头的议程中还不存在。只给 DM 的工具消息附上真实 ID，供本轮后续写入引用。
+                execution.payload = {**execution.payload, "clock_evidence": {
+                    "source_event_id": execution.timeline_event.event_id, "text": excerpt[:650]}}
         tool_message = ToolMessage(
             content=self.runner._tool_message_content(execution),
             tool_call_id=runtime.tool_call_id or tool_name,

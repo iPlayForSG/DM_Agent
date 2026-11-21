@@ -71,7 +71,7 @@ Updated: 2026-11-19
 - [x] `npm run lint` — 0 errors, 0 warnings
 - [x] `npm run build` — Vite 生产构建通过
 - [x] `git diff --check` — 空白与格式检查通过
-- [ ] 真实浏览器交互实测 — 未验证（已在单元/构建层验证，建议在浏览器中预览新视觉效果）
+- [x] Playwright 实测生产构建：在临时游戏与角色目录建 1 级战士、开局选择冒险、使用真实 Codex DM 完成 3 次 SSE 回合、打开对话右侧的线索与编年、重写第 3 回合。重写完成后显示新行动，仍为第 3 回合。
 
 ## Remaining work
 

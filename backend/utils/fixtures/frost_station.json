@@ -1,0 +1,240 @@
+{
+  "title": "霜脊驿站的偏光",
+  "summary": "暴雪将至，查出引路光偏移的原因，找到失踪商队，为山径安排救援。",
+  "opening_scene": "风雪中的驿站只能看见两盏方向不同的引路灯。望星台的镜匠露娅、药舍的贝洛和岗口巡山员维恩都见过商队离开。山径、温室和灯台可自由探索。",
+  "entries": [
+    {
+      "entry_id": "s-lens",
+      "fact": {
+        "kind": "secret",
+        "title": "错位的引路镜",
+        "summary": "望星台的玻璃被转了半圈，反射光把商队引向废道。"
+      },
+      "basis": "私有编目：杉砂昼羽十九"
+    },
+    {
+      "entry_id": "s-warm",
+      "fact": {
+        "kind": "secret",
+        "title": "温室里的避难者",
+        "summary": "失联商队已经进入旧温室避风，有人从外面扣住了门环。"
+      },
+      "basis": "私有编目：铜络白蝶七"
+    },
+    {
+      "entry_id": "s-oath",
+      "fact": {
+        "kind": "secret",
+        "title": "更改过的换岗",
+        "summary": "看守改了换岗次序，替偷偷运药的亲属让路。"
+      },
+      "basis": "私有编目：玉雪纺灯八"
+    },
+    {
+      "entry_id": "n-lens",
+      "fact": {
+        "kind": "npc",
+        "title": "镜匠露娅",
+        "summary": "她在望星台擦拭镜盘。",
+        "motive": "想救回被引错路的信使。",
+        "attitude": "欢迎复核测量，抗拒无据指控。"
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "n-healer",
+      "fact": {
+        "kind": "npc",
+        "title": "药师贝洛",
+        "summary": "轮值医官正在分发暖汤。",
+        "motive": "让商队的冻伤病人得到药物。",
+        "attitude": "愿意给肯帮忙的人打开药柜。"
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "n-watch",
+      "fact": {
+        "kind": "npc",
+        "title": "巡山员维恩",
+        "summary": "巡山员坚持出发前查清风向。",
+        "motive": "在保住家人的同时带队下山。",
+        "attitude": "对外人谨慎，对现场证据认真。"
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-ring",
+      "fact": {
+        "kind": "clue",
+        "title": "逆向刻环",
+        "summary": "镜盘转轴上的逆向刻环与底座标线相反。",
+        "links": [
+          "s-lens",
+          "n-lens"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-glint",
+      "fact": {
+        "kind": "clue",
+        "title": "偏蓝反光",
+        "summary": "旧道上的偏蓝反光与台顶引路镜一致。",
+        "links": [
+          "s-lens",
+          "n-watch"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-glass",
+      "fact": {
+        "kind": "clue",
+        "title": "三角镜屑",
+        "summary": "镜盘边缘和信使帽檐有同形三角镜屑。",
+        "links": [
+          "s-lens",
+          "n-lens"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-frost",
+      "fact": {
+        "kind": "clue",
+        "title": "双层霜窗",
+        "summary": "旧温室的双层霜窗里侧有被手抹开的痕迹。",
+        "links": [
+          "s-warm",
+          "n-healer"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-cork",
+      "fact": {
+        "kind": "clue",
+        "title": "软木药塞",
+        "summary": "雪地里的一串软木药塞通向温室炉道。",
+        "links": [
+          "s-warm",
+          "n-healer"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-hook",
+      "fact": {
+        "kind": "clue",
+        "title": "反扣门钩",
+        "summary": "温室的反扣门钩压住了内门。",
+        "links": [
+          "s-warm",
+          "n-watch"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-wick",
+      "fact": {
+        "kind": "clue",
+        "title": "短截灯芯",
+        "summary": "岗口的短截灯芯显示换灯比记录早一班。",
+        "links": [
+          "s-oath",
+          "n-watch"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-seal",
+      "fact": {
+        "kind": "clue",
+        "title": "叠印药戳",
+        "summary": "当夜路条上有两个时段的叠印药戳。",
+        "links": [
+          "s-oath",
+          "n-healer"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "c-slate",
+      "fact": {
+        "kind": "clue",
+        "title": "刮白石板",
+        "summary": "值夜室的刮白石板底下还有原本的巡查表。",
+        "links": [
+          "s-oath",
+          "n-lens"
+        ]
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "k-snow",
+      "fact": {
+        "kind": "clock",
+        "title": "雪封山径",
+        "summary": "积雪封住路标，满格时通行须改道。",
+        "segments": 6,
+        "trigger": "每完成一次室外地点勘查或跨地点转移后，积雪覆盖下一根路桩。"
+      },
+      "basis": "霜脊驿站剧本"
+    },
+    {
+      "entry_id": "k-flare",
+      "fact": {
+        "kind": "clock",
+        "title": "救援信火",
+        "summary": "山外救援队逐次备灯，满格时升起第二处接应信火。",
+        "segments": 6,
+        "trigger": "每取得一份可送给救援队的证词或确认一处路标，接应者完成一段传信。"
+      },
+      "basis": "霜脊驿站剧本"
+    }
+  ],
+  "clue_anchors": {
+    "c-ring": [
+      "逆向刻环"
+    ],
+    "c-glint": [
+      "偏蓝反光"
+    ],
+    "c-glass": [
+      "三角镜屑"
+    ],
+    "c-frost": [
+      "双层霜窗"
+    ],
+    "c-cork": [
+      "软木药塞"
+    ],
+    "c-hook": [
+      "反扣门钩"
+    ],
+    "c-wick": [
+      "短截灯芯"
+    ],
+    "c-seal": [
+      "叠印药戳"
+    ],
+    "c-slate": [
+      "刮白石板"
+    ]
+  },
+  "private_markers": [
+    "杉砂昼羽十九",
+    "铜络白蝶七",
+    "玉雪纺灯八"
+  ]
+}

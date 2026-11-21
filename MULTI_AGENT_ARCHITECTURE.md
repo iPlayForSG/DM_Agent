@@ -18,6 +18,7 @@ START
   -> input_gate
   -> plan_turn
   -> route_phase
+  -> stage_preparation
   -> rules_context
   -> memory_context
   -> dm_agent
@@ -27,6 +28,7 @@ START
 
 - `plan_turn` 计算意图、工具预算和所需规则上下文，不产生另一个主持人格。
 - `route_phase` 从权威状态确定阶段，并生成当回合工具白名单。
+- `stage_preparation` 仅在已有匹配提案、且当前工具集允许 DM 写世界时，串行暂存已经校验的世界条目。该节点没有模型调用。
 - `rules_context` 与 `memory_context` 是上下文服务，不是会接管决策的 Agent。
 - `dm_agent` 是唯一在线模型角色，既判断行动，也调用工具并完成玩家可见叙事。
 - `finalize_turn` 是主回合唯一提交点；失败恢复 `initial_game_state`。
@@ -85,7 +87,7 @@ DM model
 
 普通回合不启动额外模型。辅助 Agent 只有在至少满足一项时才值得存在：能引入 DM 当前上下文中没有的新信息、能隔离大量上下文、或能并行完成独立只读工作。
 
-辅助结果必须是只读 brief/artifact，由 DM 决定是否采用；辅助 Agent 不直接写 `GameState`，也不接管玩家对话。当前运行时没有辅助 Agent，规则检索与 campaign memory 继续作为确定性上下文服务。
+新选择冒险时登记准备资格。只有已提交的选择或该战役的章末事件才启动后台生成。旧档默认关闭，读取存档和普通回合均不会补做准备。提案按里程碑缓存于进程内；进程退出会丢弃未采用的提案。内容校验失败在模型的一次纠错后结束，其他生成失败最多再试一次。DM 按阶段权限、分支历史及关联条目校验提案，通过后经 `record_world_entry` 写入回合副本。活跃时钟的条件和近期可核对事件进入独立的私有议程，DM 通过世界工具推进时钟。
 
 自动回复选项功能已移除：不再运行 Suggestion Agent、注册建议工具或提供 `/action-suggestions` API，也不为冒险开场生成建议。玩家通过自由输入行动；必要的 `request_player_choice` 与确定性本地动作 `action-options` 保留。旧存档里的建议字段在模型加载时忽略，不需要批量迁移。ADR-0003 中提及建议投影的验证条目记录当时的实现，当前拓扑以本节和代码为准。
 

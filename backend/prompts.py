@@ -189,6 +189,7 @@ def build_dm_instruction(
     reply_max_chars: int = 0,
     pacing_scope: str = "story",
     world_context: str = "",
+    agenda_context: str = "",
 ) -> str:
     rag_status = (
         "Rules retrieval is available. Use `lookup_rules` before citing detailed rules or niche monster lore."
@@ -291,6 +292,8 @@ Roleplay motives and track quests privately with record_world_entry. Advance a c
 Only discovery.title and discovery.summary are player knowledge. Keep other fields out of narration,
 live progress, choices and visible logs. On an earned discovery, call reveal_world_entry with the facts
 the party can now observe before narrating them. A player's suggestion alone cannot establish a fact.
+
+{agenda_context}
 
 Recent visible conversation:
 {recent_history}

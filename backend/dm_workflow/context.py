@@ -9,6 +9,7 @@ from combat_flow import narrative_scope
 from models import GameState
 from prompts import build_dm_instruction
 from dm_workflow.state import DMGraphState
+from world_state import agenda_context
 from dm_workflow.policies import RULE_TRIGGER_TERMS, SCENE_LABELS, PROMPT_CONTEXT_MAX_CHARS
 
 
@@ -390,7 +391,9 @@ class TurnContext:
         )
         instruction = build_dm_instruction(
             state_summary=state_summary,
-            world_context=state.world.context(graph_state.get("user_input", ""), PROMPT_CONTEXT_MAX_CHARS["world"]),
+            world_context=state.world.context(graph_state.get("user_input", ""), PROMPT_CONTEXT_MAX_CHARS["world"],
+                                              separate_active_clocks=True),
+            agenda_context=agenda_context(state, can_advance="advance_world_clock" in graph_state.get("allowed_tools", [])),
             recent_history=recent_history,
             campaign_memory=campaign_memory,
             rag_enabled=bool(self.rag_engine and self.rag_engine.is_ready()),

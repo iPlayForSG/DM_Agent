@@ -467,7 +467,21 @@ async def _execute_turn_and_save(
         },
         prune_from=base_message_index,
     )
+    if result.turn_status == "completed" and any(
+        event.type == "adventure_selected"
+        or (event.type == "chapter_recorded" and event.payload.get("status") == "completed")
+        for event in result.timeline_append
+    ):
+        _schedule_preparation(result.game_state)
     return result, mode
+
+
+def _schedule_preparation(committed: GameState) -> None:
+    if not committed.campaign.preparation_enabled:
+        return
+    schedule = getattr(agent, "schedule_adventure_preparation", None)
+    if schedule is not None:
+        schedule(committed)
 
 
 def classes_payload():
@@ -1364,6 +1378,8 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
         raise HTTPException(status_code=404, detail="Adventure option not found")
 
     state.campaign.selected_adventure_id = selected.adventure_id
+    if not base_snapshot.campaign.selected_adventure_id:
+        state.campaign.preparation_enabled = True
     state.campaign.phase = "exploration"
     state.campaign.setup_complete = True
     state.campaign.current_chapter_number = 1
@@ -1397,6 +1413,7 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
     )
     game_storage.save_turn(game_id, state, expected_version=base_snapshot.state_version,
                            snapshots={base_message_index: base_snapshot}, prune_from=base_message_index)
+    _schedule_preparation(state)
     return {
         "status": "selected",
         "adventure": selected.model_dump(mode="json"),

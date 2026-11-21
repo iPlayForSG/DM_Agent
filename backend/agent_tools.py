@@ -22,7 +22,7 @@ from storage import MonsterStorage
 from combat_feedback import attack_outcome_text, attack_damage_text
 from roll_capture import dice_context
 from pydantic import ValidationError
-from world_state import WORLD_WRITES, LookupWorldEntry
+from world_state import WORLD_WRITES, LookupWorldEntry, clock_event_excerpt, clock_sources
 
 
 def merge_patch(current: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -447,6 +447,16 @@ class AgentToolService:
             payload={"visibility": "hidden"},
             state_patch={"world": {"entries": {command.entry_id: serialized}}},
         )
+        if name == "advance_world_clock" and command.source_event_id:
+            source = next(e for e in clock_sources(state) if e.event_id == command.source_event_id)
+            evidence = {"clock_id": command.entry_id, "source_event_id": command.source_event_id,
+                        "source_quote": command.source_quote or clock_event_excerpt(source)[:240],
+                        "basis": command.basis, "trigger": entry.fact.trigger}
+            receipt.tool_result.payload.update(evidence)
+            receipt.timeline_event.payload.update(evidence)
+        if name == "reveal_world_entry":
+            receipt.timeline_event.payload["discovery_published"] = True
+            receipt.timeline_event.content = f"{entry.discovery.title}：{entry.discovery.summary}"
         # ToolMessage 可携带 DM 继续行动需要的信息，历史/时间线收据仅保留隐藏标记。
         receipt.payload = {"entry_id": command.entry_id, "entry": serialized}
         state.world.entries[command.entry_id] = entry
@@ -1884,6 +1894,7 @@ class AgentToolService:
         # 与 REST 的 select-adventure 保持同一套阶段推进，但不在这里写存档或聊天记录；
         # 主回合的 finalize_turn 才是唯一提交点。
         state.campaign.selected_adventure_id = selected.adventure_id
+        state.campaign.preparation_enabled = True
         state.campaign.phase = "exploration"
         state.campaign.setup_complete = True
         state.campaign.current_chapter_number = 1
@@ -1913,6 +1924,7 @@ class AgentToolService:
                 "campaign": {
                     "phase": state.campaign.phase,
                     "selected_adventure_id": state.campaign.selected_adventure_id,
+                    "preparation_enabled": True,
                     "setup_complete": state.campaign.setup_complete,
                     "current_chapter_number": state.campaign.current_chapter_number,
                     "current_chapter_title": state.campaign.current_chapter_title,

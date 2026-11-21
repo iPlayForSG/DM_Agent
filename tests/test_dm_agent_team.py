@@ -37,6 +37,7 @@ class DMAgentTeamTests(unittest.TestCase):
                 "input_gate",
                 "plan_turn",
                 "route_phase",
+                "stage_preparation",
                 "rules_context",
                 "memory_context",
                 "dm_agent",
