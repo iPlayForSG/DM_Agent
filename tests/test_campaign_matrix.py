@@ -40,6 +40,41 @@ class MatrixContractTests(unittest.TestCase):
             self.assertFalse(summary["acceptance"]["fog_ferry"]["free_two_supported_clocks_every_run"])
             self.assertTrue(summary["acceptance"]["frost_station"]["free_two_supported_clocks_every_run"])
             self.assertIsNone(summary["acceptance"]["fog_ferry"]["free_public_clue_payoff_at_least_authored"])
+            unavailable = cells[0][-1]
+            lost = json.loads(unavailable.read_bytes())
+            lost["status"] = "judge_unavailable"
+            lost["followthrough_judgment"].update(status="unavailable", named_clue_candidates=2,
+                                                 eligible_public_clues=3, paid_public_clues=None, supported_clock_advances=None)
+            unavailable.write_text(json.dumps(lost), encoding="utf-8")
+            partial = matrix.summarize(root)["by_scenario_and_arm"]["fog_ferry/authored"]
+            self.assertEqual(partial["missing_followthrough_judgments"], 1)
+            self.assertEqual(partial["runs_meeting_two_clocks_bounds"], [8, 9])
+            self.assertEqual(partial["paid_public_clues_bounds"], [0, 2])
+            self.assertIsNone(partial["public_clue_payoff_rate"])
+            archived = unavailable.with_suffix(".attempt-1.json")
+            archived.write_text(json.dumps({"status": "failed", "steps": [{}], "error": {"type": "TimeoutExpired"}}), encoding="utf-8")
+            archived.with_suffix(".local-retries.json").write_text("{}", encoding="utf-8")
+            attempts = matrix.summarize(root)["interrupted_attempts"]
+            self.assertEqual([a["report"] for a in attempts], [archived.name])
+            self.assertEqual(attempts[0]["finished_interactions"], 1)
             cells[0][-1].unlink()
             with self.assertRaises(FileNotFoundError):
                 matrix.summarize(root)
+
+    def test_role_recovery_only_retries_local_inspection_with_the_same_input(self):
+        import subprocess
+        from unittest.mock import Mock, patch
+        from utils.campaign_recovery_cell import BeforeRequestRetry
+        err = subprocess.TimeoutExpired(["codex", "mcp", "list", "--json"], 10)
+        model = Mock()
+        model.invoke.side_effect = [err, "answer"]
+        wrapped = BeforeRequestRetry(model)
+        messages = ["synthetic"]
+        with patch("utils.campaign_recovery_cell.time.sleep"):
+            self.assertEqual(wrapped.invoke(messages), "answer")
+            self.assertTrue(all(call.args[0] is messages for call in model.invoke.call_args_list))
+            self.assertEqual(wrapped.preflight_timeouts, 1)
+            model.invoke.side_effect = subprocess.TimeoutExpired(["codex", "app-server"], 10)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                wrapped.invoke(messages)
+            self.assertEqual(wrapped.preflight_timeouts, 1)

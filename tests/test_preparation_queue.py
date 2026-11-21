@@ -154,6 +154,8 @@ class PreparationLifecycleTests(unittest.TestCase):
         from test_main_streaming import FakeStorage
         self.state.turn_number = 40
         raw = self.state.model_dump(mode="json")
+        raw["schema_version"] = 4
+        raw.pop("world")
         del raw["campaign"]["preparation_enabled"]
         store = FakeStorage(type(self.state).model_validate(raw))
         chapter = AIMessage(content="", tool_calls=[{
