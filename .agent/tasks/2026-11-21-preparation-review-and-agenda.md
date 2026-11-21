@@ -26,5 +26,5 @@ Updated: 2026-11-21
 
 ## Validation / Remaining work / Resume instructions
 
-- 完整 unittest 523 项，522 通过、1 跳过。前端 31 项 Node 测试通过。已核对审查者的两个复现脚本、完整组装的 DM 提示和新的同轮引用路径。四步真实冒烟有 3 次成功引用、3 次裁判认可，冒烟未计入正式矩阵。
+- 完整 unittest 524 项，523 通过、1 跳过；包括 GET 对旧待选存档只补公开候选项且不改存档版本。前端 31 项 Node 测试、build 和 lint 通过。已核对两个复现脚本、完整组装的 DM 提示和同轮引用路径。四步真实冒烟有 3 次成功引用、3 次裁判认可，冒烟未计入正式矩阵。
 - 正式报告写入 `backend/runtime-logs/prep-review-v2/`。先检查已完成格数，再使用 `backend/utils/campaign_matrix.py` 在同一目录继续。首批 8 路并发时内存紧张，后续降低并发。只有正式矩阵完整才发布总体结论。不要用手写名称锚判断自由准备的线索质量。

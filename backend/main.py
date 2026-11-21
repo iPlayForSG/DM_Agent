@@ -996,7 +996,7 @@ def action_options_payload(state: GameState):
     }
 
 
-def ensure_adventure_generation_option(state: GameState) -> bool:
+def ensure_adventure_generation_option(state: GameState | PlayerGameSnapshot) -> bool:
     if state.campaign.phase != "adventure_selection" or state.campaign.selected_adventure_id:
         return False
 
@@ -1264,9 +1264,11 @@ async def get_game_state(game_id: str) -> PlayerGameSnapshot:
     state = game_storage.load_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
-    if not state.pending_turn and ensure_adventure_generation_option(state):
-        game_storage.save_game(game_id, state)
-    return PlayerGameSnapshot.model_validate(player_payload(state.model_dump(mode="json")))
+    snapshot = PlayerGameSnapshot.model_validate(player_payload(state.model_dump(mode="json")))
+    if not snapshot.pending_turn:
+        # 旧建局存档的 AI 候选项是界面入口。打开页面只补公开快照，避免 GET 改变存档版本。
+        ensure_adventure_generation_option(snapshot)
+    return snapshot
 
 
 @app.post("/api/v1/games/{game_id}/delete")

@@ -181,6 +181,21 @@ class PreparationLifecycleTests(unittest.TestCase):
             self.assertEqual(client.get("/api/v1/games/" + self.state.game_id).status_code, 200)
             schedule.assert_not_called()
 
+    def test_legacy_selection_option_is_projected_without_saving(self):
+        import main as api
+        from adventure_service import AI_GENERATED_ADVENTURE_ID
+        from fastapi.testclient import TestClient
+        from test_main_streaming import FakeStorage
+        self.state.campaign.selected_adventure_id = None
+        self.state.campaign.phase = "adventure_selection"
+        before = self.state.model_dump(mode="json")
+        store = FakeStorage(self.state)
+        with patch.object(api, "game_storage", store), patch.object(store, "save_game") as save, TestClient(api.app) as client:
+            body = client.get("/api/v1/games/" + self.state.game_id).json()
+            self.assertIn(AI_GENERATED_ADVENTURE_ID, [h["adventure_id"] for h in body["campaign"]["available_adventures"]])
+            self.assertEqual(self.state.model_dump(mode="json"), before)
+            save.assert_not_called()
+
     def test_retry_limit_is_per_milestone(self):
         self.state.campaign.preparation_enabled = True
         async def check(exc, expected):
