@@ -6,8 +6,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 os.environ.setdefault("LANGGRAPH_CHECKPOINT_MODE", "memory")
 
 from agent_tools import AgentToolService
-from agents.specs import PHASE_CAPABILITY_TOOL_NAMES
-from dm_graph import LANGGRAPH_TOOL_SCHEMAS, PHASE_POLICIES
+from dm_tools import PHASE_TOOLS as PHASE_CAPABILITY_TOOL_NAMES
+from dm_tools import TOOL_SPECS
 from encounter_math import (
     MAX_CHARACTER_LEVEL,
     TIER_ABSURD,
@@ -23,7 +23,6 @@ from encounter_math import (
 from models import GameState
 from rules_catalog import RuleCatalog
 from storage import MonsterStorage
-from tool_registry import ToolRegistry
 
 
 def build_service() -> AgentToolService:
@@ -281,23 +280,14 @@ class EncounterMathToolTests(unittest.TestCase):
 class EncounterMathRegistrationTests(unittest.TestCase):
     NEW_TOOLS = ("estimate_encounter_difficulty", "estimate_monster_cr")
 
-    def test_tools_are_registered_as_read_only_across_play_phases(self) -> None:
-        schema_names = {str(schema.get("name") or "") for schema in LANGGRAPH_TOOL_SCHEMAS}
-        registry = ToolRegistry.from_schemas(LANGGRAPH_TOOL_SCHEMAS)
+    def test_tools_are_registered_across_play_phases(self) -> None:
         service = build_service()
 
         for tool_name in self.NEW_TOOLS:
-            self.assertIn(tool_name, schema_names)
+            self.assertIn(tool_name, TOOL_SPECS)
             self.assertTrue(callable(getattr(service, tool_name, None)))
-            contract = registry.get(tool_name)
-            self.assertIsNotNone(contract)
-            self.assertEqual(contract.side_effect, "read")
-            self.assertFalse(contract.requires_confirmation)
-            self.assertFalse(contract.needs_active_encounter)
-
             for phase in ("exploration", "combat", "downtime"):
                 self.assertIn(tool_name, PHASE_CAPABILITY_TOOL_NAMES[phase])
-                self.assertIn(tool_name, PHASE_POLICIES[phase]["tools"])
             self.assertNotIn(tool_name, PHASE_CAPABILITY_TOOL_NAMES["party_creation"])
 
 

@@ -184,6 +184,12 @@ class Character(BaseModel):
     hp_max: int = 10
     temp_hp: int = 0
     temp_hp_source: str = ""
+    hit_die_size: int = 8
+    hit_dice_remaining: Optional[int] = None
+    exhaustion_level: int = Field(default=0, ge=0, le=6)
+    death_save_successes: int = Field(default=0, ge=0, le=3)
+    death_save_failures: int = Field(default=0, ge=0, le=3)
+    is_stable: bool = False
     ac: int = 10
     speed: int = 30
     initiative_bonus: int = 0
@@ -234,6 +240,17 @@ class Character(BaseModel):
                 for item_id, quantity in data["custom_purchase_items"].items()
             ]
         data["character_id"] = data.get("character_id") or stable_id("char", data.get("name", "character"))
+        if "hit_die_size" not in data or not data.get("hit_die_size"):
+            class_key = str(data.get("class_name") or "").strip()
+            hit_dice_by_class = {
+                "Barbarian": 12, "野蛮人": 12,
+                "Fighter": 10, "战士": 10, "Paladin": 10, "圣武士": 10, "Ranger": 10, "游侠": 10,
+                "Sorcerer": 6, "术士": 6, "Wizard": 6, "法师": 6,
+            }
+            data["hit_die_size"] = hit_dice_by_class.get(class_key, 8)
+        if data.get("hit_dice_remaining") is None:
+            level_val = data.get("level", 1)
+            data["hit_dice_remaining"] = int(level_val) if isinstance(level_val, int) and level_val >= 1 else 1
         from money import migrate_character_money
         return migrate_character_money(data)
 
@@ -355,12 +372,20 @@ class MonsterTemplate(BaseModel):
 
 
 class AdventureHook(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     adventure_id: str = ""
     title: str
     summary: str
-    tone: str = "grim"
-    difficulty: str = "medium"
+    tone: str = "剑湾奇幻"
+    difficulty: str = "中等"
     opening_scene: str = ""
+    scale: Literal["small", "medium", "large", "improv"] = "small"
+    scale_label: str = "短篇模组"
+    recommended_levels: str = "1-2 级"
+    estimated_chapters: str = "1-2 章"
+    setting: str = "剑湾北地"
+    tags: List[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -438,6 +463,9 @@ class CampaignFlowState(BaseModel):
     current_chapter_number: int = 0
     current_chapter_title: str = ""
     current_chapter_summary: str = ""
+    current_location: str = ""
+    active_objectives: List[str] = Field(default_factory=list)
+    chronicle_entries: List[Dict[str, Any]] = Field(default_factory=list)
     completed_chapters: List[ChapterRecord] = Field(default_factory=list)
 
     def selected_adventure(self) -> Optional[AdventureHook]:
@@ -485,6 +513,12 @@ class Combatant(BaseModel):
     hp_max: int = 10
     temp_hp: int = 0
     temp_hp_source: str = ""
+    hit_die_size: int = 8
+    hit_dice_remaining: Optional[int] = None
+    exhaustion_level: int = Field(default=0, ge=0, le=6)
+    death_save_successes: int = Field(default=0, ge=0, le=3)
+    death_save_failures: int = Field(default=0, ge=0, le=3)
+    is_stable: bool = False
     ac: int = 10
     initiative_bonus: int = 0
     initiative: Optional[int] = None
@@ -603,42 +637,11 @@ class PendingTurnState(BaseModel):
         }
 
 
-class TurnIntent(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    turn_type: str = "conversation"
-    reason: str = ""
-    phase: str = ""
-    scene: str = ""
-    risk_level: str = "low"
-    needs_rules: bool = False
-    rag_intent: str = "none"
-    rag_reason: str = ""
-    focus_terms: List[str] = Field(default_factory=list)
-    action_terms: List[str] = Field(default_factory=list)
-    matched_spells: List[str] = Field(default_factory=list)
-    suggested_tools: List[str] = Field(default_factory=list)
-    requires_confirmation: bool = False
-    # 意图来源只解释能力路由；它不是世界事实，也不能绕过确定性工具。
-    intent_source: str = "deterministic"
-    intent_tags: List[str] = Field(default_factory=list)
-
-
 class NodeTrace(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     node_name: str = ""
     status: str = "completed"
-    summary: str = ""
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-
-class ValidationIssue(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    validator: str = ""
-    severity: str = "info"
-    action: str = "noted"
     summary: str = ""
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
@@ -653,17 +656,11 @@ class TurnTrace(BaseModel):
     thread_id: str = ""
     phase: str = ""
     scene: str = ""
-    turn_intent: Optional[TurnIntent] = None
-    turn_profile: str = ""
     tool_round_limit: int = 0
     user_input: str = ""
     response: str = ""
-    input_warnings: List[str] = Field(default_factory=list)
     pending_input: Dict[str, Any] = Field(default_factory=dict)
-    suggested_tools: List[str] = Field(default_factory=list)
     allowed_tools: List[str] = Field(default_factory=list)
-    validation_notes: List[str] = Field(default_factory=list)
-    validation_issues: List[ValidationIssue] = Field(default_factory=list)
     tool_results: List[ToolResult] = Field(default_factory=list)
     rag_metadata: Dict[str, Any] = Field(default_factory=dict)
     state_delta: Dict[str, Any] = Field(default_factory=dict)
@@ -897,6 +894,8 @@ class GameState(GameSnapshotFields):
 
 
 class TurnResult(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     # This mirrors the full post-turn payload returned to the frontend.
     response: str
     roll_records: List[RollRecord] = Field(default_factory=list)
@@ -909,7 +908,5 @@ class TurnResult(BaseModel):
     timeline_append: List[SessionEvent] = Field(default_factory=list)
     tool_results: List[ToolResult] = Field(default_factory=list)
     rag_metadata: Dict[str, Any] = Field(default_factory=dict)
-    input_warnings: List[str] = Field(default_factory=list)
-    validation_issues: List[ValidationIssue] = Field(default_factory=list)
     state_delta: Dict[str, Any] = Field(default_factory=dict)
     game_state: GameState

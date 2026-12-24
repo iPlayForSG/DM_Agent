@@ -7,10 +7,21 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from turn_stream import remaining_turn_seconds
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence
+
+_had_transformers = "transformers" in sys.modules
+if not _had_transformers:
+    # Prevent langchain_core's unused GPT2TokenizerFast fallback probe from loading ~850MB transformers+torch.
+    sys.modules["transformers"] = None  # type: ignore[assignment]
+try:
+    import langchain_core.language_models.base  # noqa: F401
+finally:
+    if not _had_transformers and sys.modules.get("transformers") is None:
+        sys.modules.pop("transformers", None)
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, message_chunk_to_message
@@ -20,16 +31,21 @@ from pydantic import Field
 
 
 OPENAI_COMPATIBLE_PROVIDER = "openai-compatible"
+INVALID_TOOL_ARGS_KEY = "__args_json_error__"
 CLAUDE_CODE_PROVIDER = "claude-code"
 CODEX_CLI_PROVIDER = "codex-cli"
+GEMINI_CLI_PROVIDER = "gemini-cli"
+OPENCODE_CLI_PROVIDER = "opencode-cli"
 DEFAULT_MODEL_PROVIDER = CODEX_CLI_PROVIDER
 DEFAULT_CODEX_MODEL = "gpt-5.6-terra"
 DEFAULT_CODEX_REASONING_EFFORT = "high"
 CODEX_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 SUPPORTED_MODEL_PROVIDERS = (
     OPENAI_COMPATIBLE_PROVIDER,
-    CLAUDE_CODE_PROVIDER,
     CODEX_CLI_PROVIDER,
+    CLAUDE_CODE_PROVIDER,
+    GEMINI_CLI_PROVIDER,
+    OPENCODE_CLI_PROVIDER,
 )
 
 CLI_RESPONSE_SCHEMA: Dict[str, Any] = {
@@ -60,6 +76,10 @@ def default_cli_command(provider: str) -> str:
         return "claude"
     if provider == CODEX_CLI_PROVIDER:
         return "codex"
+    if provider == GEMINI_CLI_PROVIDER:
+        return "gemini"
+    if provider == OPENCODE_CLI_PROVIDER:
+        return "opencode"
     return ""
 
 
@@ -131,6 +151,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
     model_name: str = ""
     reasoning_effort: str = ""
     timeout_s: int = Field(default=300, ge=10, le=1800)
+    reuse_codex_session: bool = True
 
     @property
     def _llm_type(self) -> str:
@@ -181,6 +202,10 @@ class CodingAgentCLIChatModel(BaseChatModel):
 
         tools = list(kwargs.get("tools") or [])
         prompt = self._build_prompt(messages, tools, kwargs.get("tool_choice"))
+        cli_env = dict(os.environ)
+        for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE", "LLM_PROFILES_B64"):
+            cli_env.pop(key, None)
+        cli_env["NO_COLOR"] = "1"
         with tempfile.TemporaryDirectory(prefix="dm-agent-cli-") as temp_dir:
             command = self._build_command(executable, Path(temp_dir))
             completed = subprocess.run(
@@ -193,7 +218,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 cwd=temp_dir,
                 timeout=remaining_turn_seconds(self.timeout_s),
                 check=False,
-                env={**os.environ, "NO_COLOR": "1"},
+                env=cli_env,
             )
         if completed.returncode != 0:
             detail = self._safe_error_detail(completed.stderr or completed.stdout or "unknown CLI error")
@@ -307,9 +332,20 @@ class CodingAgentCLIChatModel(BaseChatModel):
 
     def _iter_codex_json_events(self, executable: str, prompt: str) -> Iterator[Dict[str, Any]]:
         from codex_transport import stream_codex_events, TransientModelConnectionError
+        reuse = (
+            self.reuse_codex_session
+            and os.getenv("CODEX_APP_SERVER_REUSE", "1").strip().lower() not in {"0", "false", "no"}
+        )
         try:
-            yield from stream_codex_events(executable, prompt, schema=CLI_RESPONSE_SCHEMA,
-                                           model=self.model_name, effort=self.reasoning_effort, timeout_s=remaining_turn_seconds(self.timeout_s))
+            yield from stream_codex_events(
+                executable,
+                prompt,
+                schema=CLI_RESPONSE_SCHEMA,
+                model=self.model_name,
+                effort=self.reasoning_effort,
+                timeout_s=remaining_turn_seconds(self.timeout_s),
+                reuse_session=reuse,
+            )
         except TransientModelConnectionError:
             raise
         except RuntimeError as exc:
@@ -341,15 +377,36 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 continue
             raw_args = item.get("args_json", item.get("args", {}))
             if isinstance(raw_args, str):
-                try:
-                    raw_args = json.loads(raw_args)
-                except json.JSONDecodeError:
-                    raw_args = {}
+                stripped = raw_args.strip()
+                if not stripped:
+                    parsed_args: Dict[str, Any] = {}
+                else:
+                    try:
+                        loaded = json.loads(stripped)
+                    except json.JSONDecodeError as exc:
+                        parsed_args = {
+                            INVALID_TOOL_ARGS_KEY: f"args_json 不是合法 JSON（{exc.msg}，位置 {exc.pos}），请修正引号转义后重新调用。"
+                        }
+                    else:
+                        if isinstance(loaded, dict):
+                            parsed_args = loaded
+                        else:
+                            parsed_args = {
+                                INVALID_TOOL_ARGS_KEY: f"args_json 必须反序列化为 JSON 对象，实际得到 {type(loaded).__name__}。"
+                            }
+            elif isinstance(raw_args, dict):
+                parsed_args = dict(raw_args)
+            elif raw_args is None:
+                parsed_args = {}
+            else:
+                parsed_args = {
+                    INVALID_TOOL_ARGS_KEY: f"工具参数必须是 JSON 对象，实际得到 {type(raw_args).__name__}。"
+                }
             tool_calls.append(
                 {
                     "id": str(item.get("id") or f"cli-call-{index + 1}"),
                     "name": str(item["name"]),
-                    "args": dict(raw_args or {}) if isinstance(raw_args, dict) else {},
+                    "args": parsed_args,
                 }
             )
         return tool_calls
@@ -429,18 +486,114 @@ class CodingAgentCLIChatModel(BaseChatModel):
             if self.model_name:
                 command.extend(["--model", self.model_name])
             return command
+        if self.provider == GEMINI_CLI_PROVIDER:
+            command = [
+                executable,
+                "-p",
+                "Follow stdin instructions and return strictly one JSON object matching the required schema.",
+                "--output-format",
+                "json",
+                "--approval-mode",
+                "plan",
+            ]
+            if self.model_name:
+                command.extend(["--model", self.model_name])
+            return command
+        if self.provider == OPENCODE_CLI_PROVIDER:
+            command = [
+                executable,
+                "run",
+                "--pure",
+                "--format",
+                "json",
+                "--dir",
+                str(temp_dir),
+            ]
+            if self.model_name:
+                command.extend(["--model", self.model_name])
+            if self.reasoning_effort:
+                command.extend(["--variant", self.reasoning_effort])
+            command.append("Follow stdin instructions and return strictly one JSON object matching the required schema.")
+            return command
         raise ValueError(f"Unsupported coding-agent CLI provider: {self.provider}")
+
+    @staticmethod
+    def _extract_json_dict_from_text(text: str) -> Dict[str, Any]:
+        raw = str(text or "").strip()
+        if not raw:
+            raise ValueError("empty JSON payload")
+        fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.IGNORECASE | re.DOTALL)
+        if fenced:
+            raw = fenced.group(1).strip()
+        else:
+            start = raw.find("{")
+            end = raw.rfind("}")
+            if start >= 0 and end > start:
+                raw = raw[start : end + 1]
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("response was not a JSON object")
+        return parsed
 
     def _parse_output(self, stdout: str) -> Dict[str, Any]:
         raw = str(stdout or "").strip()
         if not raw:
             raise RuntimeError(f"{self.provider} returned an empty response")
+
+        if self.provider == OPENCODE_CLI_PROVIDER:
+            text_parts: List[str] = []
+            parsed_any_event = False
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line or not line.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                parsed_any_event = True
+                if event.get("type") == "error":
+                    detail = event.get("error") or event.get("message") or "opencode error"
+                    raise RuntimeError(f"opencode-cli error: {self._safe_error_detail(str(detail))}")
+                if "content" in event and "tool_calls" in event and isinstance(event.get("tool_calls"), list):
+                    return event
+                part = event.get("part")
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    text_parts.append(part["text"])
+                elif isinstance(event.get("text"), str):
+                    text_parts.append(event["text"])
+                elif isinstance(event.get("content"), str) and event.get("type") in {"text", "message", "result", None}:
+                    text_parts.append(event["content"])
+            if text_parts:
+                try:
+                    return self._extract_json_dict_from_text("".join(text_parts))
+                except (ValueError, json.JSONDecodeError) as exc:
+                    raise RuntimeError(f"{self.provider} returned invalid JSON: {exc}") from exc
+            if parsed_any_event:
+                raise RuntimeError(f"{self.provider} returned no text response")
+
         try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError as exc:
+            payload = self._extract_json_dict_from_text(raw)
+        except (ValueError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"{self.provider} returned invalid JSON: {exc}") from exc
-        if self.provider == CLAUDE_CODE_PROVIDER and isinstance(payload, dict):
+
+        if self.provider == CLAUDE_CODE_PROVIDER:
             payload = payload.get("structured_output") or payload
+        elif self.provider == GEMINI_CLI_PROVIDER:
+            if payload.get("error"):
+                raise RuntimeError(f"gemini-cli error: {self._safe_error_detail(str(payload['error']))}")
+            if "response" in payload and not ("content" in payload and "tool_calls" in payload):
+                inner = payload.get("response")
+                if isinstance(inner, dict):
+                    payload = inner
+                else:
+                    try:
+                        payload = self._extract_json_dict_from_text(str(inner or ""))
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        raise RuntimeError(f"gemini-cli returned invalid inner JSON: {exc}") from exc
+
         if not isinstance(payload, dict):
             raise RuntimeError(f"{self.provider} response was not a JSON object")
         return payload
@@ -483,5 +636,6 @@ class CodingAgentCLIChatModel(BaseChatModel):
             "or claim an outcome before a tool has resolved it. "
             "Otherwise return the final assistant text in content and an empty tool_calls array. "
             "Never invent tool names or mutate game state yourself.\n\n"
+            f"REQUIRED_JSON_SCHEMA:\n{json.dumps(CLI_RESPONSE_SCHEMA, ensure_ascii=False, separators=(',', ':'))}\n\n"
             f"APPLICATION_INPUT_JSON:\n{json.dumps(envelope, ensure_ascii=False, default=str)}"
         )

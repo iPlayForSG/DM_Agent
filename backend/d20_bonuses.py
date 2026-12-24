@@ -79,8 +79,8 @@ def prepare_inspiration(logic, source, target_ref, distance_feet, target_can_per
                       expression=f'1d{sides}', expires_at_seconds=logic.state.rules_time_seconds + 3600)
 
 
-def apply_failed_test(logic, ref, total, dc, detail, *, eligible=True):
-    """在失败后果生效前消费；自然1攻击不能被加值变成命中，成功不消费。"""
+def apply_failed_test(logic, ref, total, dc, detail, *, eligible=True, modifier=0, roll_mode='normal'):
+    """在失败后果生效前消费诗人激励或 2024 英雄激励；自然1攻击不能被加值变成命中，成功不消费。"""
     if not eligible or dc <= 0 or total >= dc:
         return total, detail, []
     from spell_effects import actor_id
@@ -103,20 +103,43 @@ def apply_failed_test(logic, ref, total, dc, detail, *, eligible=True):
         events.append({'kind': 'granted_die_consumed', **info, 'bonus': amount, 'result': total, 'success': total >= dc})
         if total >= dc:
             break
+    if total < dc:
+        char = logic.get_character(ref) or logic._concentration_character(ref)
+        if char and char.inspiration:
+            info = {'actor': char.name, 'total': total, 'dc': dc, 'expression': '1d20', 'bonus_id': 'heroic_inspiration', 'kind': 'heroic_inspiration'}
+            handler = _decision.get()
+            use_heroic = handler(info) if handler and logic.state.is_player_controlled(char.character_id) else False
+            if use_heroic:
+                char.inspiration = False
+                with dice_context(kind='effect', actor=char.name, label='英雄激励重掷', dc=dc):
+                    _, reroll_total, reroll_detail = DiceRoller.roll_d20(modifier, roll_mode=roll_mode)
+                total = reroll_total
+                detail = f'{detail} -> 英雄激励重掷 {reroll_detail}'
+                events.append({'kind': 'heroic_inspiration_consumed', 'actor': char.name, 'result': total, 'dc': dc, 'success': total >= dc})
     return total, detail, events
 
 
 def graph_decision(info):
     from langgraph.types import interrupt
-    prompt = f"{info['actor']} 的D20检定 {info['total']} vs DC {info['dc']} 失败。是否消耗诗人激励 {info['expression']}？"
+    is_heroic = info.get('kind') == 'heroic_inspiration'
+    if is_heroic:
+        prompt = f"{info['actor']} 的D20检定 {info['total']} vs DC {info['dc']} 失败。是否消耗英雄激励重掷？"
+        options = ['使用英雄激励', '保留英雄激励']
+        yes_set = {'使用英雄激励', '使用激励', '使用', 'yes'}
+        no_set = {'保留英雄激励', '保留激励', '保留', '不使用', 'no'}
+    else:
+        prompt = f"{info['actor']} 的D20检定 {info['total']} vs DC {info['dc']} 失败。是否消耗诗人激励 {info['expression']}？"
+        options = ['使用激励', '保留激励']
+        yes_set = {'使用激励', '使用', 'yes'}
+        no_set = {'保留激励', '保留', '不使用', 'no'}
     while True:
         selected = interrupt({'kind': 'player_choice', 'prompt': prompt,
-                              'details': {'options': ['使用激励', '保留激励'], 'allow_cancel': False,
+                              'details': {'options': options, 'allow_cancel': False,
                                           '_dice_replay': list(_history.get() or []),
                                           'reason': 'failed_d20_bonus', **info}})
         text = str(selected.get('message', '') if isinstance(selected, dict) else selected).strip()
-        if text in {'使用激励', '使用', 'yes'}:
+        if text in yes_set:
             return True
-        if text in {'保留激励', '保留', '不使用', 'no'}:
+        if text in no_set:
             return False
-        prompt = '请选择“使用激励”或“保留激励”。原检定骰点保持不变。'
+        prompt = f"请选择“{options[0]}”或“{options[1]}”。原检定骰点保持不变。"

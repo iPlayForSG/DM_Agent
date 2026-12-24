@@ -22,14 +22,14 @@ import main as api
 import storage as storage_module
 from action_service import GameActionService
 from agent_tools import AgentToolService
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine as DMGraphRunner
 from game_logic import GameLogic
 from models import Character, ChatMessage, Combatant, EncounterState, GameState, InventoryItem, MonsterTemplate, SessionEvent, SpellSlot, Stats, ToolResult, TurnResult, TurnTrace
 from player_projection import player_payload
 from rules_catalog import RuleCatalog
 from storage import GameStorage, MonsterStorage, StateConflictError
-from test_dm_graph_workflow import DummyRAGEngine
-import test_dm_graph_workflow as workflow_fixtures
+from test_helpers import DummyRAGEngine
+import test_helpers as workflow_fixtures
 from test_main_streaming import FakeAgent, patched_runtime
 
 

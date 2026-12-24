@@ -339,6 +339,8 @@ class MonsterStorage:
     # Monster templates are long-lived content assets.
     def __init__(self):
         os.makedirs(MONSTER_DIR, exist_ok=True)
+        self._summary_cache_key: Optional[tuple[str, int, int]] = None
+        self._summary_cache: List[MonsterSummary] = []
 
     def _get_path(self, monster_id: str) -> str:
         return os.path.join(MONSTER_DIR, f"{safe_file_stem(monster_id)}.json")
@@ -346,6 +348,7 @@ class MonsterStorage:
     def save_monster(self, monster: MonsterTemplate) -> None:
         path = self._get_path(monster.monster_id)
         atomic_write(path, monster.model_dump_json(indent=2).encode("utf-8"))
+        self._summary_cache_key = None
 
     def _load_path(self, path: str) -> Optional[MonsterTemplate]:
         try:
@@ -369,11 +372,21 @@ class MonsterStorage:
         return None
 
     def list_monster_summaries(self) -> List[MonsterSummary]:
+        paths = glob.glob(os.path.join(MONSTER_DIR, "*.json"))
+        try:
+            dir_mtime = os.stat(MONSTER_DIR).st_mtime_ns
+        except OSError:
+            dir_mtime = 0
+        cache_key = (MONSTER_DIR, dir_mtime, len(paths))
+        if self._summary_cache_key == cache_key:
+            return [item.model_copy() for item in self._summary_cache]
         summaries: List[MonsterSummary] = []
-        for path in glob.glob(os.path.join(MONSTER_DIR, "*.json")):
+        for path in paths:
             monster = self._load_path(path)
             if monster:
                 summaries.append(monster.to_summary())
 
         summaries.sort(key=lambda item: item.name)
-        return summaries
+        self._summary_cache = summaries
+        self._summary_cache_key = cache_key
+        return [item.model_copy() for item in summaries]

@@ -35,7 +35,8 @@ exit /b %EXIT_CODE%
 ### POWERSHELL PAYLOAD ###
 [CmdletBinding()]
 param(
-    [switch]$ExitOnReady
+    [switch]$ExitOnReady,
+    [switch]$DevReload
 )
 
 $ErrorActionPreference = "Stop"
@@ -99,12 +100,11 @@ function Test-BackendCompatible {
     try {
         $payload = Invoke-RestMethod -UseBasicParsing -Uri $HealthUrl -TimeoutSec 3
         return [bool](
+            $payload.status -eq "ok" -and
             $payload.api_features -and
             $payload.api_features.batch_delete -and
             $payload.api_features.ai_generated_adventures -and
-            $payload.api_features.llm_profiles -and
-            $payload.api_features.action_suggestions -and
-            $payload.api_features.action_suggestion_tool
+            $payload.api_features.llm_profiles
         )
     }
     catch {
@@ -322,6 +322,18 @@ function Test-PythonDependencies {
     }
 }
 
+function Stop-TrackedPid {
+    param([Parameter(Mandatory = $false)]$PidValue)
+    if (-not $PidValue) { return }
+    try {
+        $pidInt = [int]$PidValue
+        if ($pidInt -gt 0 -and (Get-Process -Id $pidInt -ErrorAction SilentlyContinue)) {
+            & taskkill /PID $pidInt /T /F *> $null
+        }
+    }
+    catch { }
+}
+
 function Start-BackendProcess {
     param(
         [Parameter(Mandatory = $true)][pscustomobject]$Runner,
@@ -333,9 +345,23 @@ function Start-BackendProcess {
     Set-Content -Path $OutLog -Value ""
     Set-Content -Path $ErrLog -Value ""
 
+    $uvicornArgs = @("-m", "uvicorn", "main:app", "--host", $BackendHost, "--port", $Port.ToString())
+    if ($DevReload) {
+        $uvicornArgs += @(
+            "--reload",
+            "--reload-include", "*.py",
+            "--reload-exclude", "Game/*",
+            "--reload-exclude", "Characters/*",
+            "--reload-exclude", "Documents/*",
+            "--reload-exclude", "Knowledge/*",
+            "--reload-exclude", "Monsters/*",
+            "--reload-exclude", "runtime-logs/*"
+        )
+    }
+
     return Start-Process `
         -FilePath $Runner.Command `
-        -ArgumentList @($Runner.Arguments + @("-m", "uvicorn", "main:app", "--host", $BackendHost, "--port", $Port.ToString(), "--reload")) `
+        -ArgumentList @($Runner.Arguments + $uvicornArgs) `
         -WorkingDirectory $BackendDir `
         -WindowStyle Hidden `
         -RedirectStandardOutput $OutLog `
@@ -437,7 +463,11 @@ try {
         Write-Host "Backend already running at $backendUrl"
     }
     elseif ($null -ne $runtimeState -and $runtimeState.backendHealthUrl -and (Test-UrlReady -Url $runtimeState.backendHealthUrl)) {
-        Write-Host "Ignoring older backend at $($runtimeState.backendUrl); it does not expose the current API."
+        Write-Host "Stopping older incompatible backend at $($runtimeState.backendUrl)..."
+        if ($runtimeState.PSObject.Properties.Name -contains "backendPid") {
+            Stop-TrackedPid -PidValue $runtimeState.backendPid
+            Start-Sleep -Milliseconds 500
+        }
     }
 
     if (-not $backendUrl) {
@@ -509,7 +539,11 @@ try {
         Wait-UrlReady -Name "Frontend" -Url $frontendUrl -Process $frontendProcess -Attempts 120
     }
 
+    $trackedBackendPid = if ($null -ne $backendProcess) { $backendProcess.Id } elseif ($null -ne $runtimeState -and ($runtimeState.PSObject.Properties.Name -contains "backendPid")) { $runtimeState.backendPid } else { $null }
+    $trackedFrontendPid = if ($null -ne $frontendProcess) { $frontendProcess.Id } elseif ($null -ne $runtimeState -and ($runtimeState.PSObject.Properties.Name -contains "frontendPid")) { $runtimeState.frontendPid } else { $null }
     Write-RuntimeState -Path $RuntimeStateFile -Payload @{
+        backendPid = $trackedBackendPid
+        frontendPid = $trackedFrontendPid
         backendHost = $BackendHost
         backendPort = $backendPort
         backendUrl = $backendUrl

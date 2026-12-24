@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 os.environ.setdefault("LANGGRAPH_CHECKPOINT_MODE", "memory")
 from turn_stream import turn_time_budget, remaining_turn_seconds
 from langchain_core.messages import AIMessage
-import test_dm_graph_workflow as fixtures
+import test_helpers as fixtures
 
 
 class TurnWaitBudgetTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class TurnWaitBudgetTests(unittest.TestCase):
         state = fixtures.DMGraphWorkflowTests()._build_state(with_selected_adventure=True)
         character = state.characters[state.active_character_id]
         # 用独立 Runner 和合成模型验证：第一次工具成功后，下一次模型调用不能续期。
-        from dm_graph import DMGraphRunner
+        from dm_engine import DMEngine as DMGraphRunner
         from agent_tools import AgentToolService
         from rules_catalog import RuleCatalog
         from storage import MonsterStorage
@@ -59,7 +59,7 @@ class TurnWaitBudgetTests(unittest.TestCase):
             runner.close()
 
     def test_enemy_first_downs_last_player_then_encounter_ends_without_turn_loop(self):
-        from dm_graph import DMGraphRunner
+        from dm_engine import DMEngine as DMGraphRunner
         from agent_tools import AgentToolService
         from rules_catalog import RuleCatalog
         from storage import MonsterStorage
@@ -107,19 +107,11 @@ class TurnWaitBudgetTests(unittest.TestCase):
         finally:
             runner.close()
 
-    def test_validation_repairs_cannot_extend_tool_budget_forever(self):
-        from dm_graph import DMGraphRunner
-        from game_logic import GameLogic
-        state = fixtures.DMGraphWorkflowTests()._build_state(with_selected_adventure=True)
-        logic = GameLogic(state)
-        encounter = logic.start_encounter(["合成敌人"])
-        for combatant in encounter.combatants.values():
-            logic.set_initiative(combatant.combatant_id, 18 if combatant.side == "enemy" else 12)
-        runner = DMGraphRunner(rag_engine=fixtures.DummyRAGEngine(), tool_service=object(), checkpoint_mode="memory")
+    def test_tool_loop_cannot_exceed_max_tool_steps(self):
+        from dm_engine import DMEngine, MAX_TOOL_STEPS
+        runner = DMEngine(rag_engine=fixtures.DummyRAGEngine(), tool_service=object(), checkpoint_mode="memory")
         try:
-            validated = runner._validate_state({"game_state": state.model_dump(mode="json"), "messages": [],
-                                                "tool_call_rounds": 24, "tool_round_limit": 24})
-            self.assertEqual(validated["turn_status"], "failed")
-            self.assertTrue(any(issue["validator"] == "repair_budget" for issue in validated["validation_issues"]))
+            msg = AIMessage(content="", tool_calls=[{"id": "c1", "name": "advance_turn", "args": {}}])
+            self.assertEqual(runner._route_after_dm_step({"messages": [msg], "step_count": MAX_TOOL_STEPS}), "check_mechanics")
         finally:
             runner.close()

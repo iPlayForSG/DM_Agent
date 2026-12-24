@@ -1,0 +1,1046 @@
+[
+  {
+    "adventure_id": "mod-sunless-sanctum",
+    "title": "无光地脉：枯枝圣所",
+    "summary": "橡树镇外的沉没裂谷藏着一座古代龙教派堡垒：狗头人与地精正在上层回廊争地盘，而地底暮光树林里，堕落德鲁伊正用古尔西亚斯血树孕育腐化枯枝怪与失踪的冒险者。",
+    "tone": "地城探索·派系交涉",
+    "difficulty": "中等",
+    "scale": "small",
+    "scale_label": "短篇模组",
+    "recommended_levels": "1-2 级",
+    "estimated_chapters": "1-2 章",
+    "setting": "橡树镇·沉没裂谷",
+    "tags": ["经典地城", "双派系博弈", "堕落德鲁伊"],
+    "chapter_one_title": "裂谷旧堡与两族之争",
+    "starting_location": "橡树镇外·旧路裂谷边缘",
+    "starting_objectives": [
+      "顺着悬垂绳梯下入沉没堡垒，寻找失踪的胡克尔家姐弟（塔尔根与夏尔温）及其护卫的踪迹",
+      "查明地精每年冬至从地底带回镇上高价出售的“血红苹果”究竟源自何处",
+      "在狗头人与地精的领地冲突间周旋，决定交涉结盟、坐山观虎斗还是强行清剿"
+    ],
+    "opening_scene": "正午的冷风掠过橡树镇以北七英里的荒原，一条宽约四十尺的断崖裂谷骤然劈开老旧的商道。裂谷边缘钉着几根风化木桩，一条浸过焦油的麻绳垂入五十尺下的幽暗石台——那是女领主凯洛温·胡克尔所说、一个月前她的一双儿女下探时留下的绳索。裂谷底部依稀可见半埋在碎石里的古堡锯齿城垛与一尊断翼石龙雕像，隐约有金属敲击声和尖细的争吵从地底石阶深处飘上来，而绳桩旁的泥地上还留着几串带着黑焦油味的小脚印与半截折断的火把。",
+    "world_entries": [
+      {
+        "entry_id": "fac-kobold-clan",
+        "fact": {
+          "kind": "faction",
+          "title": "银鳞狗头人部落",
+          "summary": "盘踞在沉没堡垒东翼，由女族长尤斯德蕾统治。他们原本把守着一头幼年白龙宠物，如今白龙被地精抢走，部落正陷入恐慌与内讧。",
+          "goal": "从地精手里夺回幼年白龙卡尔克里克斯，保住东翼圣坛。",
+          "attitude": "警惕但可谈判",
+          "standing": 0,
+          "links": ["npc-meepo", "fac-goblin-tribe", "loc-sunken-citadel"]
+        },
+        "basis": "模组基础势力设定",
+        "public_discovery": {
+          "title": "镇上传闻：旧堡里的鳞片小贼",
+          "summary": "橡树镇的猎户曾看见穿着破烂红布的狗头人在裂谷下活动，它们似乎和堡垒里的地精势同水火。"
+        }
+      },
+      {
+        "entry_id": "fac-goblin-tribe",
+        "fact": {
+          "kind": "faction",
+          "title": "枯枝地精氏族",
+          "summary": "占据堡垒西翼与通往地底暮光树林的阶梯，听命于自称“长老”的堕落德鲁伊贝拉克，每年负责采摘并向地表兜售古尔西亚斯血果。",
+          "goal": "守住地底通道、驯服抢来的幼年白龙，并继续向贝拉克献上俘虏。",
+          "attitude": "敌对",
+          "standing": -2,
+          "links": ["fac-kobold-clan", "npc-belak", "loc-twilight-grove"]
+        },
+        "basis": "模组基础势力设定"
+      },
+      {
+        "entry_id": "npc-kerowyn-hucrele",
+        "fact": {
+          "kind": "npc",
+          "title": "女领主凯洛温·胡克尔",
+          "summary": "橡树镇最有声望的商行女主人。她的一双儿女塔尔根与夏尔温一个月前带队探查沉没堡垒后音讯全无。",
+          "motive": "无论生死，寻回儿女或至少带回胡克尔家族印戒；每带回一枚印戒悬赏 125 金币，若生还则翻倍。",
+          "attitude": "焦虑而守信",
+          "links": ["qst-find-hucreles", "loc-sunken-citadel"]
+        },
+        "basis": "雇主背景",
+        "public_discovery": {
+          "title": "委托人：凯洛温·胡克尔的悬赏",
+          "summary": "胡克尔家族印戒每枚价值 125 金币，若能救回塔尔根与夏尔温姐弟，赏金翻倍。"
+        }
+      },
+      {
+        "entry_id": "npc-meepo",
+        "fact": {
+          "kind": "npc",
+          "title": "狗头人看守米波",
+          "summary": "负责看管部落宠物白龙的可怜狗头人。白龙被地精抢走后他躲在笼室里啜泣，极度渴望外人帮他找回龙以换取族长宽恕。",
+          "motive": "带冒险者去见族长尤斯德蕾并充当向导，只要对方承诺帮他找回白龙卡尔克里克斯。",
+          "attitude": "胆怯、易争取",
+          "links": ["fac-kobold-clan", "loc-sunken-citadel"]
+        },
+        "basis": "经典地城交涉切入点"
+      },
+      {
+        "entry_id": "npc-belak",
+        "fact": {
+          "kind": "npc",
+          "title": "放逐德鲁伊贝拉克",
+          "summary": "十二年前被德鲁伊结社驱逐的狂热者，如今盘踞在堡垒下层的暮光树林，借助吸血鬼木桩生根而成的古尔西亚斯树进行腐化实验。",
+          "motive": "利用古尔西亚斯树根同化冒险者与地精，将枯枝树怪扩散到地表橡树镇。",
+          "attitude": "傲慢而冷酷",
+          "links": ["loc-twilight-grove", "sec-gulthias-tree", "clk-blight-ritual"]
+        },
+        "basis": "模组幕后反派"
+      },
+      {
+        "entry_id": "loc-sunken-citadel",
+        "fact": {
+          "kind": "location",
+          "title": "沉没龙堡上层",
+          "summary": "半埋在裂谷底部的古代龙教派要塞，石壁刻满龙语铭文与失落机关。东翼归狗头人，西翼被地精筑起木栅，北侧暗门通往龙祭司墓室。",
+          "links": ["fac-kobold-clan", "fac-goblin-tribe", "loc-twilight-grove"]
+        },
+        "basis": "上层地城结构"
+      },
+      {
+        "entry_id": "loc-twilight-grove",
+        "fact": {
+          "kind": "location",
+          "title": "地底暮光树林",
+          "summary": "堡垒塌陷大厅下方被磷光苔藓照亮的洞窟林地，中央矗立着渗出暗红汁液的古尔西亚斯母树，四周巡逻着枯枝树怪与被树根操控的奴仆。",
+          "links": ["loc-sunken-citadel", "npc-belak", "sec-gulthias-tree"]
+        },
+        "basis": "下层核心场景"
+      },
+      {
+        "entry_id": "sec-gulthias-tree",
+        "fact": {
+          "kind": "secret",
+          "title": "古尔西亚斯血树与胡克尔姐弟的下落",
+          "summary": "塔尔根已在抵御地精时战死，印戒落在地精头目手里；夏尔温与护卫圣武士布拉福德仍活着，但已被贝拉克以树根同化为受控的树皮仆从。唯有斩断或焚毁古尔西亚斯母树，才能解除同化。",
+          "links": ["npc-belak", "loc-twilight-grove", "qst-find-hucreles"]
+        },
+        "basis": "核心模组真相（DM 绝密）"
+      },
+      {
+        "entry_id": "clu-blood-apple",
+        "fact": {
+          "kind": "clue",
+          "title": "冬至血红苹果的真相",
+          "summary": "地精每年卖给镇民的治愈红苹果并非灵药——若把果核种在土里，发芽长出的不是苹果树，而是会袭击牲畜的枯枝树怪。",
+          "links": ["sec-gulthias-tree", "fac-goblin-tribe"]
+        },
+        "basis": "可调查伏笔"
+      },
+      {
+        "entry_id": "clk-blight-ritual",
+        "fact": {
+          "kind": "clock",
+          "title": "暮光树林腐化仪轨",
+          "summary": "贝拉克正在筹备将夏尔温彻底献祭给古尔西亚斯母树，以催生一批大型藤蔓怪攻向裂谷上方。",
+          "segments": 4,
+          "trigger": "时钟走满时，夏尔温彻底丧失心智无法挽回，裂谷口与橡树镇外围将爆发枯枝树怪潮。",
+          "links": ["npc-belak", "loc-twilight-grove", "sec-gulthias-tree"]
+        },
+        "basis": "动态时间压力",
+        "progress": 0
+      },
+      {
+        "entry_id": "qst-find-hucreles",
+        "fact": {
+          "kind": "quest",
+          "title": "寻回胡克尔姐弟与古堡真相",
+          "summary": "深入沉没龙堡查明塔尔根与夏尔温的生死，回收家族印戒，并阻止地底邪恶蔓延至橡树镇。",
+          "status": "open",
+          "links": ["npc-kerowyn-hucrele", "loc-sunken-citadel", "sec-gulthias-tree"]
+        },
+        "basis": "主线委托",
+        "public_discovery": {
+          "title": "主线委托：沉没裂谷的失踪者",
+          "summary": "胡克尔姐弟一个月前沿着裂谷绳梯进入沉没古堡后失联，镇上怀疑地精与他们失踪有关。"
+        }
+      }
+    ]
+  },
+  {
+    "adventure_id": "mod-saltmarsh-lantern",
+    "title": "盐沼荒宅：雾灯密号",
+    "summary": "盐沼镇悬崖上荒废十年的炼金师旧宅每逢新月夜便亮起惨绿鬼火并传出锁链悲鸣。镇议会悬赏调查闹鬼真相，却不知这出幽灵戏码正掩护着一场跨海走私。",
+    "tone": "悬疑调查·海岸暗流",
+    "difficulty": "中等",
+    "scale": "small",
+    "scale_label": "短篇模组",
+    "recommended_levels": "1-2 级",
+    "estimated_chapters": "1-2 章",
+    "setting": "盐沼镇·海崖荒宅",
+    "tags": ["伪闹鬼悬案", "走私暗道", "线索推理"],
+    "chapter_one_title": "海崖鬼宅与阁楼绿火",
+    "starting_location": "盐沼镇东四英里·老炼金师荒宅铁门前",
+    "starting_objectives": [
+      "进入海崖上的老炼金师宅邸，查清夜间绿火与锁链哀嚎的真正来源",
+      "搜索宅邸地下室与阁楼，寻找任何与失踪水手或异常货船有关的物证",
+      "活着带回确凿证据向盐沼镇议会复命，领取 200 金币酬劳"
+    ],
+    "opening_scene": "傍晚的海雾从悬崖下方翻涌上来，把东侧四英里外的老炼金师宅邸裹成一团发灰的剪影。生锈的锻铁栅栏半塌在齐膝深的蓟草里，一楼百叶窗大多钉死了木板，唯独阁楼那扇面向外海的拱窗擦得异常干净。镇议员安德斯·索莫尔临行前塞给你们的羊皮地图上标注着荒宅外墙的破口，并反复叮嘱今晚正好是无月大潮。就在你们踏上湿滑石阶的刹那，二楼拐角似乎闪过一抹微弱的青绿微光，紧接着，宅内传出一声刻意拉长、却略显生硬的铁链拖拽声。",
+    "world_entries": [
+      {
+        "entry_id": "fac-saltmarsh-council",
+        "fact": {
+          "kind": "faction",
+          "title": "盐沼镇议会",
+          "summary": "由主张维持渔业自治的传统派与支持王室开矿的保皇派共同组成。议会虽在矿业问题上分裂，但都迫切希望解决荒宅闹鬼传闻。",
+          "goal": "彻底查清荒宅异象并确保盐沼海岸航道安全。",
+          "attitude": "审慎友善",
+          "standing": 1,
+          "links": ["npc-anders-solmor", "qst-haunted-house"]
+        },
+        "basis": "城镇委托势力",
+        "public_discovery": {
+          "title": "盐沼镇悬赏令",
+          "summary": "盐沼镇议会出资 200 金币，悬赏能够彻查老炼金师荒宅闹鬼真相并带回确凿证据的冒险者。"
+        }
+      },
+      {
+        "entry_id": "fac-sea-ghost-smugglers",
+        "fact": {
+          "kind": "faction",
+          "title": "“海蛇号”走私团伙",
+          "summary": "由精明施法者桑巴拉特统领陆地据点，与停泊在外海的走私双桅船“海蛇号”配合，利用荒宅地下的海蚀洞装卸违禁武器与白兰地。",
+          "goal": "靠假闹鬼吓跑镇民，趁今晚大潮把整批铁制武器运上“海蛇号”卖给黑沼蜥蜴人。",
+          "attitude": "敌对",
+          "standing": -3,
+          "links": ["npc-sanbalet", "loc-sea-caves", "sec-fake-haunting", "clk-smuggler-tide"]
+        },
+        "basis": "模组反派组织"
+      },
+      {
+        "entry_id": "npc-anders-solmor",
+        "fact": {
+          "kind": "npc",
+          "title": "年轻议员安德斯·索莫尔",
+          "summary": "热忱而富有正义感的年轻镇议员，极力促成雇佣外地冒险者调查荒宅。但他并不知道自己贴身管家正暗中为走私集团通风报信。",
+          "motive": "查明海岸异常并证明自己在议会中的价值。",
+          "attitude": "友善",
+          "links": ["fac-saltmarsh-council", "qst-haunted-house"]
+        },
+        "basis": "委托联系人"
+      },
+      {
+        "entry_id": "npc-sanbalet",
+        "fact": {
+          "kind": "npc",
+          "title": "幻术师桑巴拉特",
+          "summary": "走私团伙的陆上头目，擅长次级幻象与伏击战，平时藏身在酒窖暗门后的地下营房里指挥十余名暴徒与斥候。",
+          "motive": "在被逼入绝境前尽可能拖住入侵者，保住走私账本并趁海蚀洞乘小艇逃向“海蛇号”。",
+          "attitude": "狡猾敌对",
+          "links": ["fac-sea-ghost-smugglers", "loc-alchemist-manor", "sec-fake-haunting"]
+        },
+        "basis": "地城头目"
+      },
+      {
+        "entry_id": "npc-ned-shakespear",
+        "fact": {
+          "kind": "npc",
+          "title": "被绑在二楼的“受害者”内德",
+          "summary": "声称自己路过避雨却被强盗打晕捆在二楼空房里的衣衫褴褛旅人。实则是走私帮内线安插的暗桩，企图伺机背后捅刀或毁灭证据。",
+          "motive": "装可怜骗取队伍信任，找机会把队伍引入陷阱或偷袭殿后成员。",
+          "attitude": "伪装友善（实为敌对）",
+          "links": ["loc-alchemist-manor", "fac-sea-ghost-smugglers"]
+        },
+        "basis": "经典桌游背叛伏笔"
+      },
+      {
+        "entry_id": "loc-alchemist-manor",
+        "fact": {
+          "kind": "location",
+          "title": "老炼金师荒宅",
+          "summary": "地上两层加阁楼、地下酒窖与隐秘炼金实验室的海崖老宅。一楼尘土厚重却有一条被刻意扫过的隐秘足迹通向酒窖。",
+          "links": ["loc-sea-caves", "npc-sanbalet", "npc-ned-shakespear"]
+        },
+        "basis": "调查主舞台",
+        "public_discovery": {
+          "title": "荒宅传闻：旧炼金师之死",
+          "summary": "十年前这栋宅子的老炼金师在阁楼发疯失踪，自那以后便常有人说在无月夜看见绿火并听见锁链声。"
+        }
+      },
+      {
+        "entry_id": "loc-sea-caves",
+        "fact": {
+          "kind": "location",
+          "title": "海崖潮汐暗洞",
+          "summary": "藏在酒窖假墙背后的天然海蚀洞，堆满丝绸、白兰地与精铁短剑木箱，洞口直通外海礁石，涨潮时可供走私小艇进出。",
+          "links": ["loc-alchemist-manor", "fac-sea-ghost-smugglers", "clu-signal-lantern"]
+        },
+        "basis": "幕后走私枢纽"
+      },
+      {
+        "entry_id": "sec-fake-haunting",
+        "fact": {
+          "kind": "secret",
+          "title": "伪闹鬼与真正不死生物的双重秘密",
+          "summary": "楼上闹鬼全是桑巴拉特用魔嘴术、幻术与绿罩提灯伪造的；但酒窖深处被封死的炼金密室里，老炼金师遗留的骷髅与真正的不死守卫确实仍在游荡，连走私客都不敢轻易打开那扇门。",
+          "links": ["npc-sanbalet", "loc-alchemist-manor", "clu-signal-lantern"]
+        },
+        "basis": "核心调查真相（DM 绝密）"
+      },
+      {
+        "entry_id": "clu-signal-lantern",
+        "fact": {
+          "kind": "clue",
+          "title": "阁楼绿罩提灯与灯号密码本",
+          "summary": "阁楼窗边藏着一盏带绿色玻璃片的牛眼提灯和一张灯语纸条：三短一长代表“岸上安全，大潮派艇来接货”。掌握灯号甚至可以诱捕外海的“海蛇号”。",
+          "links": ["loc-sea-caves", "sec-fake-haunting", "clk-smuggler-tide"]
+        },
+        "basis": "决定性物证与反制手段"
+      },
+      {
+        "entry_id": "clk-smuggler-tide",
+        "fact": {
+          "kind": "clock",
+          "title": "午夜大潮与“海蛇号”离港",
+          "summary": "外海的走私双桅船正等待阁楼的绿色灯号派艇装货；一旦发现岸上暴露或大潮退去，船只便会起锚遁逃。",
+          "segments": 4,
+          "trigger": "时钟走满时，“海蛇号”带着关键武器账册扬帆遁入浓雾，陆上据点残部也将焚毁账本撤离。",
+          "links": ["fac-sea-ghost-smugglers", "clu-signal-lantern", "loc-sea-caves"]
+        },
+        "basis": "动态时间压力",
+        "progress": 0
+      },
+      {
+        "entry_id": "qst-haunted-house",
+        "fact": {
+          "kind": "quest",
+          "title": "揭开海崖荒宅的绿火之谜",
+          "summary": "查明荒宅闹鬼背后的真相，收集足够向盐沼镇议会交代的证据，并决定如何处置外海的神秘联络船。",
+          "status": "open",
+          "links": ["fac-saltmarsh-council", "loc-alchemist-manor", "sec-fake-haunting"]
+        },
+        "basis": "主线委托"
+      }
+    ]
+  },
+  {
+    "adventure_id": "mod-phandelver-forge",
+    "title": "凡戴尔余响：碎波矿坑",
+    "summary": "矮人探矿人冈德伦雇你们押运补给前往边境小镇凡达林，自己却在途中遭碎牙地精伏击失踪。追查下去，小镇已被红标帮暴徒霸占，而幕后“黑蜘蛛”正逼近传说中的法术锻炉。",
+    "tone": "边境沙盒·经典奇幻",
+    "difficulty": "标准",
+    "scale": "medium",
+    "scale_label": "中篇模组",
+    "recommended_levels": "1-4 级",
+    "estimated_chapters": "3-5 章",
+    "setting": "剑湾北地·凡达林",
+    "tags": ["剑湾经典", "城镇与地城", "失落锻炉"],
+    "chapter_one_title": "三猪小径的地精伏击",
+    "starting_location": "无冬城以东·三猪小径林荫拐弯处",
+    "starting_objectives": [
+      "查明倒在三猪小径中央的两匹死马与空马具，搜寻雇主冈德伦和护卫西尔达的下落",
+      "将满载矿工工具与干粮的牛车安全送达凡达林的巴森补给站",
+      "弄清究竟是谁在背后指使碎牙地精截杀寻找失落矿坑的矮人"
+    ],
+    "opening_scene": "你们在无冬城接下矮人探矿人冈德伦·寻岩者的雇佣，赶着一辆满载铁镐、绳索与腌肉的牛车沿高速南下，再拐进林木茂密的三猪小径，距边境拓荒镇凡达林只剩不到半日路程。冈德伦与护卫西尔达·霍温特两天前骑马先行，临走前还神神秘秘地说他和两位兄弟找到了能改写整条剑湾命运的“大买卖”。刚绕过一处灌木高耸的土坡，拉车的公牛突然焦躁刨蹄停下——前方五十尺的土路上横卧着两匹插满黑羽箭的死马，正是冈德伦与西尔达的坐骑，马鞍袋被割开丢在一旁，而道路两侧低矮的刺槐林里静得连鸟叫都听不见。",
+    "world_entries": [
+      {
+        "entry_id": "fac-cragmaw-goblins",
+        "fact": {
+          "kind": "faction",
+          "title": "碎牙地精部族",
+          "summary": "盘踞在无冬森林深处峭牙堡及沿途暗洞的熊地精与地精劫匪，近期被神秘雇主“黑蜘蛛”重金收买，专门截杀前往凡达林的矮人兄弟。",
+          "goal": "把抓获的冈德伦连同矿坑地图交到峭牙堡王格罗尔手里，等待黑蜘蛛派人来取。",
+          "attitude": "敌对",
+          "standing": -2,
+          "links": ["npc-gundren", "npc-black-spider", "loc-cragmaw-hideout", "loc-cragmaw-castle"]
+        },
+        "basis": "第一章核心敌对势力"
+      },
+      {
+        "entry_id": "fac-redbrands",
+        "fact": {
+          "kind": "faction",
+          "title": "红标帮",
+          "summary": "披着褪色红斗篷的雇佣暴徒，近两个月盘踞在凡达林东坡的特雷森达旧庄园地窖里，向镇民勒索保护费并威吓镇长。",
+          "goal": "替头目“玻璃杖”控制凡达林秩序，阻止任何外人打听回声波矿坑的消息。",
+          "attitude": "嚣张敌对",
+          "standing": -2,
+          "links": ["npc-glasstaff", "loc-phandalin", "npc-black-spider"]
+        },
+        "basis": "第二章城镇反派势力"
+      },
+      {
+        "entry_id": "fac-lords-alliance",
+        "fact": {
+          "kind": "faction",
+          "title": "领主联盟（凡达林联络）",
+          "summary": "西尔达·霍温特所代表的北方城邦同盟，希望恢复凡达林的法治与边境商道安全，并查明失踪法师伊阿诺·阿尔布雷克的下落。",
+          "goal": "清剿红标帮与碎牙地精，让凡达林重新成为安稳的剑湾贸易前哨。",
+          "attitude": "友善",
+          "standing": 1,
+          "links": ["npc-sildar", "loc-phandalin", "npc-glasstaff"]
+        },
+        "basis": "友善阵营势力",
+        "public_discovery": {
+          "title": "雇佣契约：押运补给前往凡达林",
+          "summary": "矮人冈德伦以每人 10 金币雇你们将补给车送到凡达林的巴森补给站；他与护卫西尔达两天前骑马先行。"
+        }
+      },
+      {
+        "entry_id": "npc-gundren",
+        "fact": {
+          "kind": "npc",
+          "title": "冈德伦·寻岩者",
+          "summary": "爽朗倔强的山丘矮人，与两位兄弟找到了失落五百年的回声波矿坑入口地图，刚在三猪小径被碎牙地精伏击掳走。",
+          "motive": "活下来保住地图，并和兄弟们重开回声波矿坑的法术锻炉。",
+          "attitude": "信赖冒险者",
+          "links": ["fac-cragmaw-goblins", "loc-cragmaw-castle", "loc-wave-echo-cave", "qst-rescue-gundren"]
+        },
+        "basis": "核心雇主与营救目标"
+      },
+      {
+        "entry_id": "npc-sildar",
+        "fact": {
+          "kind": "npc",
+          "title": "西尔达·霍温特",
+          "summary": "五十余岁的退休狮鹫骑兵、领主联盟特使，与冈德伦同行时负伤被俘，目前被关在碎牙暗洞深处随时可能被地精处决。",
+          "motive": "活命后在凡达林立足，追查同僚伊阿诺失踪之谜并协助营救冈德伦。",
+          "attitude": "正直友善",
+          "links": ["fac-lords-alliance", "loc-cragmaw-hideout", "npc-glasstaff"]
+        },
+        "basis": "重要盟友 NPC"
+      },
+      {
+        "entry_id": "npc-glasstaff",
+        "fact": {
+          "kind": "npc",
+          "title": "“玻璃杖”伊阿诺·阿尔布雷克",
+          "summary": "原本是领主联盟派来维持秩序的法师，却被黑蜘蛛以法术锻炉的秘密利诱叛变，化名“玻璃杖”统领红标帮。",
+          "motive": "压制凡达林居民、等待黑蜘蛛拿下矿坑分一杯羹，一旦形势不妙便带密信潜逃。",
+          "attitude": "阴险自保",
+          "links": ["fac-redbrands", "fac-lords-alliance", "npc-black-spider"]
+        },
+        "basis": "第二章幕后叛徒"
+      },
+      {
+        "entry_id": "npc-black-spider",
+        "fact": {
+          "kind": "npc",
+          "title": "“黑蜘蛛”内兹纳",
+          "summary": "野心勃勃的卓尔法师，正在暗中串联碎牙地精与红标帮，企图独占回声波矿坑的古代法术锻炉。",
+          "motive": "抢先拿到冈德伦的地图并清除矿坑内残留的不死守卫，掌控法术锻炉。",
+          "attitude": "冷酷算计",
+          "links": ["fac-cragmaw-goblins", "fac-redbrands", "loc-wave-echo-cave", "clk-black-spider-forge"]
+        },
+        "basis": "中篇终极幕后黑手"
+      },
+      {
+        "entry_id": "loc-cragmaw-hideout",
+        "fact": {
+          "kind": "location",
+          "title": "碎牙暗洞",
+          "summary": "距伏击点五英里的溪流岩洞，洞内设有冲水堤坝陷阱、恶狼犬舍与地精二当家耶米克的囚室，西尔达正被押在里面。",
+          "links": ["fac-cragmaw-goblins", "npc-sildar"]
+        },
+        "basis": "第一章地城"
+      },
+      {
+        "entry_id": "loc-phandalin",
+        "fact": {
+          "kind": "location",
+          "title": "边境拓荒镇凡达林",
+          "summary": "建在旧废墟上的木构矿镇，拥有石丘旅店、巴森补给站、狮盾商栈与矿工交易所。镇民淳朴却苦于红标帮横行。",
+          "links": ["fac-redbrands", "fac-lords-alliance", "loc-wave-echo-cave"]
+        },
+        "basis": "中篇核心城镇据点",
+        "public_discovery": {
+          "title": "目的地：凡达林镇",
+          "summary": "位于剑湾北地山麓的拓荒矿镇，近年因传闻附近山脉藏有旧矿脉而吸引不少淘金者与商队。"
+        }
+      },
+      {
+        "entry_id": "loc-cragmaw-castle",
+        "fact": {
+          "kind": "location",
+          "title": "峭牙堡废墟",
+          "summary": "深藏在无冬森林中的七塔古堡遗址，碎牙部族熊地精王格罗尔正把冈德伦和地图锁在主厅里等待黑蜘蛛的变形怪使者。",
+          "links": ["fac-cragmaw-goblins", "npc-gundren", "sec-mine-map-and-traitor"]
+        },
+        "basis": "第三章目标地城"
+      },
+      {
+        "entry_id": "loc-wave-echo-cave",
+        "fact": {
+          "kind": "location",
+          "title": "回声波矿坑",
+          "summary": "五百年前由矮人、侏儒与人类法师共建的奇迹矿坑，深处回荡着地底暗河如海浪般的轰鸣，封存着可附魔兵器的法术锻炉。",
+          "links": ["npc-gundren", "npc-black-spider", "clk-black-spider-forge"]
+        },
+        "basis": "终章史诗地城"
+      },
+      {
+        "entry_id": "sec-mine-map-and-traitor",
+        "fact": {
+          "kind": "secret",
+          "title": "地图下落与镇中内鬼",
+          "summary": "冈德伦已被连夜押往峭牙堡，地图就在熊地精王格罗尔床垫下；而领主联盟苦寻的失踪法师伊阿诺，正是凡达林红标帮的头目“玻璃杖”。",
+          "links": ["loc-cragmaw-castle", "npc-glasstaff", "npc-black-spider"]
+        },
+        "basis": "核心模组真相（DM 绝密）"
+      },
+      {
+        "entry_id": "clk-black-spider-forge",
+        "fact": {
+          "kind": "clock",
+          "title": "黑蜘蛛破译法术锻炉",
+          "summary": "内兹纳已在回声波矿坑北翼扎营，正一步步清除旧守卫并试图强行重启法术锻炉。",
+          "segments": 6,
+          "trigger": "时钟走满时，黑蜘蛛完成锻炉核心控制并处决被俘的寻岩者兄弟，矿坑入口将布满卓尔与蜘蛛精锐。",
+          "links": ["npc-black-spider", "loc-wave-echo-cave", "npc-gundren"]
+        },
+        "basis": "中篇全局倒计时",
+        "progress": 1
+      },
+      {
+        "entry_id": "qst-rescue-gundren",
+        "fact": {
+          "kind": "quest",
+          "title": "追查伏击、营救冈德伦与探寻回声波",
+          "summary": "先解决三猪小径的地精伏击并救回同行者，再到凡达林站稳脚跟、拔除红标帮，最终找回冈德伦与失落矿坑。",
+          "status": "open",
+          "links": ["npc-gundren", "loc-phandalin", "loc-wave-echo-cave"]
+        },
+        "basis": "主线战役目标"
+      }
+    ]
+  },
+  {
+    "adventure_id": "mod-waterdeep-vault",
+    "title": "深水暗流：金龙秘钥",
+    "summary": "深水城“张口巨门”酒馆的一桩认错人绑架案，意外将你们卷入前任公开领主私藏的五十万金龙地下宝库争夺战。帮派在街头火并，城市守卫队严查械斗，而真正的钥匙刚刚失窃。",
+    "tone": "都市夺宝·帮派暗战",
+    "difficulty": "中等偏高",
+    "scale": "medium",
+    "scale_label": "中篇模组",
+    "recommended_levels": "1-5 级",
+    "estimated_chapters": "3-5 章",
+    "setting": "深水城·码头与下水道",
+    "tags": ["都市沙盒", "派系潜入", "治安压力"],
+    "chapter_one_title": "张口巨门与错绑之客",
+    "starting_location": "深水城城堡区·“张口巨门”酒馆大厅",
+    "starting_objectives": [
+      "应对酒馆里爆发的散塔林会与姗娜萨公会冲突，或借机听清旅人沃洛的紧急委托",
+      "在深水城严苛的《律法典章》约束下行动，避免当街伤及无辜惹上城市守卫队通缉",
+      "追查在码头区失踪的年轻贵族弗隆与前领主之子雷纳尔的下落"
+    ],
+    "opening_scene": "深水城的秋雨敲打着“张口巨门”酒馆高耸的石窗，大厅中央那口直通幽暗地城的巨井正吊着铁篮缓缓升降，空气里混着黑麦酒、烤香肠与潮湿青苔的味道。就在你们刚坐稳不久，靠墙一桌纹着飞蛇刺青的壮汉与几个佩戴眼魔铜徽的打手掀翻酒桌扭打成一团，酒馆老板杜南面不改色地从吧台下抽出那柄传说级的巨剑随时准备清场。混乱间，一名戴着羽饰软帽、神色慌张的著名游记作家沃洛·盖达姆挤到你们桌旁，把一枚沉甸甸的十金龙钱袋压在桌面上，压低声音恳求你们帮他去码头区寻找昨晚失踪的好友弗隆。",
+    "world_entries": [
+      {
+        "entry_id": "fac-city-watch",
+        "fact": {
+          "kind": "faction",
+          "title": "深水城城市守卫队",
+          "summary": "纪律严明、装备精良的都市警备队。深水城严禁私斗杀人、盗窃与未登记施法骚乱，冒险者若留下当街杀人的把柄会立刻遭到治安追捕。",
+          "goal": "压制散塔林会与姗娜萨公会的街头火并，维持深水城《律法典章》的威严。",
+          "attitude": "严厉中立",
+          "standing": 0,
+          "links": ["clk-watch-heat", "loc-yawning-portal", "loc-dock-warehouse"]
+        },
+        "basis": "都市执法约束",
+        "public_discovery": {
+          "title": "深水城《律法典章》须知",
+          "summary": "在深水城内当街杀伤市民、袭击守卫或破坏贵重财物将面临重罚、流放甚至死刑；调查和潜入往往比盲目拔剑更明智。"
+        }
+      },
+      {
+        "entry_id": "fac-zhentarim",
+        "fact": {
+          "kind": "faction",
+          "title": "散塔林会（黑网）",
+          "summary": "横跨剑湾的雇佣兵与走私网络，目前深水城分部内部分裂为温和商贸派与激进野心派，双方都在搜寻前任领主私藏的五十万金龙。",
+          "goal": "先于姗娜萨公会找到“戈尔石”并独占地下金龙宝库。",
+          "attitude": "利字当头",
+          "standing": 0,
+          "links": ["fac-xanathar-guild", "loc-dock-warehouse", "sec-stone-of-golorr"]
+        },
+        "basis": "都市争霸派系之一"
+      },
+      {
+        "entry_id": "fac-xanathar-guild",
+        "fact": {
+          "kind": "faction",
+          "title": "姗娜萨盗贼公会",
+          "summary": "盘踞在深水城下水道深处的犯罪帝国，由一头多疑而偏执的眼魔领主统治，手下满是地精、矮人杀手与噬脑怪。",
+          "goal": "夺回被散塔林会偷走的“戈尔石”，并处决所有知情者。",
+          "attitude": "敌对偏执",
+          "standing": -2,
+          "links": ["fac-zhentarim", "loc-sewer-hideout", "clk-faction-chase"]
+        },
+        "basis": "都市争霸派系之二"
+      },
+      {
+        "entry_id": "npc-volo",
+        "fact": {
+          "kind": "npc",
+          "title": "沃洛·盖达姆",
+          "summary": "嘴碎爱吹牛却心地不坏的著名游记作家，因没钱支付足额现钞，打算在冒险者救回好友弗隆后，用巨魔头骨巷一栋老旧的三层酒馆地契抵账。",
+          "motive": "救回无辜被绑的好友弗隆，顺便把那栋闹鬼旧酒馆体面地转手。",
+          "attitude": "急切友善",
+          "links": ["loc-yawning-portal", "loc-trollskull-manor", "qst-find-floon"]
+        },
+        "basis": "开篇委托人",
+        "public_discovery": {
+          "title": "委托：寻找失踪的弗隆·布拉格马",
+          "summary": "作家沃洛悬赏寻找昨晚在码头区“偏斜之龙”酒馆附近失踪的红发好友弗隆，先付定金，事成后另有厚报。"
+        }
+      },
+      {
+        "entry_id": "npc-renaer-neverember",
+        "fact": {
+          "kind": "npc",
+          "title": "雷纳尔·无冬",
+          "summary": "前任深水城公开领主达古尔特之子，与父亲彻底决裂并暗中协助竖琴手同盟。散塔林会原本想绑他逼问宝库下落，却把长得颇像他的弗隆一并掳走。",
+          "motive": "救回因自己遭殃的朋友弗隆，并阻止父亲贪墨的五十万金龙落入邪恶帮派之手。",
+          "attitude": "感激而仗义",
+          "links": ["loc-dock-warehouse", "sec-stone-of-golorr", "qst-find-floon"]
+        },
+        "basis": "关键贵族盟友"
+      },
+      {
+        "entry_id": "loc-yawning-portal",
+        "fact": {
+          "kind": "location",
+          "title": "“张口巨门”酒馆",
+          "summary": "深水城最负盛名的冒险者酒馆，大厅中央的深井直通地底魔城，是城里各路情报贩子、帮派眼线与雇主的聚集地。",
+          "links": ["npc-volo", "fac-city-watch"]
+        },
+        "basis": "开场地点"
+      },
+      {
+        "entry_id": "loc-dock-warehouse",
+        "fact": {
+          "kind": "location",
+          "title": "码头区烛巷旧仓库",
+          "summary": "散塔林会用来暂押人质的暗仓，里面留有黑羽剑客（肯库鸦人）埋伏；雷纳尔正躲在二楼杂物堆里，而弗隆已被姗娜萨公会劫走。",
+          "links": ["fac-zhentarim", "npc-renaer-neverember", "loc-sewer-hideout"]
+        },
+        "basis": "第一章调查地点"
+      },
+      {
+        "entry_id": "loc-sewer-hideout",
+        "fact": {
+          "kind": "location",
+          "title": "下水道眼魔哨站",
+          "summary": "藏在码头区石渠暗门后的姗娜萨公会前哨，半兽人审讯官与噬脑怪正逼问弗隆关于“金龙宝库”的下落。",
+          "links": ["fac-xanathar-guild", "loc-dock-warehouse"]
+        },
+        "basis": "第一章营救地城"
+      },
+      {
+        "entry_id": "loc-trollskull-manor",
+        "fact": {
+          "kind": "location",
+          "title": "巨魔头骨巷旧酒馆",
+          "summary": "北区一栋四层哥特式老宅兼酒馆，地契将作为酬劳归小队所有，里面还住着一位爱擦酒杯的挑剔幽灵调酒师。",
+          "links": ["npc-volo", "sec-stone-of-golorr"]
+        },
+        "basis": "玩家都市据点与第二章起点"
+      },
+      {
+        "entry_id": "sec-stone-of-golorr",
+        "fact": {
+          "kind": "secret",
+          "title": "五十万金龙与“戈尔石”的记忆",
+          "summary": "前任领主达古尔特将五十万金龙藏在深水城地下古代矮人金库，并用一件寄宿着远古底栖魔鱼意识的神器“戈尔石”抹去了所有知情人的记忆。只有持有戈尔石并凑齐三把古怪钥匙，才能打开宝库。",
+          "links": ["npc-renaer-neverember", "fac-zhentarim", "fac-xanathar-guild", "clk-faction-chase"]
+        },
+        "basis": "中篇主线核心机密（DM 绝密）"
+      },
+      {
+        "entry_id": "clk-faction-chase",
+        "fact": {
+          "kind": "clock",
+          "title": "帮派追猎“戈尔石”",
+          "summary": "散塔林会与姗娜萨公会正在全城追查失窃的戈尔石下落，街头火并与暗杀愈演愈烈。",
+          "segments": 5,
+          "trigger": "时钟走满时，敌对帮派率先定位戈尔石并抢先潜入地下金龙宝库，小队必须在宝库门前展开绝命拦截。",
+          "links": ["fac-zhentarim", "fac-xanathar-guild", "sec-stone-of-golorr"]
+        },
+        "basis": "帮派竞速时钟",
+        "progress": 0
+      },
+      {
+        "entry_id": "clk-watch-heat",
+        "fact": {
+          "kind": "clock",
+          "title": "城市守卫队治安关注",
+          "summary": "若小队在街头留下公然杀人、纵火或违禁施法的目击证人，守卫队调查官将逐步锁定小队。",
+          "segments": 4,
+          "trigger": "时钟走满时，城市守卫队与治安法师将下达正式逮捕令并封锁巨魔头骨巷据点。",
+          "links": ["fac-city-watch", "loc-trollskull-manor"]
+        },
+        "basis": "都市律法压力时钟",
+        "progress": 0
+      },
+      {
+        "entry_id": "qst-find-floon",
+        "fact": {
+          "kind": "quest",
+          "title": "码头区寻人：弗隆失踪案",
+          "summary": "从沃洛的线索出发，沿着码头区酒馆与旧仓库追查弗隆的下落，并揭开两大黑帮火并的真正诱因。",
+          "status": "open",
+          "links": ["npc-volo", "loc-dock-warehouse", "loc-sewer-hideout"]
+        },
+        "basis": "第一章主线"
+      }
+    ]
+  },
+  {
+    "adventure_id": "mod-ravenloft-mists",
+    "title": "鸦堡迷雾：血月领地",
+    "summary": "剑湾夜雾在营火四周合拢，你们踏出林间时已坠入永不见日光的巴洛维亚山谷。山巅黑曜石古堡的主人统治着绝望村镇，唯有寻回失落的三件圣物，才能在血月吞噬山谷前斩断诅咒。",
+    "tone": "哥特恐怖·自由沙盒",
+    "difficulty": "困难",
+    "scale": "large",
+    "scale_label": "长篇战役",
+    "recommended_levels": "1-9 级",
+    "estimated_chapters": "6-10 章",
+    "setting": "迷雾半位面·巴洛维亚",
+    "tags": ["哥特史诗", "三圣物线索", "古堡领主"],
+    "chapter_one_title": "迷雾合拢与巴洛维亚村",
+    "starting_location": "旧斯拉维奇大道·巴洛维亚铁门外",
+    "starting_objectives": [
+      "弄清笼罩林间的诡异白雾究竟把你们带到了何处，并设法在天黑前进入前方村落避难",
+      "核实道路旁倒毙信使怀里那封盖着巴洛维亚镇长蜡印的求救信",
+      "寻找通往外界的方法，同时警惕树冠与迷雾中始终注视着你们的阴影"
+    ],
+    "opening_scene": "原本只是剑湾北地一处寻常的松林营地，入夜后却升起一堵冰冷、带着腐叶与铁锈气味的乳白浓雾。无论朝哪个方向走，迷雾都在身后无声合拢，逼着你们踏上一条布满马车辙印的泥泞古道。半个时辰后，两座高耸的无头石像与锈蚀铁门从雾里浮现，铁门无风自开，发出令人牙酸的呻吟。路边灌木丛中伏着一具早已僵硬的信使尸首，狼爪撕开了他的皮甲，而他紧攥的手里仍留着一封蜡封未破的信笺；更远处的铅灰天空下，一座被黑曜石尖塔刺破云层的绝壁古堡正居高临下地俯瞰着整片死寂的山谷。",
+    "world_entries": [
+      {
+        "entry_id": "fac-castle-ravenloft",
+        "fact": {
+          "kind": "faction",
+          "title": "鸦堡血族领主与眷属",
+          "summary": "统治巴洛维亚数百年的吸血鬼伯爵及其新娘、狼人爪牙与暗中效忠的狂信徒。领主视坠入迷雾的冒险者为排遣永恒孤寂的猎物与棋子。",
+          "goal": "占有伊莉娜·科利亚纳、折磨并考验新来的冒险者，永续自己在迷雾中的绝对统治。",
+          "attitude": "戏谑敌对",
+          "standing": -3,
+          "links": ["npc-count-vampire", "loc-castle-ravenloft", "clk-lord-attention"]
+        },
+        "basis": "核心统治反派势力"
+      },
+      {
+        "entry_id": "fac-keepers-of-feather",
+        "fact": {
+          "kind": "faction",
+          "title": "鸦羽守望者（秘密友善结社）",
+          "summary": "由善良的渡鸦人家族与酿酒师组成的地下反抗网，以瓦拉基城蓝水旅店和法师酒庄为据点，暗中监视鸦堡动向并援助对抗领主的旅人。",
+          "goal": "守护酒庄生机、收集三圣物线索，在暗中协助有能力推翻领主的英雄。",
+          "attitude": "谨慎观望",
+          "standing": 0,
+          "links": ["loc-vallaki", "sec-three-relics"]
+        },
+        "basis": "隐藏友善盟友势力"
+      },
+      {
+        "entry_id": "fac-vistani-caravan",
+        "fact": {
+          "kind": "faction",
+          "title": "维斯塔尼旅团",
+          "summary": "唯一能自由穿梭迷雾的神秘游牧民族。营地里既有替领主效力的眼线，也有像预言老妇伊娃夫人那样渴望终结山谷诅咒的智者。",
+          "goal": "维持自由通行迷雾的古老契约；伊娃夫人则秘密用塔罗卡牌指引外来者寻得三圣物。",
+          "attitude": "难以捉摸",
+          "standing": 0,
+          "links": ["npc-madam-eva", "sec-three-relics"]
+        },
+        "basis": "中立神秘势力"
+      },
+      {
+        "entry_id": "npc-count-vampire",
+        "fact": {
+          "kind": "npc",
+          "title": "鸦堡领主（苍白伯爵）",
+          "summary": "曾经战功赫赫的征服者，为了永恒生命与爱人堕入黑暗契约。他优雅、多智且残忍，经常在迷雾或古道上亲自现身试探冒险者的底线。",
+          "motive": "击碎冒险者的意志、夺取伊莉娜，并寻找一个值得继承自己诅咒的替代者。",
+          "attitude": "傲慢而危险",
+          "links": ["fac-castle-ravenloft", "npc-ireena", "loc-castle-ravenloft", "clk-lord-attention"]
+        },
+        "basis": "长篇终极反派"
+      },
+      {
+        "entry_id": "npc-ireena",
+        "fact": {
+          "kind": "npc",
+          "title": "伊莉娜·科利亚纳",
+          "summary": "巴洛维亚老镇长刚逝世后的养女，颈侧留着两道已经愈合的苍白咬痕。她的容貌与领主百年前求而不得的挚爱一模一样。",
+          "motive": "在哥哥伊兹马克协助下离开孤立无援的村庄，前往高墙环绕的瓦拉基城或圣安德拉尔教堂寻求庇护。",
+          "attitude": "坚韧友善",
+          "links": ["npc-count-vampire", "loc-village-barovia", "loc-vallaki", "qst-survive-barovia"]
+        },
+        "basis": "核心护送与剧情锚点 NPC"
+      },
+      {
+        "entry_id": "npc-madam-eva",
+        "fact": {
+          "kind": "npc",
+          "title": "泽尔池畔的预言妇伊娃夫人",
+          "summary": "年迈神秘的维斯塔尼占卜师，能够借由塔罗卡牌揭示三件克制吸血鬼领主圣物的藏身之处以及宿命盟友的身份。",
+          "motive": "引导真正有胆识的旅人打破领主的永恒诅咒。",
+          "attitude": "隐晦友善",
+          "links": ["fac-vistani-caravan", "sec-three-relics"]
+        },
+        "basis": "沙盒路线指引者"
+      },
+      {
+        "entry_id": "loc-village-barovia",
+        "fact": {
+          "kind": "location",
+          "title": "巴洛维亚村",
+          "summary": "鸦堡阴影下的阴郁村落，家家户户紧闭门窗。村东教堂地下室关着被转化为吸血鬼衍体的牧师之子，而镇长府宅每晚都遭狼群与亡灵骚扰。",
+          "links": ["npc-ireena", "loc-castle-ravenloft"]
+        },
+        "basis": "第一章起始村落",
+        "public_discovery": {
+          "title": "血迹斑斑的求救信",
+          "summary": "倒毙信使怀中的信件由巴洛维亚镇长科利亚纳发出，恳求任何看见此信的勇者速来村中，将他的女儿伊莉娜从“夜之魔鬼”手中救出。"
+        }
+      },
+      {
+        "entry_id": "loc-vallaki",
+        "fact": {
+          "kind": "location",
+          "title": "高墙城镇瓦拉基",
+          "summary": "山谷中最大的木栅城镇，偏执的镇长强迫民众每周举办虚伪的“狂欢节”以期驱邪，而暗地里瓦赫特夫人正策划政变，圣安德拉尔教堂的圣骨也刚刚失窃。",
+          "links": ["fac-keepers-of-feather", "npc-ireena", "sec-three-relics"]
+        },
+        "basis": "中盘政治与调查枢纽"
+      },
+      {
+        "entry_id": "loc-castle-ravenloft",
+        "fact": {
+          "kind": "location",
+          "title": "绝壁鸦堡",
+          "summary": "矗立在千尺悬崖之巅的哥特式黑曜石要塞，包含管风琴宴会厅、悲叹之心高塔与布满古老墓室的地下陵寝。",
+          "links": ["fac-castle-ravenloft", "npc-count-vampire", "sec-three-relics"]
+        },
+        "basis": "终章巨型地城",
+        "public_discovery": {
+          "title": "绝壁之巅的黑曜石古堡",
+          "summary": "即便在铅灰浓雾中，那座悬于绝壁上的古堡依然像一双冰冷的眼睛俯瞰着整片山谷。"
+        }
+      },
+      {
+        "entry_id": "sec-three-relics",
+        "fact": {
+          "kind": "secret",
+          "title": "破除诅咒的三件圣物与黑暗琥珀神殿",
+          "summary": "唯有找齐《领主密录》（藏于瓦拉基瓦赫特宅邸密室）、鸦族圣徽（藏于圣马尔科维亚修道院）与失落的太阳剑（藏于雪山琥珀神殿），队伍才拥有在鸦堡正面终结吸血鬼领主的力量。",
+          "links": ["npc-madam-eva", "loc-vallaki", "loc-castle-ravenloft", "fac-keepers-of-feather"]
+        },
+        "basis": "长篇沙盒主线骨架（DM 绝密）"
+      },
+      {
+        "entry_id": "clk-lord-attention",
+        "fact": {
+          "kind": "clock",
+          "title": "血月临近与领主的凝视",
+          "summary": "随着队伍在巴洛维亚名声渐响，鸦堡领主对你们的兴趣从轻蔑转为认真猎杀，黑马车与狼群将越来越频繁地现身。",
+          "segments": 8,
+          "trigger": "时钟走满时，血月升空，领主亲率黑马车与吸血鬼新娘突袭伊莉娜藏身处，并向小队递出无法拒绝的鸦堡晚宴请柬。",
+          "links": ["npc-count-vampire", "fac-castle-ravenloft", "npc-ireena"]
+        },
+        "basis": "长篇全局压力时钟",
+        "progress": 0
+      },
+      {
+        "entry_id": "qst-survive-barovia",
+        "fact": {
+          "kind": "quest",
+          "title": "逃离迷雾半位面",
+          "summary": "在永夜笼罩的巴洛维亚山谷活下来，决定是否帮助伊莉娜，寻找预言与盟友，并设法斩断困住整片山谷的迷雾诅咒。",
+          "status": "open",
+          "links": ["loc-village-barovia", "npc-ireena", "loc-castle-ravenloft"]
+        },
+        "basis": "长篇主线目标"
+      }
+    ]
+  },
+  {
+    "adventure_id": "mod-underdark-escape",
+    "title": "幽暗逃亡：深渊蛛网",
+    "summary": "醒来时你们已被卓尔奴隶主锁在悬崖吊笼中，装备全被扣在军械吊塔里。趁恶魔领主苏醒引发的异常地震与突袭越狱后，你们必须在幽暗地域挣扎求生、对抗力竭并揭开深渊入侵真相。",
+    "tone": "绝境越狱·求生史诗",
+    "difficulty": "困难",
+    "scale": "large",
+    "scale_label": "长篇战役",
+    "recommended_levels": "1-8 级",
+    "estimated_chapters": "6-10 章",
+    "setting": "幽暗地域·维肯维尔至暗湖",
+    "tags": ["开局越狱", "资源与力竭", "深渊异动"],
+    "chapter_one_title": "维肯维尔吊笼越狱",
+    "starting_location": "幽暗地域·卓尔前哨站维肯维尔·悬崖奴隶岩笼",
+    "starting_objectives": [
+      "在镣铐与无武装的逆境中观察守卫换班规律，联络同笼囚徒筹划越狱",
+      "设法夺回被锁在邻近石笋军械吊塔里的随身兵器、法器与干粮",
+      "避开悬崖下方的巨型蛛网与卓尔巡逻队，冲出维肯维尔寻找通往地表或安全聚落的暗河航道"
+    ],
+    "opening_scene": "冰冷的地下瀑布水汽扑在脸上，把你们从昏沉的麻药药效中呛醒。你们的双手扣着沉重的黑铁镣铐，兵器、护甲与法术材料包都不见踪影，身处一间凿在千尺幽暗洞窟崖壁里的铁栅岩笼，下方百尺处翻涌着漆黑的地下潭水与一层层惨白的巨型蛛网。铁栅外，两名身披蛛丝链甲的卓尔哨兵正用精灵语低声嘲笑下一批运往魔索布莱城的奴隶货价；岩笼角落里还关着十来名神态各异的难友——一头散发温和磷光的蕈人幼体、一个满嘴粗话的灰矮人走私客，还有一名悄悄把半截断铁丝藏进靴底的地底侏儒。",
+    "world_entries": [
+      {
+        "entry_id": "fac-drow-pursuers",
+        "fact": {
+          "kind": "faction",
+          "title": "伊尔瓦拉的卓尔追猎队",
+          "summary": "维肯维尔前哨站的女祭司伊尔瓦拉绝不容忍奴隶逃脱。一旦越狱发生，她将率领卓尔精锐、夸格斯兽与巨蜘蛛沿暗道紧追不舍。",
+          "goal": "在逃犯抵达暗湖或地表前把他们重新套上枷锁，献祭给蛛后罗丝。",
+          "attitude": "冷酷敌对",
+          "standing": -3,
+          "links": ["npc-ilvara", "loc-velkynvelve", "clk-drow-pursuit", "clk-sacrifice-day"]
+        },
+        "basis": "前半段核心追兵势力"
+      },
+      {
+        "entry_id": "fac-myconid-circle",
+        "fact": {
+          "kind": "faction",
+          "title": "永光林蕈人圆环",
+          "summary": "居住在幽暗地域荧光巨蕈林中的和平真菌族群，擅长用心灵孢子交流，却正因深渊孢子魔君的侵蚀而陷入分裂。",
+          "goal": "护送失散的幼体斯图尔返回家园，并净化正在蔓延的异常疯狂孢子。",
+          "attitude": "温和友善",
+          "standing": 1,
+          "links": ["npc-stool", "loc-darklake", "sec-demon-lords-rising"]
+        },
+        "basis": "幽暗地域重要友善聚落"
+      },
+      {
+        "entry_id": "fac-duergar-clans",
+        "fact": {
+          "kind": "faction",
+          "title": "格拉克斯图格灰矮人氏族",
+          "summary": "暗湖彼岸“利刃之城”的工业霸主，靠赤龙炉火打造精良兵甲。灰矮人冷酷排外，但愿意和能带来情报或战力的外人做交易。",
+          "goal": "压制城中愈演愈烈的神秘疯狂瘟疫与暗流帮派叛乱。",
+          "attitude": "冷漠功利",
+          "standing": 0,
+          "links": ["loc-darklake", "sec-demon-lords-rising"]
+        },
+        "basis": "幽暗地域中立补给与政治城邦"
+      },
+      {
+        "entry_id": "npc-ilvara",
+        "fact": {
+          "kind": "npc",
+          "title": "卓尔女祭司伊尔瓦拉·米兹里姆",
+          "summary": "维肯维尔指挥官，高傲残忍，正因被贬驻守边境哨站而满腹怨气。她的副官乔兰近期因失宠而对她心怀怨恨。",
+          "motive": "把这批值钱的奴隶完整押往魔索布莱城，借机重返家族权力中心。",
+          "attitude": "残忍敌对",
+          "links": ["fac-drow-pursuers", "loc-velkynvelve", "sec-jorlan-betrayal"]
+        },
+        "basis": "第一章压迫者与追猎头目"
+      },
+      {
+        "entry_id": "npc-stool",
+        "fact": {
+          "kind": "npc",
+          "title": "蕈人幼体“斯图尔”",
+          "summary": "身高仅两尺的幼年蕈人，胆小却极度善良，能释放“沟通孢子”让不同语言的难友在脑海里无障碍交谈，并认识通往永光林的隐秘菌道。",
+          "motive": "逃离恐怖的卓尔牢笼，回到家人所在的永光林。",
+          "attitude": "依赖友善",
+          "links": ["fac-myconid-circle", "loc-velkynvelve", "qst-escape-underdark"]
+        },
+        "basis": "核心同行难友 NPC",
+        "public_discovery": {
+          "title": "同笼难友：磷光蕈人幼体与地底侏儒",
+          "summary": "笼中关押着十来名来自幽暗地域各处的俘虏，其中地底侏儒似乎藏着撬锁工具，而蕈人幼体懂得避开危险暗道的路。"
+        }
+      },
+      {
+        "entry_id": "npc-buppido-or-jimjar",
+        "fact": {
+          "kind": "npc",
+          "title": "地底侏儒赌徒吉姆贾尔",
+          "summary": "总爱拿任何事打赌的乐天地底侏儒，靴底藏着一段撬锁铁丝，熟悉暗湖渡口与鱼人村的地形。",
+          "motive": "借越狱脱身并一路找机会和冒险者打赌，关键时刻相当讲义气。",
+          "attitude": "爽朗友善",
+          "links": ["loc-velkynvelve", "loc-darklake"]
+        },
+        "basis": "越狱助力与幽暗地域向导"
+      },
+      {
+        "entry_id": "loc-velkynvelve",
+        "fact": {
+          "kind": "location",
+          "title": "维肯维尔悬崖哨站",
+          "summary": "由四座悬空石笋塔与蛛丝吊桥连成的卓尔前哨站：奴隶岩笼在瀑布北侧，被扣押的装备锁在东侧军械吊塔，下方深渊横亘着承重蛛网与地下潭。",
+          "links": ["fac-drow-pursuers", "npc-ilvara", "sec-jorlan-betrayal"]
+        },
+        "basis": "第一章越狱舞台",
+        "public_discovery": {
+          "title": "囚禁之地：维肯维尔悬崖哨站",
+          "summary": "前哨站由悬空石笋吊塔与吊桥组成，你们的装备被押走时似乎送往了瀑布东侧那座守卫森严的石笋塔。"
+        }
+      },
+      {
+        "entry_id": "loc-darklake",
+        "fact": {
+          "kind": "location",
+          "title": "黑暗湖与地下航道",
+          "summary": "绵延数百英里的幽暗地下湖泊与错综河道，连接鱼人村落、永光林与灰矮人利刃之城。湖面无光、补给匮乏，长途跋涉极易累积力竭。",
+          "links": ["fac-myconid-circle", "fac-duergar-clans", "sec-demon-lords-rising"]
+        },
+        "basis": "中盘求生探索区域"
+      },
+      {
+        "entry_id": "sec-jorlan-betrayal",
+        "fact": {
+          "kind": "secret",
+          "title": "副官乔兰的蓄意放水与恶魔突袭契机",
+          "summary": "失宠的卓尔副官乔兰为了羞辱伊尔瓦拉，会在未来一两天内故意留下一把未上锁的铁栅钥匙；与此同时，几头狂暴的深渊巴尔古拉恶魔与查斯梅苍蝇魔即将撞入洞窟袭击哨站，制造绝佳的越狱混乱。",
+          "links": ["npc-ilvara", "loc-velkynvelve", "sec-demon-lords-rising"]
+        },
+        "basis": "越狱关键破局契机（DM 绝密）"
+      },
+      {
+        "entry_id": "sec-demon-lords-rising",
+        "fact": {
+          "kind": "secret",
+          "title": "深渊魔君降临幽暗地域",
+          "summary": "魔索布莱城的一场禁忌召唤仪式失控，把狄摩高根、祖格莫伊等数位深渊恶魔领主拉入了幽暗地域。地底各族的疯狂、地震与孢子异变皆源于此。",
+          "links": ["fac-myconid-circle", "fac-duergar-clans", "loc-darklake"]
+        },
+        "basis": "长篇战役核心史诗真相（DM 绝密）"
+      },
+      {
+        "entry_id": "clk-sacrifice-day",
+        "fact": {
+          "kind": "clock",
+          "title": "押送商队抵站与罗丝血祭",
+          "summary": "魔索布莱城的奴隶押送队正在赶往维肯维尔，伊尔瓦拉准备在移交前处决最不安分的囚徒以立威。",
+          "segments": 6,
+          "trigger": "时钟走满时，重装押送队抵达前哨站，越狱窗口彻底关闭，队伍将被锁进魔法枷锁押往魔索布莱城。",
+          "links": ["fac-drow-pursuers", "loc-velkynvelve"]
+        },
+        "basis": "第一章越狱倒计时",
+        "progress": 0
+      },
+      {
+        "entry_id": "clk-drow-pursuit",
+        "fact": {
+          "kind": "clock",
+          "title": "卓尔追猎队追踪热度",
+          "summary": "越狱成功后，伊尔瓦拉的追猎队会根据留下的足迹、营火与俘虏供词逐步拉近与小队的距离。",
+          "segments": 8,
+          "trigger": "时钟走满时，伊尔瓦拉亲率卓尔精锐与巨蜘蛛在狭窄暗道伏击筋疲力尽的逃亡小队。",
+          "links": ["fac-drow-pursuers", "loc-darklake"]
+        },
+        "basis": "长途逃亡追猎时钟",
+        "progress": 0
+      },
+      {
+        "entry_id": "qst-escape-underdark",
+        "fact": {
+          "kind": "quest",
+          "title": "越狱维肯维尔并重返地表",
+          "summary": "先在维肯维尔夺回装备并活着逃出吊笼，再穿越暗湖与幽暗城邦寻找重返地表的通道，同时查明席卷地底的恶魔异变。",
+          "status": "open",
+          "links": ["loc-velkynvelve", "loc-darklake", "npc-stool"]
+        },
+        "basis": "长篇主线目标"
+      }
+    ]
+  }
+]

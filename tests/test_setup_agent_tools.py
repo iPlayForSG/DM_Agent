@@ -6,12 +6,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 os.environ.setdefault("LANGGRAPH_CHECKPOINT_MODE", "memory")
 
 from agent_tools import AgentToolService
-from agents.specs import PHASE_CAPABILITY_TOOL_NAMES
-from dm_graph import LANGGRAPH_TOOL_SCHEMAS, PHASE_POLICIES, DMGraphRunner
+from dm_tools import PHASE_TOOLS as PHASE_CAPABILITY_TOOL_NAMES
+from dm_engine import DMEngine as DMGraphRunner
+from dm_tools import TOOL_SPECS
 from models import AdventureHook, GameState
 from rules_catalog import RuleCatalog
 from storage import MonsterStorage
-from tool_registry import ToolRegistry
 
 
 VALID_CLERIC = {
@@ -261,34 +261,13 @@ class NewToolRegistrationTests(unittest.TestCase):
     )
 
     def test_every_new_tool_has_a_schema_and_a_service_implementation(self) -> None:
-        schema_names = {str(schema.get("name") or "") for schema in LANGGRAPH_TOOL_SCHEMAS}
         service = build_service()
         for tool_name in self.NEW_TOOLS:
-            self.assertIn(tool_name, schema_names, msg=f"{tool_name} is missing a registered schema")
+            self.assertIn(tool_name, TOOL_SPECS, msg=f"{tool_name} is missing a registered schema")
             self.assertTrue(
                 callable(getattr(service, tool_name, None)),
                 msg=f"{tool_name} has no AgentToolService implementation",
             )
-
-    def test_every_new_tool_has_a_guardrail_contract(self) -> None:
-        registry = ToolRegistry.from_schemas(LANGGRAPH_TOOL_SCHEMAS)
-        for tool_name in self.NEW_TOOLS:
-            self.assertIsNotNone(registry.get(tool_name), msg=f"{tool_name} has no tool contract")
-
-        for tool_name in (
-            "create_party_character",
-            "select_adventure_hook",
-            "record_chapter_progress",
-            "set_defeat_state",
-            "remove_combatant",
-            "end_encounter",
-        ):
-            contract = registry.get(tool_name)
-            self.assertEqual(contract.risk_level, "high")
-            self.assertFalse(contract.requires_confirmation)
-        self.assertTrue(registry.get("remove_combatant").needs_active_encounter)
-        self.assertEqual(registry.get("list_character_options").side_effect, "read")
-        self.assertEqual(registry.get("request_player_choice").side_effect, "interaction")
 
     def test_new_tools_reach_the_right_phase_capabilities(self) -> None:
         setup_tools = set(PHASE_CAPABILITY_TOOL_NAMES["party_creation"])
@@ -314,12 +293,12 @@ class NewToolRegistrationTests(unittest.TestCase):
         self.assertIn("validate_character_sheet", level_up_tools)
         self.assertNotIn("create_party_character", level_up_tools)
 
-        self.assertIn("create_party_character", PHASE_POLICIES["character_creation"]["tools"])
-        self.assertIn("create_party_character", PHASE_POLICIES["party_creation"]["tools"])
-        self.assertNotIn("create_party_character", PHASE_POLICIES["adventure_selection"]["tools"])
-        self.assertIn("select_adventure_hook", PHASE_POLICIES["adventure_selection"]["tools"])
-        self.assertIn("remove_combatant", PHASE_POLICIES["combat"]["tools"])
-        self.assertNotIn("remove_combatant", PHASE_POLICIES["exploration"]["tools"])
+        self.assertIn("create_party_character", PHASE_CAPABILITY_TOOL_NAMES["character_creation"])
+        self.assertIn("create_party_character", PHASE_CAPABILITY_TOOL_NAMES["party_creation"])
+        self.assertNotIn("create_party_character", PHASE_CAPABILITY_TOOL_NAMES["adventure_selection"])
+        self.assertIn("select_adventure_hook", PHASE_CAPABILITY_TOOL_NAMES["adventure_selection"])
+        self.assertIn("remove_combatant", PHASE_CAPABILITY_TOOL_NAMES["combat"])
+        self.assertNotIn("remove_combatant", PHASE_CAPABILITY_TOOL_NAMES["exploration"])
 
     def test_compiled_dm_exposes_phase_tools_at_runtime(self) -> None:
         runner = DMGraphRunner(rag_engine=None, checkpoint_mode="memory")
@@ -328,10 +307,11 @@ class NewToolRegistrationTests(unittest.TestCase):
         finally:
             runner.close()
 
-        self.assertIn("create_party_character", topology["dm"])
-        self.assertIn("select_adventure_hook", topology["dm"])
-        self.assertIn("remove_combatant", topology["dm"])
-        self.assertNotIn("set_player_action_suggestions", topology["dm"])
+        all_tools = {tool for names in topology.values() for tool in names}
+        self.assertIn("create_party_character", all_tools)
+        self.assertIn("select_adventure_hook", all_tools)
+        self.assertIn("remove_combatant", all_tools)
+        self.assertNotIn("set_player_action_suggestions", all_tools)
 
 
 if __name__ == "__main__":

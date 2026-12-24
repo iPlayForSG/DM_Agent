@@ -188,7 +188,7 @@ def options(rules, character):
         "subclass_name": SUBCLASS_LABELS.get(subclass["name"], subclass["name"]) if subclass else "",
         "ability_increase_levels": asi_levels, "choice_errors": list(dict.fromkeys(errors)),
         "weapon_previews": weapon_previews,
-        "stats": scores, "hp_max": hp, "proficiency_bonus": 2 + (level - 1) // 4,
+        "stats": scores, "hp_max": hp, "hit_die": hit_die, "proficiency_bonus": 2 + (level - 1) // 4,
         "max_spell_level": max_spell_level, "expertise_count": expertise_count,
         "forced_spells": list(dict.fromkeys(forced_spells)), "forced_cantrips": list(dict.fromkeys(forced_cantrips)),
         "spell_variants": spell_variants, "bonus_spell_count": bonus_spell_count, "bonus_spell_options": [spell_summary(spell) for spell in bonus_spell_options.values()],
@@ -210,6 +210,8 @@ def apply(rules, character):
     character.class_features = profile["features"]
     character.experience_points = profile["experience_points"]
     character.hp_max = character.hp_current = profile["hp_max"]
+    character.hit_die_size = int(profile.get("hit_die") or 8)
+    character.hit_dice_remaining = character.level
     character.spells.ability = profile["class_config"]["spellcasting_ability"] or character.spells.ability
     character.spells.cantrips = list(dict.fromkeys([*character.spells.cantrips, *profile["forced_cantrips"]]))
     character.spells.prepared = list(dict.fromkeys([*character.spells.prepared, *profile["forced_spells"]]))

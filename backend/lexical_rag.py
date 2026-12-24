@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any, Dict, Iterable, List, Sequence
 SUPPORTED_RULE_SUFFIXES = {".md", ".txt"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LexicalChunk:
     source: str
     chunk_index: int
@@ -21,7 +22,7 @@ class LexicalChunk:
     end_line: int
     content: str
     aliases: str
-    searchable: str
+    meta_searchable: str
 
 
 def lexical_terms(text: str) -> List[str]:
@@ -29,14 +30,14 @@ def lexical_terms(text: str) -> List[str]:
     terms: List[str] = []
     seen = set()
     for token in re.findall(r"[a-z0-9_+\-]{2,}|[\u4e00-\u9fff]+", normalized):
-        candidates = [token]
+        grams = [token]
         if re.fullmatch(r"[\u4e00-\u9fff]+", token) and len(token) > 2:
-            candidates.extend(token[index : index + 2] for index in range(len(token) - 1))
-        for candidate in candidates:
-            if candidate in {"2024", "rules", "rule", "规则"} or candidate in seen:
+            grams.extend(token[index : index + 2] for index in range(len(token) - 1))
+        for gram in grams:
+            if gram in {"2024", "rules", "rule", "规则"} or gram in seen:
                 continue
-            seen.add(candidate)
-            terms.append(candidate)
+            seen.add(gram)
+            terms.append(gram)
             if len(terms) >= 48:
                 return terms
     return terms
@@ -84,10 +85,11 @@ class LexicalRuleIndex:
             source = chunk.source.casefold()
             heading = chunk.heading.casefold()
             aliases = chunk.aliases
-            content = chunk.searchable
+            meta = chunk.meta_searchable
+            content_folded = chunk.content.casefold()
             score = 0
             for query in normalized_queries:
-                if query and query in content:
+                if query and (query in meta or query in content_folded):
                     score += 16
             for term in terms:
                 if term in aliases:
@@ -96,7 +98,7 @@ class LexicalRuleIndex:
                     score += 7
                 if term in source:
                     score += 5
-                occurrences = content.count(term)
+                occurrences = meta.count(term) + content_folded.count(term)
                 score += min(occurrences, 4) * 2
             if score > 0:
                 scored.append((score, chunk))
@@ -133,7 +135,7 @@ class LexicalRuleIndex:
         text = unicodedata.normalize("NFKC", path.read_text(encoding="utf-8", errors="replace"))
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         lines = text.splitlines()
-        source = path.relative_to(root).as_posix()
+        source = sys.intern(path.relative_to(root).as_posix())
         document_aliases = " ".join(
             match.group(1).strip()
             for line in lines
@@ -161,9 +163,9 @@ class LexicalRuleIndex:
                             end_line=min(end_line, start_line + part_start + part_line_count - 1),
                             content=part,
                             aliases=normalized_aliases,
-                            searchable=unicodedata.normalize(
+                            meta_searchable=unicodedata.normalize(
                                 "NFKC",
-                                f"{source}\n{' > '.join(heading_stack)}\n{document_aliases}\n{part}",
+                                f"{source}\n{' > '.join(heading_stack)}\n{document_aliases}",
                             ).casefold(),
                         )
                     )

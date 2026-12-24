@@ -3894,3 +3894,141 @@ button[class^="btn-"] {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* ==========================================================================
+   Iteration 2: Direct API 快捷预设、大中小型模组筛选与 2024 角色卡生存指标
+   ========================================================================== */
+.api-preset-group {
+  grid-column: 1 / -1;
+}
+
+.api-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.api-preset-pill {
+  padding: 5px 11px;
+  border: 1px solid var(--border-card);
+  border-radius: 999px;
+  background: var(--surface-card);
+  color: var(--ink-body);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.api-preset-pill:hover:not(:disabled) {
+  border-color: var(--accent-brass);
+  background: var(--accent-brass-soft);
+  color: var(--ink-strong);
+}
+
+.api-preset-pill.active {
+  border-color: var(--accent-crimson);
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+}
+
+.adventure-filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.adventure-filter-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-card);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--ink-body);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.adventure-filter-tab.active {
+  border-color: var(--accent-crimson);
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+}
+
+.adventure-filter-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(120, 96, 62, 0.14);
+  font-family: var(--utility-font);
+  font-size: 0.72rem;
+}
+
+.adventure-hook-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.scale-badge {
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  border: 1px solid var(--border-card);
+  background: var(--surface-warm);
+  color: var(--ink-strong);
+}
+
+.scale-badge.scale-small {
+  border-color: rgba(61, 114, 92, 0.4);
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-strong);
+}
+
+.scale-badge.scale-medium {
+  border-color: var(--border-brass);
+  background: var(--accent-brass-soft);
+  color: var(--accent-brass-strong);
+}
+
+.scale-badge.scale-large {
+  border-color: rgba(155, 56, 46, 0.4);
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+}
+
+.scale-badge.scale-improv {
+  border-color: rgba(94, 72, 140, 0.35);
+  background: #efeaf8;
+  color: #4f3a7a;
+}
+
+.adventure-meta-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+  color: var(--ink-muted);
+  font-size: 0.78rem;
+}
+
+.adventure-hook-tags {
+  margin-top: 8px;
+}
+
+.vital-cell.vital-warning {
+  border-color: rgba(192, 57, 43, 0.45);
+  background: var(--accent-crimson-soft);
+}
+
+.vital-cell.vital-warning strong {
+  color: var(--accent-danger);
+}

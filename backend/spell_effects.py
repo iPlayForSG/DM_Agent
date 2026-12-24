@@ -377,19 +377,19 @@ def advance_with_effects(logic):
         if index == 0:
             encounter.round_number += 1
             logic.state.rules_time_seconds += 6
-        candidate = encounter.combatants.get(order[index])
-        if not candidate:
+        next_actor = encounter.combatants.get(order[index])
+        if not next_actor:
             continue
-        encounter.current_combatant_id = candidate.combatant_id
-        before_turn(logic,candidate)
-        if candidate.defeat_state != 'dead':
+        encounter.current_combatant_id = next_actor.combatant_id
+        before_turn(logic,next_actor)
+        if next_actor.defeat_state != 'dead':
             # 失能也会进入自己的回合；反应额度此时恢复，不能延迟到解除控制后的下一轮。
             logic._reset_turn_action_state(encounter)
-        if logic._combatant_can_take_turn(candidate):
-            return candidate
-        if candidate.defeat_state != 'dead':
-            logic.effect_events.append({'type':'turn_skipped','target_name':candidate.name,'reason':'无法行动，仍结算回合末事件'})
-            repeat_saves(logic,candidate.combatant_id,'回合结束')
+        if logic._combatant_can_take_turn(next_actor):
+            return next_actor
+        if next_actor.defeat_state != 'dead':
+            logic.effect_events.append({'type':'turn_skipped','target_name':next_actor.name,'reason':'无法行动，仍结算回合末事件'})
+            repeat_saves(logic,next_actor.combatant_id,'回合结束')
     encounter.current_combatant_id = None
     return None
 

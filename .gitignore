@@ -23,13 +23,9 @@ frontend/.env.development.local
 # Local runtime saves and generated content
 backend/Game/
 backend/Characters/
-LOCAL_FRAMEWORK_DECISION.md
-BACKEND_API_DESIGN.md
-FRONTEND_API_DESIGN.md
-Walkthrough.md
-NEXT_SESSION_HANDOFF.md
 backend/runtime-logs/
 runtime-logs/
+output/
 
 # Local D&D source material and generated RAG indexes
 backend/Documents/

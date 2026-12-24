@@ -27,23 +27,39 @@ def get_attack_cast(state: GameState, caster_ref: str, cast_id: str) -> SpellAtt
     return cast
 
 
-def _cast_spell_bookkeeping(state: GameState, rules: RuleCatalog, caster_ref: str, spell_name: str, slot_level: int = 0):
+def _cast_spell_bookkeeping(state: GameState, rules: RuleCatalog, caster_ref: str, spell_name: str, slot_level: int = 0, *, as_ritual: bool = False):
     logic = GameLogic(state)
     caster = logic.get_character(caster_ref) or logic._concentration_character(caster_ref)
     if not caster:
         raise ValueError(f"Spell caster not found: {caster_ref}")
-    validation = rules.can_cast_spell(caster, spell_name, slot_level or None)
-    if not validation["ok"]:
-        raise ValueError(validation["error"])
-    details = validation["spell"]
-    canonical_name = str(validation["spell_name"])
-    resolved_slot = int(validation["resolved_slot_level"])
-    cost = rules.spell_action_cost(details)
+    if as_ritual:
+        details = rules.library.get_spell_details(spell_name)
+        if not details:
+            raise ValueError(f"Unknown spell: {spell_name}")
+        canonical_name = str(details.get("name") or spell_name).strip()
+        if not details.get("ritual"):
+            raise ValueError(f"{canonical_name} 不是仪式法术，无法以仪式施放。")
+        if state.encounter and state.encounter.active:
+            raise ValueError("战斗中无法以仪式施放法术（需要额外 10 分钟）。")
+        if canonical_name not in rules.library.normalize_spell_names(caster.spells.prepared):
+            raise ValueError(f"Spell not prepared or known: {canonical_name}")
+        resolved_slot = 0
+    else:
+        validation = rules.can_cast_spell(caster, spell_name, slot_level or None)
+        if not validation["ok"]:
+            raise ValueError(validation["error"])
+        details = validation["spell"]
+        canonical_name = str(validation["spell_name"])
+        resolved_slot = int(validation["resolved_slot_level"])
+    cost = "free" if as_ritual else rules.spell_action_cost(details)
     logic.require_actor_slot_available(caster.character_id, cost, "cast_spell")
-    profile = rules.get_spell_attack_profile(caster, canonical_name, resolved_slot)
+    profile = rules.get_spell_attack_profile(caster, canonical_name, resolved_slot or int(details.get("level") or 0))
     previous = caster.concentration_spell
-    rules.consume_spell_slot(caster, resolved_slot)
-    from spell_effects import dispatch
+    if not as_ritual:
+        rules.consume_spell_slot(caster, resolved_slot)
+    from spell_effects import dispatch, advance_time as advance_spell_time
+    if as_ritual:
+        advance_spell_time(logic, 600)
     dispatch(logic, "cast_spell", source_ref=caster.character_id)
     if details.get("concentration"):
         from spell_effects import end_concentration
@@ -89,8 +105,8 @@ def _cast_spell_bookkeeping(state: GameState, rules: RuleCatalog, caster_ref: st
 
 
 def cast_spell(state: GameState, rules: RuleCatalog, caster_ref: str, spell_name: str,
-               slot_level: int = 0, target_ref: str = "", target_refs=None):
-    from spell_rules import rule_for, RuleConflict, RulesUnavailable
+               slot_level: int = 0, target_ref: str = "", target_refs=None, as_ritual: bool = False):
+    from spell_rules import rule_for, RuleConflict
     from spell_effects import validate_targets, apply_rule, effect_patch
     from rules_catalog import proficiency_bonus_for_level
     work = state.model_copy(deep=True)
@@ -98,39 +114,64 @@ def cast_spell(state: GameState, rules: RuleCatalog, caster_ref: str, spell_name
     caster = logic.get_character(caster_ref) or logic._concentration_character(caster_ref)
     if not caster:
         raise ValueError(f"Spell caster not found: {caster_ref}")
-    validation = rules.can_cast_spell(caster, spell_name, slot_level or None)
-    if not validation["ok"]:
-        raise RuleConflict(validation["error"])
-    if work.encounter and work.encounter.active and int(validation["resolved_slot_level"]) > 0:
-        if any(record.get("caster_id") == caster.character_id and record.get("turn_key") == spell_turn_key(work)
-               and record.get("slot_level", 0) > 0 for record in work.spell_cast_history):
-            raise RuleConflict("同一战斗回合已经消耗过法术位，请调整行动。")
-    details = validation["spell"]
-    canonical = validation["spell_name"]
+    if as_ritual:
+        details = rules.library.get_spell_details(spell_name)
+        if not details:
+            raise RuleConflict(f"Unknown spell: {spell_name}")
+        canonical = str(details.get("name") or spell_name).strip()
+        if not details.get("ritual"):
+            raise RuleConflict(f"{canonical} 不是仪式法术，无法以仪式施放。")
+        if work.encounter and work.encounter.active:
+            raise RuleConflict("战斗中无法以仪式施放法术（需要额外 10 分钟）。")
+        if canonical not in rules.library.normalize_spell_names(caster.spells.prepared):
+            raise RuleConflict(f"Spell not prepared or known: {canonical}")
+        resolved_slot = 0
+        effective_level = int(details.get("level") or 0)
+    else:
+        validation = rules.can_cast_spell(caster, spell_name, slot_level or None)
+        if not validation["ok"]:
+            raise RuleConflict(validation["error"])
+        resolved_slot = int(validation["resolved_slot_level"])
+        effective_level = resolved_slot
+        details = validation["spell"]
+        cost = rules.spell_action_cost(details)
+        logic.require_actor_slot_available(caster.character_id, cost, "cast_spell")
+        if work.encounter and work.encounter.active and resolved_slot > 0:
+            if any(record.get("caster_id") == caster.character_id and record.get("turn_key") == spell_turn_key(work)
+                   and record.get("slot_level", 0) > 0 for record in work.spell_cast_history):
+                raise RuleConflict("同一战斗回合已经消耗过法术位，请调整行动。")
+        canonical = validation["spell_name"]
     rule = rule_for(details)
-    attack_profile = rules.get_spell_attack_profile(caster, canonical, int(validation["resolved_slot_level"]))
-    if rule is None and not attack_profile:
-        raise RulesUnavailable(f"{canonical}的规则资料尚未提供可执行的效果配置，不能将仅扣除资源当作完成施法。")
+    attack_profile = rules.get_spell_attack_profile(caster, canonical, effective_level)
     refs = list(target_refs or [])
     if target_ref:
         refs.insert(0, target_ref)
-    target_ids = validate_targets(logic, caster, refs, int(validation["resolved_slot_level"]), rule) if rule else []
-    payload, result_patch = _cast_spell_bookkeeping(work, rules, caster_ref, canonical, slot_level)
+    target_ids = validate_targets(logic, caster, refs, effective_level, rule) if rule else []
+    payload, result_patch = _cast_spell_bookkeeping(work, rules, caster_ref, canonical, slot_level, as_ritual=as_ritual)
+    class_def = rules.get_class_def(caster.class_name) or {}
+    ability = class_def.get("spellcasting_ability") or caster.spells.ability
+    modifier = rules.get_ability_modifier(caster, ability)
+    prof = proficiency_bonus_for_level(caster.level)
+    save_dc = 8 + prof + modifier
+    spell_attack_bonus = prof + modifier
+    payload["as_ritual"] = bool(as_ritual)
+    payload["spell_save_dc"] = save_dc
+    payload["spell_attack_bonus"] = spell_attack_bonus
+    payload["higher_levels"] = str(details.get("higherLevels") or details.get("higher_levels") or "")
     if rule:
-        class_def = rules.get_class_def(caster.class_name) or {}
-        ability = class_def.get("spellcasting_ability") or caster.spells.ability
-        modifier = rules.get_ability_modifier(caster, ability)
-        save_dc = 8 + proficiency_bonus_for_level(caster.level) + modifier
         result_patch = GameLogic._merge_patches(result_patch, apply_rule(logic, caster, canonical, target_ids,
-            int(validation["resolved_slot_level"]), rule, save_dc, modifier))
+            effective_level, rule, save_dc, modifier))
         payload.update({"target_ids": target_ids, "effect_resolution": "completed", "rule_id": rule["id"]})
-    else:
+    elif attack_profile:
         payload["effect_resolution"] = "pending_attack"
+    else:
+        payload["effect_resolution"] = "dm_adjudicated"
     payload["effect_events"] = [*payload.get("effect_events", []), *logic.effect_events]
     payload["current_concentration_spell"] = caster.concentration_spell
     payload["active_effects"] = [effect.model_dump(mode="json") for effect in work.active_spell_effects]
-    work.spell_cast_history.append({"rule_id": rule["id"] if rule else "attack", "caster_id": caster.character_id,
-        "target_id": "", "at": work.rules_time_seconds, "slot_level": int(validation["resolved_slot_level"]),
+    work.spell_cast_history.append({"rule_id": rule["id"] if rule else ("attack" if attack_profile else "dm_adjudicated"),
+        "caster_id": caster.character_id, "target_id": "", "at": work.rules_time_seconds,
+        "slot_level": resolved_slot, "as_ritual": bool(as_ritual),
         "turn_key": spell_turn_key(work), "spell_name": canonical})
     # 任一目标或后续效果失败时，整次施法（包含法术位、旧专注及NPC状态）均不发布。
     for field in type(state).model_fields:

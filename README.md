@@ -9,8 +9,8 @@ DM_Agent 是一个本地优先的 D&D 2024 单人跑团 DM Agent 原型。项目
 - 遭遇 XP 预算难度分级与自定义怪物 CR 估算（算法移植自 5e.tools 开源工具集）。
 - 本地游戏存档与战役阶段状态。
 - DM 可跨回合维护 NPC 动机与态度、地点、秘密、线索、反派时钟和任务。玩家在「时间线 → 战役见闻」查看已揭示的内容。
-- 新选冒险时启用后台准备，章末提交后修订。通过校验的私有提案在允许世界写入的正常回合采用。三类模拟玩家的对照实验见[战役评估与复测](docs/campaign-evaluation.md)。
-- 一个持续身份的 DM Brain 负责判断、工具调用和叙事；阶段只收窄上下文与能力，玩家通过自由输入决定下一步行动。
+- 新选冒险时启用后台准备，章末提交后修订；私有提案在允许世界写入的正常回合自动采用。
+- 一个持续身份的 DM Brain 负责判断、工具调用和叙事；按游戏阶段绑定确定性规则工具，玩家通过自由输入决定下一步行动。
 - 攻击、施法、技能检定、豁免检定、物品和特性使用等本地动作接口。
 - 默认基于本地规范化文档做确定性词法规则检索，可显式启用 Chroma/GGUF embedding 向量模式。
 - 默认通过本机 Codex CLI 使用 `gpt-5.6-terra` / `high`，也支持 OpenAI-compatible API 与 Claude Code CLI。
@@ -78,7 +78,7 @@ RAG 默认使用 `backend/Knowledge/grep_corpus` 的 heading-aware 词法索引�
 python backend/utils/normalize_rule_documents.py
 ```
 
-格式要求与人工整理边界见 [`docs/RULE_DOCUMENT_STANDARD.md`](docs/RULE_DOCUMENT_STANDARD.md)。默认运行只需要规范化语料；以下向量索引构建步骤均为可选能力。
+默认运行只需要规范化语料；以下向量索引构建步骤均为可选能力。
 
 正式构建：
 

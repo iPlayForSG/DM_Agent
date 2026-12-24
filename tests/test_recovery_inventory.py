@@ -10,7 +10,7 @@ os.environ.setdefault('DM_AGENT_SKIP_DOTENV','1')
 os.environ.setdefault('LANGGRAPH_CHECKPOINT_MODE','memory')
 from langchain_core.messages import AIMessage
 from codex_transport import TransientModelConnectionError
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine as DMGraphRunner
 from agent_tools import AgentToolService
 from models import ChatMessage, InventoryItem, TurnResult
 from game_logic import GameLogic
@@ -19,7 +19,7 @@ from roll_capture import capture_rolls
 from rules_catalog import RuleCatalog
 from storage import MonsterStorage
 from turn_stream import turn_time_budget,turn_stream_context
-import test_dm_graph_workflow as fixtures
+import test_helpers as fixtures
 
 
 class RecoveryInventoryTests(unittest.TestCase):
@@ -140,8 +140,7 @@ class RecoveryInventoryTests(unittest.TestCase):
         after=self.state.model_copy(deep=True)
         after.characters[self.hero].inventory.append(InventoryItem(name='Rope',quantity=2))
         after.campaign.reply_min_chars=100
-        with patch.object(self.runner,'_rewrite_response_to_length',return_value=('扩写叙事。**物品｜凭空获得 Rope +99**',[])):
-            result=self.runner._finalize_turn({'game_state':after.model_dump(mode='json'),'initial_game_state':self.state.model_dump(mode='json'),'final_response':'拿好了。','turn_status':'completed'})
+        result=self.runner._finalize_turn({'game_state':after.model_dump(mode='json'),'initial_game_state':self.state.model_dump(mode='json'),'final_response':'扩写叙事。**物品｜凭空获得 Rope +99**','turn_status':'completed'})
         self.assertEqual(result['turn_status'],'completed')
         self.assertIn('+2（现有 2）',result['final_response'])
         self.assertNotIn('+99',result['final_response'])

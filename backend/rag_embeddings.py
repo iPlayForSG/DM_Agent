@@ -8,6 +8,7 @@ import platform
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -52,8 +53,11 @@ class Qwen3EmbeddingFunction:
         self.base_url = (
             os.getenv("RAG_EMBEDDING_SERVER_BASE_URL", "").strip() or f"http://{self.host}:{self.port}"
         ).rstrip("/")
-        self.context_size = int(os.getenv("RAG_LLAMA_SERVER_CTX", "4096") or 4096)
-        self.ubatch = int(os.getenv("RAG_LLAMA_SERVER_UBATCH", "8192") or 8192)
+        self.context_size = max(512, int(os.getenv("RAG_LLAMA_SERVER_CTX", "2048") or 2048))
+        raw_ubatch = int(os.getenv("RAG_LLAMA_SERVER_UBATCH", "512") or 512)
+        self.ubatch = max(64, min(raw_ubatch, self.context_size))
+        self.n_batch = max(self.ubatch, min(1024, self.context_size))
+        self.idle_timeout_s = max(0, int(os.getenv("RAG_LLAMA_SERVER_IDLE_TIMEOUT_S", "120") or 120))
         self.n_gpu_layers = int(os.getenv("RAG_LLAMA_SERVER_GPU_LAYERS", "999") or 999)
         self.startup_timeout_s = int(os.getenv("RAG_LLAMA_SERVER_STARTUP_TIMEOUT_S", "180") or 180)
         self.request_timeout_s = int(os.getenv("RAG_EMBEDDING_TIMEOUT_S", "600") or 600)
@@ -67,6 +71,8 @@ class Qwen3EmbeddingFunction:
         self.model_label = os.path.basename(self.model_path)
         self._process = None
         self._started_local_process = False
+        self._lock = threading.Lock()
+        self._idle_timer = None
         atexit.register(self.shutdown)
 
     def _resolve_llama_cpp_dir(self) -> str:
@@ -76,11 +82,11 @@ class Qwen3EmbeddingFunction:
 
         generic = os.path.join(os.path.dirname(__file__), "Knowledge", "llama_cpp")
         legacy_cuda = os.path.join(generic, "b8833-cuda12")
-        candidates = [generic, legacy_cuda] if platform.system() == "Darwin" else [legacy_cuda, generic]
-        for candidate in candidates:
-            if os.path.exists(candidate):
-                return candidate
-        return candidates[0]
+        runtime_dirs = [generic, legacy_cuda] if platform.system() == "Darwin" else [legacy_cuda, generic]
+        for runtime_dir in runtime_dirs:
+            if os.path.exists(runtime_dir):
+                return runtime_dir
+        return runtime_dirs[0]
 
     def _resolve_llama_server_path(self) -> str:
         configured = os.getenv("RAG_LLAMA_SERVER_PATH", "").strip()
@@ -156,13 +162,7 @@ class Qwen3EmbeddingFunction:
         finally:
             sock.close()
 
-    def _start_local_server(self) -> None:
-        if not self.llama_server_path or not os.path.exists(self.llama_server_path):
-            raise FileNotFoundError(
-                "llama-server was not found. Set RAG_LLAMA_SERVER_PATH, add it to PATH, "
-                "or place the platform binary under backend/Knowledge/llama_cpp."
-            )
-
+    def _build_server_args(self) -> List[str]:
         args = [
             self.llama_server_path,
             "-m",
@@ -174,8 +174,12 @@ class Qwen3EmbeddingFunction:
             self.host,
             "--port",
             str(self.port),
+            "--parallel",
+            "1",
             "-c",
             str(self.context_size),
+            "-b",
+            str(self.n_batch),
             "-ub",
             str(self.ubatch),
             "--no-warmup",
@@ -184,23 +188,46 @@ class Qwen3EmbeddingFunction:
             args.extend(["-ngl", str(self.n_gpu_layers)])
         else:
             args.extend(["-ngl", "0"])
+        return args
 
+    def _reset_idle_timer(self) -> None:
+        if not self._started_local_process or self.idle_timeout_s <= 0:
+            return
+        with self._lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            timer = threading.Timer(self.idle_timeout_s, self.shutdown)
+            timer.daemon = True
+            timer.start()
+            self._idle_timer = timer
+
+    def _start_local_server(self) -> None:
+        if not self.llama_server_path or not os.path.exists(self.llama_server_path):
+            raise FileNotFoundError(
+                "llama-server was not found. Set RAG_LLAMA_SERVER_PATH, add it to PATH, "
+                "or place the platform binary under backend/Knowledge/llama_cpp."
+            )
+
+        args = self._build_server_args()
         log_dir = Path(self.llama_cpp_dir or os.path.dirname(self.llama_server_path) or os.path.dirname(__file__))
         log_dir.mkdir(parents=True, exist_ok=True)
         stdout_path = log_dir / "llama_server_runtime.out.log"
         stderr_path = log_dir / "llama_server_runtime.err.log"
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         stdout_handle = open(stdout_path, "a", encoding="utf-8")
         stderr_handle = open(stderr_path, "a", encoding="utf-8")
-
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self._process = subprocess.Popen(
-            args,
-            cwd=self.llama_cpp_dir or os.path.dirname(self.llama_server_path),
-            stdout=stdout_handle,
-            stderr=stderr_handle,
-            creationflags=creationflags,
-        )
-        self._started_local_process = True
+        try:
+            self._process = subprocess.Popen(
+                args,
+                cwd=self.llama_cpp_dir or os.path.dirname(self.llama_server_path),
+                stdout=stdout_handle,
+                stderr=stderr_handle,
+                creationflags=creationflags,
+            )
+            self._started_local_process = True
+        finally:
+            stdout_handle.close()
+            stderr_handle.close()
 
         deadline = time.time() + self.startup_timeout_s
         while time.time() < deadline:
@@ -229,6 +256,7 @@ class Qwen3EmbeddingFunction:
         with urllib.request.urlopen(request, timeout=timeout_s or self.request_timeout_s) as response:
             body = json.loads(response.read().decode("utf-8"))
         data = sorted(body.get("data", []), key=lambda item: int(item.get("index", 0)))
+        self._reset_idle_timer()
         return [self._normalize_vector(item.get("embedding", [])) for item in data]
 
     @staticmethod
@@ -283,18 +311,32 @@ class Qwen3EmbeddingFunction:
         return embeddings
 
     def shutdown(self) -> None:
-        if self._process is None or not self._started_local_process:
+        with self._lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+                self._idle_timer = None
+            proc = self._process
+            started = self._started_local_process
+            self._process = None
+            self._started_local_process = False
+        if proc is None or not started:
             return
-        if self._process.poll() is None:
-            self._process.terminate()
+        if proc.poll() is None:
+            proc.terminate()
             try:
-                self._process.wait(timeout=10)
+                proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                self._process.kill()
-        self._process = None
-        self._started_local_process = False
+                proc.kill()
 
 
 @lru_cache(maxsize=1)
 def get_query_embedder() -> Qwen3EmbeddingFunction:
     return Qwen3EmbeddingFunction()
+
+
+def shutdown_query_embedder() -> None:
+    if get_query_embedder.cache_info().currsize > 0:
+        try:
+            get_query_embedder().shutdown()
+        finally:
+            get_query_embedder.cache_clear()

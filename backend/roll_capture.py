@@ -23,7 +23,9 @@ _last_roll: ContextVar[RollRecord | None] = ContextVar("last_roll", default=None
 
 @contextmanager
 def capture_rolls(initial=()):
+    parent = _capture.get()
     capture = RollCapture([item.model_copy(deep=True) for item in initial])
+    initial_ids = {item.record_id for item in capture.records}
     token = _capture.set(capture)
     last_token = _last_roll.set(None)
     test_token = _last_test.set(None)
@@ -33,6 +35,15 @@ def capture_rolls(initial=()):
         _last_roll.reset(last_token)
         _last_test.reset(test_token)
         _capture.reset(token)
+        if parent is not None:
+            for rec in capture.records:
+                if rec.record_id in initial_ids:
+                    continue
+                existing = next((i for i, e in enumerate(parent.records) if e.record_id == rec.record_id), None)
+                if existing is None:
+                    parent.records.append(rec)
+                else:
+                    parent.records[existing] = rec
 
 
 @contextmanager

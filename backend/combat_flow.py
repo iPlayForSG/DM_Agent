@@ -93,7 +93,7 @@ def guidance(state, flow, initial_payload=None):
             "action_used": encounter.turn_action_used,
             "bonus_action_used": encounter.turn_bonus_action_used,
         }
-        common += "Current authoritative party actor sheet: " + json.dumps(sheet, ensure_ascii=False) + ". "
+        common += "当前行动队员角色卡：" + json.dumps(sheet, ensure_ascii=False) + "。"
     if handoff_ready(state, flow):
         return common + "STOP: the next player decision is reached, or no player can act. Write the final in-world narration of the events already resolved, preserving any pre-combat story and giving significant combat moments room, then leave the next player's decision (or companion takeover if all players are unable to act). Do not execute more tools."
     if needs_advance(state, flow):

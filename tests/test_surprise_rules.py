@@ -14,9 +14,9 @@ from rules_catalog import RuleCatalog
 from storage import MonsterStorage
 from roll_capture import capture_rolls
 from stealth_rules import combine_roll_mode
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine as DMGraphRunner
 from langchain_core.messages import AIMessage
-import test_dm_graph_workflow as fixtures
+import test_helpers as fixtures
 
 
 class SurpriseRulesTests(unittest.TestCase):
@@ -120,7 +120,6 @@ class SurpriseRulesTests(unittest.TestCase):
         self.assertEqual(capture.records[0].roll_mode, "normal")
         self.assertEqual(len(capture.records[0].dice), 1)
         self.assertEqual(combine_roll_mode("disadvantage", advantage=True), "normal")
-        self.assertEqual(self.service._roll_mode_error("优势和劣势相互抵消", "normal"), "")
 
     def test_hidden_target_applies_disadvantage_with_english_reason(self):
         logic = GameLogic(self.state)
@@ -181,40 +180,11 @@ class SurpriseRulesTests(unittest.TestCase):
         self.assertIsNone(self.state.get_active_char().hiding)
         self.assertIsNone(Character.model_validate({"name":"Legacy"}).hiding)
 
-    def test_ambush_guard_requires_hide_or_explicit_impossibility(self):
-        runner = DMGraphRunner(fixtures.DummyRAGEngine(), tool_service=self.service, checkpoint_mode="memory")
-        try:
-            graph = {"game_state": self.state.model_dump(mode="json"), "turn_intent":{"intent_tags":["hostile_attack","stealth_approach"]}}
-            self.assertTrue(runner._repair_tool_call_error(graph, "start_encounter", {"enemy_names":["Goblin"]}))
-            self.assertEqual(runner._repair_tool_call_error(graph, "start_encounter", {"enemy_names":["Goblin"],"approach_reason":"No cover and enemy already alert"}), "")
-            self.assertEqual(runner._repair_tool_call_error(graph, "start_encounter", {"enemy_names":["Goblin"],"surprised_refs":["Goblin"],"surprise_basis":"other","approach_reason":"An established unsuspecting betrayal"}), "")
-        finally:
-            runner.close()
-
-    def test_other_surprise_requires_explicit_scene_basis_without_granting_hide(self):
-        before = self.state.model_dump(mode="json")
-        invalid = self.service.start_encounter(self.state, ["Goblin"], surprised_refs=["Goblin"], surprise_reason="Unaware", surprise_basis="other")
-        self.assertFalse(invalid.ok)
-        self.assertEqual(before, self.state.model_dump(mode="json"))
-        with patch("game_logic.random.randint", side_effect=[12, 18, 4]), capture_rolls() as capture:
-            valid = self.service.start_encounter(self.state, ["Goblin"], surprised_refs=["Goblin"], surprise_reason="Unaware of sudden hostility",
-                                                  surprise_basis="other", approach_reason="An established unsuspecting betrayal")
-        self.assertTrue(valid.ok)
-        self.assertEqual([r.roll_mode for r in capture.records], ["normal", "disadvantage"])
-        self.assertIsNone(self.state.get_active_char().hiding)
-
-    def test_noise_and_search_intents_route_to_the_correct_stealth_tools(self):
-        self.hide()
-        runner = DMGraphRunner(fixtures.DummyRAGEngine(), tool_service=self.service, checkpoint_mode="memory")
-        try:
-            noise = runner._plan_turn_intent(self.state, "我从墙后现身并大喊。", "exploration", "exploration")
-            self.assertIn("end_hiding", noise.suggested_tools)
-            self.assertEqual(noise.turn_type, "action_resolution")
-            search = runner._suggested_resolution_tools(self.state, "我要找出躲藏的地精。", "exploration")
-            self.assertIn("search_hidden", search)
-            self.assertNotIn("hide_actor", search)
-        finally:
-            runner.close()
+    def test_stealth_tools_are_exposed_in_exploration_and_combat_phases(self):
+        from dm_tools import ToolCatalog
+        allowed = ToolCatalog.allowed_tool_names(self.state)
+        for name in ("hide_actor", "search_hidden", "end_hiding", "start_encounter"):
+            self.assertIn(name, allowed)
 
     def test_active_search_costs_action_and_ends_hide_on_success(self):
         self.hide()

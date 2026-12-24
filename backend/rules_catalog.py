@@ -255,16 +255,16 @@ class RuleCatalog:
         # Normalize localized class keys before trying the requested name.
         class_def = self.get_class_def(class_name)
         library_keys = set(self.library.get_all_classes())
-        candidates = [
+        lookup_keys = [
             class_name,
             class_def.get("spell_library_key") if class_def else "",
             class_def.get("name") if class_def else "",
             class_def.get("id") if class_def else "",
         ]
-        for candidate in candidates:
-            if not candidate:
+        for key in lookup_keys:
+            if not key:
                 continue
-            normalized = str(candidate).strip()
+            normalized = str(key).strip()
             alias = SPELL_LIBRARY_KEY_ALIASES.get(normalized) or SPELL_LIBRARY_KEY_ALIASES.get(normalized.lower())
             if alias:
                 return alias
@@ -577,104 +577,12 @@ class RuleCatalog:
             return party
         return []
 
-    @staticmethod
-    def _challenge_rating_value(value: str) -> float:
-        normalized = str(value or "0").strip()
-        if "/" in normalized:
-            numerator, denominator = normalized.split("/", 1)
-            try:
-                return float(numerator) / float(denominator)
-            except (TypeError, ValueError, ZeroDivisionError):
-                return 99.0
-        try:
-            return float(normalized)
-        except (TypeError, ValueError):
-            return 99.0
-
-    @staticmethod
-    def _damage_expression_bounds(expression: str) -> Optional[tuple[float, int]]:
-        normalized = str(expression or "").lower().replace(" ", "")
-        match = re.fullmatch(r"(\d+)d(\d+)([+-]\d+)?", normalized)
-        if not match:
-            return None
-        count = int(match.group(1))
-        sides = int(match.group(2))
-        modifier = int(match.group(3) or 0)
-        return count * (sides + 1) / 2 + modifier, count * sides + modifier
-
-    def solo_level_one_encounter_error(
-        self,
-        state: GameState,
-        enemy_names: List[str],
-        enemy_hp: int,
-        enemy_ac: int,
-    ) -> str:
-        if not self._solo_level_one_party(state):
-            return ""
-        if int(enemy_hp or 0) > 15 or int(enemy_ac or 0) > 14:
-            return "For a solo level-1 party, a new encounter enemy must use at most 15 HP and AC 14."
-        return ""
-
     def encounter_participant_advice(self, state: GameState, enemy_names: List[str]) -> List[str]:
         count = len([name for name in enemy_names if str(name or "").strip()])
         if self._solo_level_one_party(state) and count > 1:
             # 难度提醒不能改变已经成立的现场事实，更不能把旁边的敌人从先攻中删去。
             return [f"单名1级角色面对{count}名敌人，行动次数处于劣势。按场景保留全部参战者；可用estimate_encounter_difficulty评估难度，不因人数删除敌人。"]
         return []
-
-    def solo_level_one_monster_template_error(
-        self,
-        state: GameState,
-        challenge_rating: str,
-        hp_max: int,
-        ac: int,
-        actions: Optional[List[str]] = None,
-    ) -> str:
-        party = self._solo_level_one_party(state)
-        if not party:
-            return ""
-        if self._challenge_rating_value(challenge_rating) > 0.5:
-            return "A game-authored monster facing one level-1 character must be CR 1/2 or lower."
-        encounter_error = self.solo_level_one_encounter_error(state, ["monster"], hp_max, ac)
-        if encounter_error:
-            return encounter_error
-        for action in actions or []:
-            text = str(action or "")
-            bonus_match = re.search(r"([+-]\d+)\s*(?:命中|to hit)", text, flags=re.IGNORECASE)
-            if bonus_match and int(bonus_match.group(1)) > 4:
-                return "A solo level-1 monster attack bonus cannot exceed +4."
-            damage_match = re.search(r"(\d+d\d+(?:[+-]\d+)?)", text, flags=re.IGNORECASE)
-            if damage_match:
-                attack_error = self.solo_level_one_npc_attack_error(
-                    state,
-                    int(bonus_match.group(1)) if bonus_match else 0,
-                    damage_match.group(1),
-                )
-                if attack_error:
-                    return attack_error
-        return ""
-
-    def solo_level_one_npc_attack_error(
-        self,
-        state: GameState,
-        attack_bonus: int,
-        damage_expression: str,
-    ) -> str:
-        party = self._solo_level_one_party(state)
-        if not party:
-            return ""
-        if int(attack_bonus or 0) > 4:
-            return "A solo level-1 enemy attack bonus cannot exceed +4."
-        damage_bounds = self._damage_expression_bounds(damage_expression)
-        if not damage_bounds:
-            return "A solo level-1 enemy attack requires a bounded dice damage expression."
-        _, maximum_damage = damage_bounds
-        if maximum_damage >= min(character.hp_max for character in party):
-            return (
-                "A routine enemy attack against a solo level-1 party cannot deal enough normal maximum damage "
-                "to drop the character from full HP in one hit."
-            )
-        return ""
 
     def _format_damage_expression(self, damage_die: str, ability_modifier: int) -> str:
         if ability_modifier > 0:
@@ -1018,7 +926,7 @@ class RuleCatalog:
             character.spells.ability = class_def["spellcasting_ability"]
             character.spells.casting_mode = class_def.get("spellcasting_mode", "prepared")
 
-        # 可用性检查不能修改角色；失败工具和只读 guardrail 都会调用这里。
+        # 可用性检查不能修改角色；失败工具和只读规则校验都会调用这里。
 
         starter_option = self.get_starter_option(class_def, character.starter_option_id)
         if starter_option and not character.starter_option_id:

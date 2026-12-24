@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'backend'))
 from library import Library
-from spell_rules import declared_spells,rule_for
+from spell_rules import rule_for
 from rules_catalog import RuleCatalog
 from models import Character
 from utils.translate_spell_catalog import audit, clean_chinese, make_terms, source_entries, spell_key, translate
@@ -44,8 +44,6 @@ class SpellTranslationTests(unittest.TestCase):
             self.assertEqual(details['name'],'魅惑类人')
             self.assertEqual(rule_for(details)['id'],'charm_person')
         self.assertEqual(library.localize_game_terms('魅惑人类'),'魅惑类人')
-        graph={'turn_intent':{'intent_tags':['spell_action']},'user_input':'对地精施放魅惑人类。'}
-        self.assertEqual(declared_spells(graph,library),['魅惑类人'])
 
     def test_source_typo_and_missing_entries_are_explicit(self):
         self.assertEqual(spell_key('Lightning Arrows'),spell_key('Lightning Arrow'))

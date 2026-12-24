@@ -26,6 +26,7 @@ import {
 import ShopCarousel, { ChoiceButton, SpellChoiceButton } from "./components/ShopCarousel";
 import {
   ABILITY_METHOD_LABELS,
+  ADVENTURE_SCALE_FILTERS,
   AI_GENERATED_ADVENTURE_ID,
   ATTACK_RESOLUTION_OPTIONS,
   CLASS_RECOMMENDED_STAT_ORDER,
@@ -33,7 +34,9 @@ import {
   CODEX_DEFAULT_REASONING_EFFORT,
   CODEX_REASONING_EFFORTS,
   CREATOR_STEPS,
+  DEFAULT_CLI_COMMANDS,
   DEFAULT_STATS,
+  DIRECT_API_PRESETS,
   EMPTY_ACTIONS,
   EMPTY_CHAR,
   EMPTY_ENCOUNTER_DRAFT,
@@ -196,6 +199,7 @@ export default function App() {
   const [isLlmSaving, setIsLlmSaving] = useState(false);
   const [llmStatusMessage, setLlmStatusMessage] = useState("");
   const [pendingAdventureId, setPendingAdventureId] = useState(null);
+  const [adventureScaleFilter, setAdventureScaleFilter] = useState("all");
   const [isBuilderLoading, setIsBuilderLoading] = useState(false);
   const [isAbilityGenerating, setIsAbilityGenerating] = useState(false);
   const [isLobbyLoading, setIsLobbyLoading] = useState(true);
@@ -254,7 +258,8 @@ export default function App() {
       cli_command:
         activeProfile.cli_command ||
         nextConfig.cli_command ||
-        (provider === "codex-cli" ? "codex" : provider === "claude-code" ? "claude" : ""),
+        DEFAULT_CLI_COMMANDS[provider] ||
+        "",
       cli_timeout_s: activeProfile.cli_timeout_s || nextConfig.cli_timeout_s || 300,
     });
   }, []);
@@ -2428,8 +2433,7 @@ export default function App() {
                               provider,
                               model_name: provider === "codex-cli" ? CODEX_DEFAULT_MODEL : "",
                               reasoning_effort: provider === "codex-cli" ? CODEX_DEFAULT_REASONING_EFFORT : "",
-                              cli_command:
-                                provider === "claude-code" ? "claude" : provider === "codex-cli" ? "codex" : "",
+                              cli_command: DEFAULT_CLI_COMMANDS[provider] || "",
                             };
                           })
                         }
@@ -2442,6 +2446,43 @@ export default function App() {
                         ))}
                       </select>
                     </div>
+                    {llmDraft.provider === "openai-compatible" && (
+                      <div className="form-group api-preset-group">
+                        <label>常用直连 API 快捷预设</label>
+                        <div className="api-preset-bar">
+                          {DIRECT_API_PRESETS.map((preset) => {
+                            const isActivePreset =
+                              llmDraft.base_url.trim().replace(/\/+$/, "") === preset.base_url.replace(/\/+$/, "");
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                className={`api-preset-pill ${isActivePreset ? "active" : ""}`}
+                                disabled={isLlmSaving}
+                                onClick={() =>
+                                  setLlmDraft((prev) => {
+                                    const knownPresetLabels = new Set(DIRECT_API_PRESETS.map((p) => p.label));
+                                    const nextLabel =
+                                      !prev.profile_label || knownPresetLabels.has(prev.profile_label)
+                                        ? preset.label
+                                        : prev.profile_label;
+                                    return {
+                                      ...prev,
+                                      profile_label: nextLabel,
+                                      base_url: preset.base_url,
+                                      model_name: preset.model_name,
+                                      api_key: preset.requires_key ? prev.api_key : "",
+                                    };
+                                  })
+                                }
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div className="form-group">
                       <label>模型名称</label>
                       <input
@@ -2449,10 +2490,12 @@ export default function App() {
                         onChange={(e) => setLlmDraft((prev) => ({ ...prev, model_name: e.target.value }))}
                         placeholder={
                           llmDraft.provider === "openai-compatible"
-                            ? "deepseek-v4-flash"
+                            ? "deepseek-chat / gpt-5.4 / gemini-2.5-pro"
                             : llmDraft.provider === "codex-cli"
                               ? CODEX_DEFAULT_MODEL
-                              : "可留空，使用 CLI 默认模型"
+                              : llmDraft.provider === "opencode-cli"
+                                ? "如 openai/gpt-5 或留空使用默认"
+                                : "可留空，使用 CLI 默认模型"
                         }
                         disabled={isLlmSaving}
                       />
@@ -2464,7 +2507,7 @@ export default function App() {
                           <input
                             value={llmDraft.base_url}
                             onChange={(e) => setLlmDraft((prev) => ({ ...prev, base_url: e.target.value }))}
-                            placeholder="https://api.deepseek.com"
+                            placeholder="https://api.deepseek.com/v1"
                             disabled={isLlmSaving}
                           />
                         </div>
@@ -2474,7 +2517,13 @@ export default function App() {
                             type="password"
                             value={llmDraft.api_key}
                             onChange={(e) => setLlmDraft((prev) => ({ ...prev, api_key: e.target.value }))}
-                            placeholder={editingLlmProfile?.api_key_configured ? "留空保持该档案密钥" : "填写 API Key"}
+                            placeholder={
+                              editingLlmProfile?.api_key_configured
+                                ? "留空保持该档案密钥"
+                                : /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(llmDraft.base_url || "")
+                                  ? "本地 Ollama/vLLM 可留空"
+                                  : "填写 API Key"
+                            }
                             autoComplete="new-password"
                             disabled={isLlmSaving}
                           />
@@ -2487,7 +2536,7 @@ export default function App() {
                           <input
                             value={llmDraft.cli_command}
                             onChange={(e) => setLlmDraft((prev) => ({ ...prev, cli_command: e.target.value }))}
-                            placeholder={llmDraft.provider === "claude-code" ? "claude" : "codex"}
+                            placeholder={DEFAULT_CLI_COMMANDS[llmDraft.provider] || "codex"}
                             disabled={isLlmSaving}
                           />
                         </div>
@@ -2528,10 +2577,10 @@ export default function App() {
                       {llmStatusMessage ||
                         llmHealthMessage ||
                         (llmDraft.provider === "openai-compatible"
-                          ? "API Key 不会显示；编辑已有档案时留空会保留该档案当前密钥。"
+                          ? "直连 API 支持原生 Tool Calling 与最低延迟流式输出；本地 Ollama/vLLM 可留空 API Key。"
                           : llmDraft.provider === "codex-cli"
-                            ? "Codex CLI 默认使用 gpt-5.6-terra / high；仅复用本机登录态，并在隔离的临时只读目录中运行。"
-                            : "CLI 使用本机已有登录态；运行时被限制在临时只读工作目录中。")}
+                            ? "Codex CLI 已启用热驻留 app-server 加速，默认 gpt-5.6-terra / high；仅复用本机订阅登录态并隔离只读运行。"
+                            : `${MODEL_PROVIDER_LABELS[llmDraft.provider] || "CLI"} 仅复用本机登录态，并在隔离临时只读目录中运行。`)}
                     </p>
                     <button type="submit" className="btn-primary" disabled={isLlmSaving}>
                       {isLlmSaving ? "保存中..." : "保存并启用"}
@@ -3839,36 +3888,99 @@ export default function App() {
                     <div className="panel-card adventure-selection-card">
                       <div className="panel-heading">
                         <h3>
-                          <IconSpark size={16} className="inline-section-icon" /> 选择冒险
+                          <IconSpark size={16} className="inline-section-icon" /> 选择冒险模组
                         </h3>
-                        <span>战役序幕</span>
+                        <span>短 / 中 / 长篇经典模组 · DM 即兴开场</span>
                       </div>
-                      <div className="timeline-list">
-                        {(gameState?.campaign?.available_adventures || []).map((hook) => {
-                          const isAiGeneratedAdventure = hook.adventure_id === AI_GENERATED_ADVENTURE_ID;
-                          const isPendingAdventure = pendingAdventureId === hook.adventure_id;
+                      <div className="adventure-filter-tabs" role="tablist" aria-label="按篇幅筛选模组">
+                        {ADVENTURE_SCALE_FILTERS.map((filter) => {
+                          const allHooks = gameState?.campaign?.available_adventures || [];
+                          const count =
+                            filter.id === "all"
+                              ? allHooks.length
+                              : allHooks.filter((item) => {
+                                  const scale =
+                                    item.scale ||
+                                    (item.adventure_id === AI_GENERATED_ADVENTURE_ID ? "improv" : "small");
+                                  return scale === filter.id;
+                                }).length;
                           return (
-                            <div key={hook.adventure_id} className="timeline-item adventure-hook-card">
-                              <div className="timeline-summary">{hook.title}</div>
-                              <div className="timeline-content">{hook.summary}</div>
-                              <div className="btn-row" style={{ marginTop: 12 }}>
-                                <button
-                                  className="btn-primary"
-                                  onClick={() => chooseAdventure(hook.adventure_id)}
-                                  disabled={isGameMutationBusy || localActionsLocked}
-                                >
-                                  {isPendingAdventure && isAiGeneratedAdventure
-                                    ? "主持人构思中..."
-                                    : isPendingAdventure
-                                      ? "准备中..."
-                                      : isAiGeneratedAdventure
-                                        ? "生成并开始"
-                                        : `选择：${hook.title}`}
-                                </button>
-                              </div>
-                            </div>
+                            <button
+                              key={filter.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={adventureScaleFilter === filter.id}
+                              className={`adventure-filter-tab ${adventureScaleFilter === filter.id ? "active" : ""}`}
+                              onClick={() => setAdventureScaleFilter(filter.id)}
+                            >
+                              {filter.label}
+                              <span className="adventure-filter-count">{count}</span>
+                            </button>
                           );
                         })}
+                      </div>
+                      <div className="timeline-list">
+                        {(gameState?.campaign?.available_adventures || [])
+                          .filter((hook) => {
+                            if (adventureScaleFilter === "all") return true;
+                            const scale =
+                              hook.scale || (hook.adventure_id === AI_GENERATED_ADVENTURE_ID ? "improv" : "small");
+                            return scale === adventureScaleFilter;
+                          })
+                          .map((hook) => {
+                            const isAiGeneratedAdventure = hook.adventure_id === AI_GENERATED_ADVENTURE_ID;
+                            const isPendingAdventure = pendingAdventureId === hook.adventure_id;
+                            const scale = hook.scale || (isAiGeneratedAdventure ? "improv" : "small");
+                            const scaleLabel =
+                              hook.scale_label ||
+                              (isAiGeneratedAdventure
+                                ? "DM 即兴"
+                                : scale === "large"
+                                  ? "长篇战役"
+                                  : scale === "medium"
+                                    ? "中篇模组"
+                                    : "短篇模组");
+                            return (
+                              <div key={hook.adventure_id} className={`timeline-item adventure-hook-card scale-card-${scale}`}>
+                                <div className="adventure-hook-header">
+                                  <div className="timeline-summary">{hook.title}</div>
+                                  <span className={`scale-badge scale-${scale}`}>{scaleLabel}</span>
+                                </div>
+                                <div className="adventure-meta-badges">
+                                  {hook.recommended_levels && <span>等级：{hook.recommended_levels}</span>}
+                                  {hook.estimated_chapters && <span>篇幅：{hook.estimated_chapters}</span>}
+                                  {hook.setting && <span>舞台：{hook.setting}</span>}
+                                  {hook.tone && <span>基调：{hook.tone}</span>}
+                                  {hook.difficulty && <span>难度：{hook.difficulty}</span>}
+                                </div>
+                                <div className="timeline-content">{hook.summary}</div>
+                                {hook.tags?.length > 0 && (
+                                  <div className="tags adventure-hook-tags">
+                                    {hook.tags.map((tag) => (
+                                      <span key={tag} className="tag">
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                <div className="btn-row" style={{ marginTop: 12 }}>
+                                  <button
+                                    className="btn-primary"
+                                    onClick={() => chooseAdventure(hook.adventure_id)}
+                                    disabled={isGameMutationBusy || localActionsLocked}
+                                  >
+                                    {isPendingAdventure && isAiGeneratedAdventure
+                                      ? "主持人现场构思中..."
+                                      : isPendingAdventure
+                                        ? "准备战役世界中..."
+                                        : isAiGeneratedAdventure
+                                          ? "让 DM 即兴开场"
+                                          : `开启模组：《${hook.title}》`}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
                       </div>
                     </div>
                   )}

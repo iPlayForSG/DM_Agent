@@ -17,7 +17,7 @@ os.environ.setdefault("RAG_AUTO_CONTEXT_RESULTS", "0")
 
 import main as api_main
 from game_logic import GameLogic
-from models import Character, ChatMessage, GameState, NodeTrace, PendingTurnState, ResourcePool, ToolResult, TurnResult, TurnTrace, ValidationIssue
+from models import Character, ChatMessage, GameState, NodeTrace, PendingTurnState, ResourcePool, ToolResult, TurnResult, TurnTrace
 from turn_stream import emit_turn_stream_event
 
 
@@ -544,16 +544,6 @@ class TurnStreamingApiTests(unittest.TestCase):
                     status="success",
                 )
             ],
-            validation_notes=["Normalized combat scene."],
-            validation_issues=[
-                ValidationIssue(
-                    validator="combat_phase",
-                    severity="warning",
-                    action="normalized",
-                    summary="Normalized combat scene.",
-                    metadata={"phase": "combat"},
-                )
-            ],
         )
         result = TurnResult(
             response="Resolved",
@@ -580,7 +570,6 @@ class TurnStreamingApiTests(unittest.TestCase):
                 "turn.started",
                 "rag.completed",
                 "tool.completed",
-                "validation.note",
                 "turn.completed",
                 "turn.saved",
                 "turn.finished",
@@ -591,10 +580,6 @@ class TurnStreamingApiTests(unittest.TestCase):
         self.assertEqual(events[1]["data"]["query_count"], 1)
         self.assertEqual(events[2]["data"]["tool_name"], "roll_dice")
         self.assertEqual(events[2]["data"]["payload"]["total"], 14)
-        self.assertEqual(events[3]["data"]["note"], "Normalized combat scene.")
-        self.assertEqual(events[3]["data"]["validator"], "combat_phase")
-        self.assertEqual(events[3]["data"]["severity"], "warning")
-        self.assertEqual(events[3]["data"]["action"], "normalized")
 
     def test_turn_stream_omits_hidden_roll_details(self) -> None:
         state = GameState(game_id="hidden-roll-stream", title="Hidden Roll Stream")

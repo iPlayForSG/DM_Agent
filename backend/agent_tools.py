@@ -14,7 +14,7 @@ from encounter_math import (
 from spell_effects import effect_patch
 from game_logic import DiceRoller, GameLogic
 from library import Library
-from models import Character, GameState, MonsterTemplate, MonsterTextEntry, SessionEvent, Stats, ToolResult
+from models import Character, GameState, MonsterTemplate, MonsterTextEntry, ResourcePool, SessionEvent, SpellSlot, Stats, ToolResult
 from rag import RAGEngine
 from rules_catalog import ABILITY_ALIAS, SKILL_TO_ABILITY, RuleCatalog
 from starter_shop import get_shop_catalog
@@ -22,7 +22,7 @@ from storage import MonsterStorage
 from combat_feedback import attack_outcome_text, attack_damage_text
 from roll_capture import dice_context
 from pydantic import ValidationError
-from world_state import WORLD_WRITES, LookupWorldEntry, clock_event_excerpt, clock_sources
+from world_state import WORLD_WRITES, LookupWorldEntry
 
 
 def merge_patch(current: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -134,20 +134,6 @@ class AgentToolService:
         return (getattr(combatant.stats, attr, 10) - 10) // 2
 
     @staticmethod
-    def _roll_mode_error(reason: str, roll_mode: str) -> str:
-        normalized_reason = str(reason or "").casefold()
-        normalized_mode = str(roll_mode or "normal").casefold()
-        claims_advantage = "优势" in normalized_reason or bool(re.search(r"\badvantage\b", normalized_reason))
-        claims_disadvantage = "劣势" in normalized_reason or bool(re.search(r"\bdisadvantage\b", normalized_reason))
-        if (claims_advantage or claims_disadvantage) and any(word in normalized_reason for word in ("抵消", "cancel", "offset")):
-            return "" if normalized_mode == "normal" else "reason claims canceled roll modifiers but roll_mode is not normal"
-        if claims_advantage and normalized_mode != "advantage":
-            return "reason claims mechanical advantage but roll_mode is not advantage"
-        if claims_disadvantage and normalized_mode != "disadvantage":
-            return "reason claims mechanical disadvantage but roll_mode is not disadvantage"
-        return ""
-
-    @staticmethod
     def _roll_mode_summary(roll_mode: str) -> str:
         if roll_mode == "advantage":
             return "（优势）"
@@ -166,9 +152,18 @@ class AgentToolService:
         return None
 
     @staticmethod
-    def _normalize_text_entries(entries: Optional[List[str]]) -> List[MonsterTextEntry]:
+    def _normalize_text_entries(entries: Optional[List[Any]]) -> List[MonsterTextEntry]:
         normalized: List[MonsterTextEntry] = []
         for index, item in enumerate(entries or [], start=1):
+            if isinstance(item, MonsterTextEntry):
+                normalized.append(item)
+                continue
+            if isinstance(item, dict):
+                name = str(item.get("name") or f"Entry {index}").strip() or f"Entry {index}"
+                desc = str(item.get("description") or item.get("desc") or "").strip()
+                if desc:
+                    normalized.append(MonsterTextEntry(name=name, description=desc))
+                continue
             text = str(item).strip()
             if text:
                 normalized.append(MonsterTextEntry(name=f"Entry {index}", description=text))
@@ -217,7 +212,7 @@ class AgentToolService:
     def generate_ability_scores(
         self,
         state: GameState,
-        method: str,
+        method: str = "standard_array",
         scores: Optional[Dict[str, int]] = None,
     ) -> AgentToolExecution:
         result = self.ability_scores.generate(method, scores)
@@ -361,7 +356,7 @@ class AgentToolService:
             content=entry,
         )
 
-    def adjust_currency(self, state: GameState, character_ref: str, amount: int, denomination: str, reason: str) -> AgentToolExecution:
+    def adjust_currency(self, state: GameState, character_ref: str, amount: int, denomination: str = "gp", reason: str = "") -> AgentToolExecution:
         try:
             result = GameLogic(state).adjust_currency(character_ref, amount, denomination, reason)
         except ValueError as exc:
@@ -442,25 +437,27 @@ class AgentToolService:
         except ValueError as exc:
             return self._error(str(exc))
         serialized = entry.model_dump(mode="json")
-        receipt = self._success(
+        outcome = self._success(
             tool_name=name, summary="战役世界记录已更新", event_type="world_updated",
             payload={"visibility": "hidden"},
             state_patch={"world": {"entries": {command.entry_id: serialized}}},
         )
-        if name == "advance_world_clock" and command.source_event_id:
-            source = next(e for e in clock_sources(state) if e.event_id == command.source_event_id)
-            evidence = {"clock_id": command.entry_id, "source_event_id": command.source_event_id,
-                        "source_quote": command.source_quote or clock_event_excerpt(source)[:240],
-                        "basis": command.basis, "trigger": entry.fact.trigger}
-            receipt.tool_result.payload.update(evidence)
-            receipt.timeline_event.payload.update(evidence)
+        if name == "advance_world_clock":
+            evidence = {
+                "clock_id": command.entry_id,
+                "basis": command.basis,
+                "trigger": entry.fact.trigger,
+                "progress": entry.progress,
+            }
+            outcome.tool_result.payload.update(evidence)
+            outcome.timeline_event.payload.update(evidence)
         if name == "reveal_world_entry":
-            receipt.timeline_event.payload["discovery_published"] = True
-            receipt.timeline_event.content = f"{entry.discovery.title}：{entry.discovery.summary}"
-        # ToolMessage 可携带 DM 继续行动需要的信息，历史/时间线收据仅保留隐藏标记。
-        receipt.payload = {"entry_id": command.entry_id, "entry": serialized}
+            outcome.timeline_event.payload["discovery_published"] = True
+            outcome.timeline_event.content = f"{entry.discovery.title}：{entry.discovery.summary}"
+        # ToolMessage 可携带 DM 继续行动需要的信息，历史/时间线记录仅保留隐藏标记。
+        outcome.payload = {"entry_id": command.entry_id, "entry": serialized}
         state.world.entries[command.entry_id] = entry
-        return receipt
+        return outcome
 
     def record_world_entry(self, state: GameState, **args) -> AgentToolExecution:
         return self._write_world(state, "record_world_entry", args)
@@ -672,8 +669,8 @@ class AgentToolService:
         return self._success(tool_name=tool_name, summary=summary, payload=payload,
                              event_type="stealth_resolved", state_patch=patch)
 
-    def hide_actor(self, state: GameState, actor_ref: str, cover: str, observed: bool,
-                   reason: str, roll_mode: str = "normal"):
+    def hide_actor(self, state: GameState, actor_ref: str, cover: str = "three_quarters", observed: bool = False,
+                   reason: str = "", roll_mode: str = "normal"):
         from stealth_rules import hide_actor
         return self._stealth_action(state, hide_actor, "hide_actor", actor_ref=actor_ref, cover=cover,
                                     observed=observed, reason=reason, roll_mode=roll_mode)
@@ -684,7 +681,7 @@ class AgentToolService:
         return self._stealth_action(state, search_hidden, "search_hidden", actor_ref=actor_ref,
                                     target_ref=target_ref, passive=passive, roll_mode=roll_mode)
 
-    def end_hiding(self, state: GameState, actor_ref: str, reason: str):
+    def end_hiding(self, state: GameState, actor_ref: str, reason: str = ""):
         from stealth_rules import end_hiding, actor_for
         if not reason.strip():
             return self._error("Explain the noise, exposure or voluntary end of hiding")
@@ -700,7 +697,7 @@ class AgentToolService:
                              payload={"actor_name": actor.name, "reason": reason, "ended": bool(patch)},
                              event_type="stealth_resolved", state_patch=patch)
 
-    def register_scene_actor(self, state: GameState, name: str, source: str, creature_type: str = "",
+    def register_scene_actor(self, state: GameState, name: str, source: str = "scene", creature_type: str = "",
                              ability_scores: Optional[Dict[str, int]] = None, template_ref: str = "",
                              hp_max: int = 10, ac: int = 10, saving_throws: Optional[Dict[str, int]] = None,
                              condition_immunities: Optional[List[str]] = None) -> AgentToolExecution:
@@ -739,12 +736,6 @@ class AgentToolService:
         message = str(message or "").strip()
         if not message or len(message) > 1200:
             return self._error("规则反馈需为1至1200字的具体问题说明")
-        # 内部资料核验不是玩家决策，不能伪装成“行动需要调整”把修复责任交给玩家。
-        verification = re.search(r'核验|核对|核查|验证|verif', message, re.I)
-        internal_state = re.search(r'状态|规则层|后端|数据|state|backend|data', message, re.I)
-        delegation = re.search(r'请先|请你|重新声明|玩家|restate|confirm', message, re.I)
-        if verification and internal_state and delegation:
-            return self._error("这不是具体的玩家规则冲突。请自行读取已有权威状态并完成内部核对；已记录的法术效果无需玩家重新声明。等待效果到期应按实际经过的游戏时间调用advance_time，再裁定后续行动。")
         return self._success(tool_name="rules.feedback", summary=message,
                              payload={"message": message}, event_type="rules_feedback")
 
@@ -764,14 +755,6 @@ class AgentToolService:
             return self._error("Surprise basis must be hidden or other")
         if surprised_refs and surprise_basis == "other" and not approach_reason.strip():
             return self._error("Explain the established non-hiding cause of an unaware combat start")
-        balance_error = self.rules_catalog.solo_level_one_encounter_error(
-            state,
-            enemy_names,
-            enemy_hp,
-            enemy_ac,
-        )
-        if balance_error:
-            return self._error(balance_error)
         work = state.model_copy(deep=True)
         logic = GameLogic(work)
         try:
@@ -857,23 +840,18 @@ class AgentToolService:
         initiative_bonus: int = 0,
         size: str = "Medium",
         alignment: str = "Unaligned",
-        speed: int = 30,
+        speed: Any = 30,
         notes: str = "",
-        traits: Optional[List[str]] = None,
-        actions: Optional[List[str]] = None,
-        reactions: Optional[List[str]] = None,
-        bonus_actions: Optional[List[str]] = None,
+        traits: Optional[List[Any]] = None,
+        actions: Optional[List[Any]] = None,
+        reactions: Optional[List[Any]] = None,
+        bonus_actions: Optional[List[Any]] = None,
     ) -> AgentToolExecution:
-        if state.encounter and state.encounter.active:
-            balance_error = self.rules_catalog.solo_level_one_monster_template_error(
-                state,
-                challenge_rating,
-                hp_max,
-                ac,
-                actions,
-            )
-            if balance_error:
-                return self._error(balance_error)
+        if isinstance(speed, str):
+            speed_match = re.search(r"\d+", speed)
+            parsed_speed = int(speed_match.group(0)) if speed_match else 30
+        else:
+            parsed_speed = int(speed or 30)
         monster = MonsterTemplate(
             name=name,
             creature_type=creature_type,
@@ -883,7 +861,7 @@ class AgentToolService:
             initiative_bonus=initiative_bonus,
             size=size,
             alignment=alignment,
-            speed=speed,
+            speed=parsed_speed,
             notes=notes,
             traits=self._normalize_text_entries(traits),
             actions=self._normalize_text_entries(actions),
@@ -991,12 +969,9 @@ class AgentToolService:
             return self._error(str(exc))
 
         from stealth_rules import actor_for, is_invisible, combine_roll_mode
-        effective_mode = combine_roll_mode(roll_mode,
+        combine_roll_mode(roll_mode,
             advantage=is_invisible(actor_for(logic, attacker_ref)) and not target_sees_invisible,
             disadvantage=is_invisible(actor_for(logic, target_ref)) and not attacker_sees_invisible)
-        roll_mode_error = self._roll_mode_error(reason, effective_mode)
-        if roll_mode_error:
-            return self._error(roll_mode_error)
 
         requested_attack_bonus = attack_bonus
         requested_damage_expression = damage_expression
@@ -1028,13 +1003,6 @@ class AgentToolService:
             if attack_bonus is None or not str(damage_expression or "").strip():
                 return self._error("Non-character attacks require attack_bonus and damage_expression")
             attack_bonus = int(attack_bonus)
-            balance_error = self.rules_catalog.solo_level_one_npc_attack_error(
-                state,
-                attack_bonus,
-                damage_expression,
-            )
-            if balance_error:
-                return self._error(balance_error)
             resolved_attack_name = str(attack_name or "")
             modifier_source = "explicit_non_character"
 
@@ -1049,6 +1017,7 @@ class AgentToolService:
             attacker_sees_invisible=attacker_sees_invisible,
             target_sees_invisible=target_sees_invisible,
             range_disadvantage=bool(attacker and profile.get('range_disadvantage')),
+            distance_feet=distance_feet,
         )
         if not result:
             return self._error(f"Attack target not found: {target_ref}")
@@ -1135,10 +1104,6 @@ class AgentToolService:
         except ValueError as exc:
             return self._error(str(exc))
 
-        roll_mode_error = self._roll_mode_error(reason, roll_mode)
-        if roll_mode_error:
-            return self._error(roll_mode_error)
-
         requested_skill_name = skill_name
         canonical_skill_name = self.rules_catalog.normalize_skill_name(skill_name)
         actor = logic.get_character(actor_ref)
@@ -1209,9 +1174,6 @@ class AgentToolService:
         if automatic_save_rule(spell_name, self.library):
             return self._error("该法术的豁免由施法和来源事件自动结算，不可另行重掷。")
         logic = GameLogic(state)
-        roll_mode_error = self._roll_mode_error(reason, roll_mode)
-        if roll_mode_error:
-            return self._error(roll_mode_error)
         requested_save_name = save_name
         canonical_save_name = self.rules_catalog.normalize_save_name(save_name)
         target = self._linked_character(state, logic, target_ref)
@@ -1301,17 +1263,19 @@ class AgentToolService:
         )
 
     def cast_spell(self, state: GameState, caster_ref: str, spell_name: str,
-                   slot_level: int = 0, reason: str = "", target_ref: str = "", target_refs: Optional[List[str]] = None) -> AgentToolExecution:
+                   slot_level: int = 0, reason: str = "", target_ref: str = "", target_refs: Optional[List[str]] = None, as_ritual: bool = False) -> AgentToolExecution:
         from spell_resolution import cast_spell
         try:
-            payload, patch = cast_spell(state, self.rules_catalog, caster_ref, spell_name, slot_level, target_ref, target_refs)
+            payload, patch = cast_spell(state, self.rules_catalog, caster_ref, spell_name, slot_level, target_ref, target_refs, as_ritual=as_ritual)
         except ValueError as exc:
             from spell_rules import RuleConflict, RulesUnavailable
             code = "rule_conflict" if isinstance(exc, RuleConflict) else "rules_unavailable" if isinstance(exc, RulesUnavailable) else "resolution_error"
             return self._error(str(exc), {"ok": False, "code": code, "error": str(exc)})
         payload["reason"] = reason
         summary = f"{payload['caster_name']} 施放 {payload['spell_name']}"
-        if payload["resolved_slot_level"]:
+        if payload.get("as_ritual"):
+            summary += "（仪式施法，耗时 +10 分钟）"
+        elif payload["resolved_slot_level"]:
             summary += f"，消耗 {payload['resolved_slot_level']} 环法术位"
         summaries = [event.get("summary") or (f"{event.get('spell_name', '')}：{event.get('reason', '')}" if event.get("type") == "effect_ended" else "") for event in payload.get("effect_events", [])]
         if any(summaries):
@@ -1891,18 +1855,11 @@ class AgentToolService:
             )
             return self._error(f"Unknown adventure option: {adventure_id}. Available: {available or 'none'}")
 
-        # 与 REST 的 select-adventure 保持同一套阶段推进，但不在这里写存档或聊天记录；
+        # 与 REST 的 select-adventure 保持同一套阶段推进与世界图谱播种，但不在这里写存档或聊天记录；
         # 主回合的 finalize_turn 才是唯一提交点。
-        state.campaign.selected_adventure_id = selected.adventure_id
-        state.campaign.preparation_enabled = True
-        state.campaign.phase = "exploration"
-        state.campaign.setup_complete = True
-        state.campaign.current_chapter_number = 1
-        state.campaign.current_chapter_title = f"第一章：{selected.title}"
-        state.campaign.current_chapter_summary = selected.summary
-        state.scene = "exploration"
-        log_entry = f"选择冒险：{selected.title}"
-        state.adventure_log.append(log_entry)
+        from adventure_service import apply_selected_adventure
+
+        applied = apply_selected_adventure(state, selected, enable_preparation=True)
 
         payload = {
             "adventure_id": selected.adventure_id,
@@ -1911,6 +1868,9 @@ class AgentToolService:
             "opening_scene": selected.opening_scene or selected.summary,
             "chapter_number": state.campaign.current_chapter_number,
             "chapter_title": state.campaign.current_chapter_title,
+            "current_location": state.campaign.current_location,
+            "active_objectives": state.campaign.active_objectives,
+            "seeded_world_count": len(applied.get("seeded_entry_ids") or []),
         }
         return self._success(
             tool_name="campaign.select_adventure",
@@ -1921,6 +1881,7 @@ class AgentToolService:
             state_patch={
                 "scene": state.scene,
                 "adventure_log": state.adventure_log,
+                "world": state.world.model_dump(mode="json"),
                 "campaign": {
                     "phase": state.campaign.phase,
                     "selected_adventure_id": state.campaign.selected_adventure_id,
@@ -1929,6 +1890,9 @@ class AgentToolService:
                     "current_chapter_number": state.campaign.current_chapter_number,
                     "current_chapter_title": state.campaign.current_chapter_title,
                     "current_chapter_summary": state.campaign.current_chapter_summary,
+                    "current_location": state.campaign.current_location,
+                    "active_objectives": state.campaign.active_objectives,
+                    "chronicle_entries": state.campaign.chronicle_entries,
                 },
             },
         )
@@ -2112,5 +2076,320 @@ class AgentToolService:
                 "campaign": {"phase": state.campaign.phase},
                 "encounter": encounter.model_dump(mode="json"),
                 "adventure_log": state.adventure_log,
+            },
+        )
+
+    def take_short_rest(
+        self,
+        state: GameState,
+        hit_dice_by_character: Optional[Dict[str, int]] = None,
+        character_refs: Optional[List[str]] = None,
+        reason: str = "",
+    ) -> AgentToolExecution:
+        from rest_rules import take_short_rest as resolve_short_rest
+        from chronicle import append_chronicle_entry
+
+        try:
+            outcome = resolve_short_rest(
+                state,
+                hit_dice_to_spend=hit_dice_by_character,
+                character_refs=character_refs,
+            )
+        except ValueError as exc:
+            return self._error(str(exc))
+
+        append_chronicle_entry(state, "rest", "短休", outcome["summary"])
+        payload = {k: v for k, v in outcome.items() if k != "patch"}
+        payload["reason"] = reason
+        patch = GameLogic._merge_patches(
+            outcome["patch"],
+            {"campaign": {"chronicle_entries": list(state.campaign.chronicle_entries)}},
+        )
+        return self._success(
+            tool_name="rest.short_rest",
+            summary=outcome["summary"],
+            payload=payload,
+            event_type="short_rest_completed",
+            content=reason,
+            state_patch=patch,
+        )
+
+    def take_long_rest(
+        self,
+        state: GameState,
+        character_refs: Optional[List[str]] = None,
+        reason: str = "",
+    ) -> AgentToolExecution:
+        from rest_rules import take_long_rest as resolve_long_rest
+        from chronicle import append_chronicle_entry
+
+        try:
+            outcome = resolve_long_rest(
+                state,
+                character_refs=character_refs,
+            )
+        except ValueError as exc:
+            return self._error(str(exc))
+
+        append_chronicle_entry(state, "rest", "长休", outcome["summary"])
+        payload = {k: v for k, v in outcome.items() if k != "patch"}
+        payload["reason"] = reason
+        patch = GameLogic._merge_patches(
+            outcome["patch"],
+            {"campaign": {"chronicle_entries": list(state.campaign.chronicle_entries)}},
+        )
+        return self._success(
+            tool_name="rest.long_rest",
+            summary=outcome["summary"],
+            payload=payload,
+            event_type="long_rest_completed",
+            content=reason,
+            state_patch=patch,
+        )
+
+    def roll_death_save(
+        self,
+        state: GameState,
+        character_ref: str,
+        roll_mode: str = "normal",
+        reason: str = "",
+    ) -> AgentToolExecution:
+        logic = GameLogic(state)
+        try:
+            result = logic.roll_death_save(character_ref, roll_mode=roll_mode)
+        except ValueError as exc:
+            return self._error(str(exc))
+
+        outcome_text = {
+            "critical_recovery": "自然 20！恢复 1 点生命值并恢复意识",
+            "critical_failure": "自然 1！记录 2 次失败",
+            "success": "成功",
+            "failure": "失败",
+            "dead": "三次失败 -> 角色阵亡",
+            "stabilized": "三次成功 -> 伤势稳定",
+        }.get(result["outcome"], result["outcome"])
+        summary = (
+            f"{result['character_name']} 死亡豁免 {result['total']} -> {outcome_text} "
+            f"(成功 {result['death_save_successes']}/3，失败 {result['death_save_failures']}/3)"
+        )
+        if reason:
+            summary += f" | {self.library.localize_game_terms(reason)}"
+        payload = {k: v for k, v in result.items() if k != "patch"}
+        payload["reason"] = reason
+        return self._success(
+            tool_name="combat.death_save",
+            summary=summary,
+            payload=payload,
+            event_type="death_save_rolled",
+            content=reason,
+            state_patch=result["patch"],
+        )
+
+    def set_exhaustion(
+        self,
+        state: GameState,
+        target_ref: str,
+        level: int,
+        reason: str = "",
+    ) -> AgentToolExecution:
+        logic = GameLogic(state)
+        try:
+            result = logic.set_exhaustion(target_ref, int(level), reason=reason)
+        except ValueError as exc:
+            return self._error(str(exc))
+
+        if not result:
+            return self._error(f"Target not found: {target_ref}")
+        ex_lv = int(result["exhaustion_level"])
+        d20_pen = -2 * ex_lv
+        speed_pen = 5 * ex_lv
+        summary = (
+            f"{result['target_name']} 力竭等级调整为 {ex_lv} 级"
+            f"（D20 减值 {d20_pen}，速度减值 -{speed_pen} 尺）"
+        )
+        if result.get("defeat_state") == "dead":
+            summary += " -> 力竭致死"
+        if reason:
+            summary += f" | {self.library.localize_game_terms(reason)}"
+        payload = {k: v for k, v in result.items() if k != "patch"}
+        return self._success(
+            tool_name="character.set_exhaustion",
+            summary=summary,
+            payload=payload,
+            event_type="exhaustion_updated",
+            content=reason,
+            state_patch=result["patch"],
+        )
+
+    def set_inspiration(
+        self,
+        state: GameState,
+        character_ref: str,
+        granted: bool = True,
+        reason: str = "",
+    ) -> AgentToolExecution:
+        logic = GameLogic(state)
+        character = logic.get_character(character_ref)
+        if not character:
+            return self._error(f"Character not found: {character_ref}")
+
+        character.inspiration = bool(granted)
+        state_str = "获得英雄激励" if character.inspiration else "消耗/移除英雄激励"
+        summary = f"{character.name} {state_str}"
+        if reason:
+            summary += f" | {self.library.localize_game_terms(reason)}"
+        payload = {
+            "character_id": character.character_id,
+            "character_name": character.name,
+            "inspiration": character.inspiration,
+            "reason": reason,
+        }
+        return self._success(
+            tool_name="character.set_inspiration",
+            summary=summary,
+            payload=payload,
+            event_type="inspiration_updated",
+            content=reason,
+            state_patch={"characters": {character.character_id: {"inspiration": character.inspiration}}},
+        )
+
+    def level_up_character(
+        self,
+        state: GameState,
+        character_ref: str,
+        hp_method: str = "average",
+        subclass_id: str = "",
+        ability_increases: Optional[List[str]] = None,
+        reason: str = "",
+    ) -> AgentToolExecution:
+        from level_creation import options as level_options
+        from rest_rules import class_hit_die
+        from chronicle import append_chronicle_entry
+
+        logic = GameLogic(state)
+        character = logic.get_character(character_ref)
+        if not character:
+            return self._error(f"Character not found: {character_ref}")
+        if character.level >= 20:
+            return self._error(f"{character.name} 已达到最高等级 20 级。")
+
+        old_level = character.level
+        new_level = old_level + 1
+        old_hp_max = character.hp_max
+        old_con_mod = (character.stats.constitution - 10) // 2
+
+        preview = character.model_copy(deep=True)
+        preview.level = new_level
+        if subclass_id:
+            preview.subclass_id = subclass_id
+        if ability_increases:
+            preview.ability_increases[str(new_level)] = list(ability_increases)
+
+        profile = None
+        if self.rules_catalog is not None:
+            try:
+                profile = level_options(self.rules_catalog, preview)
+            except ValueError:
+                profile = None
+
+        hit_die = int(profile["hit_die"]) if profile else (character.hit_die_size or class_hit_die(character.class_name))
+        new_con_mod = (int(profile["stats"]["constitution"]) - 10) // 2 if profile else old_con_mod
+        retro_con_hp = max(0, (new_con_mod - old_con_mod) * old_level)
+
+        if hp_method == "roll":
+            with dice_context(kind="healing", actor=character.name, label="升级生命骰", reason=f"升至 {new_level} 级"):
+                roll_val, detail = DiceRoller.roll(f"1d{hit_die}")
+            hp_gain = max(1, roll_val + new_con_mod) + retro_con_hp
+        else:
+            detail = f"固定均值 {hit_die // 2 + 1} + 体质修正 {new_con_mod:+d}"
+            hp_gain = max(1, (hit_die // 2 + 1) + new_con_mod) + retro_con_hp
+            if profile and int(profile["hp_max"]) > old_hp_max and (int(profile["hp_max"]) - old_hp_max) <= (hit_die + max(0, new_con_mod) + retro_con_hp + 2):
+                hp_gain = max(1, int(profile["hp_max"]) - old_hp_max)
+
+        character.level = new_level
+        character.hit_die_size = hit_die
+        character.hp_max = old_hp_max + hp_gain
+        character.hp_current = min(character.hp_max, character.hp_current + hp_gain)
+        prev_hd = old_level if character.hit_dice_remaining is None else int(character.hit_dice_remaining)
+        character.hit_dice_remaining = min(new_level, prev_hd + 1)
+
+        new_feature_names: List[str] = []
+        if profile:
+            character.stats = Stats(**profile["stats"])
+            character.subclass_id = preview.subclass_id
+            if profile.get("subclass_name"):
+                character.subclass_name = profile["subclass_name"]
+            if ability_increases:
+                character.ability_increases[str(new_level)] = list(ability_increases)
+            character.experience_points = max(character.experience_points, int(profile.get("experience_points") or 0))
+
+            # Update spell slots preserving spent counts
+            new_slots: Dict[str, SpellSlot] = {}
+            for lvl_key, total_val in (profile["class_config"].get("starting_spell_slots") or {}).items():
+                key = str(lvl_key)
+                prev_slot = character.spells.slots.get(key)
+                prev_used = int(prev_slot.used) if prev_slot else 0
+                new_slots[key] = SpellSlot(total=int(total_val), used=min(int(total_val), prev_used))
+            if new_slots:
+                character.spells.slots = new_slots
+            if profile.get("forced_cantrips"):
+                character.spells.cantrips = list(dict.fromkeys([*character.spells.cantrips, *profile["forced_cantrips"]]))
+            if profile.get("forced_spells"):
+                character.spells.prepared = list(dict.fromkeys([*character.spells.prepared, *profile["forced_spells"]]))
+
+            # Update class resources preserving spent amounts
+            for res_name, spec in (profile["class_config"].get("resources") or {}).items():
+                new_max = int(spec.get("max_value", 0))
+                if res_name in character.resources:
+                    existing = character.resources[res_name]
+                    spent = max(0, int(existing.max_value) - int(existing.current_value))
+                    existing.max_value = new_max
+                    existing.current_value = max(0, new_max - spent)
+                    if "short_rest_recovery" in spec:
+                        existing.short_rest_recovery = int(spec["short_rest_recovery"])
+                else:
+                    character.resources[res_name] = ResourcePool(**spec)
+
+            character.class_features = list(profile.get("features") or [])
+            new_feature_names = [
+                str(f.get("name_display") or f.get("name") or "")
+                for f in character.class_features
+                if int(f.get("level") or 0) == new_level
+            ]
+
+        logic._sync_combatant_from_character(character)
+        summary = (
+            f"{character.name} 升至 {new_level} 级（{character.class_name}）："
+            f"HP +{hp_gain}（{old_hp_max} -> {character.hp_max}），生命骰 {character.hit_dice_remaining}/{new_level}d{hit_die}"
+        )
+        if new_feature_names:
+            summary += f"，解锁特性：{', '.join(new_feature_names)}"
+        if reason:
+            summary += f" | {self.library.localize_game_terms(reason)}"
+        append_chronicle_entry(state, "milestone", f"{character.name} 升至 {new_level} 级", summary)
+
+        payload = {
+            "character_id": character.character_id,
+            "character_name": character.name,
+            "old_level": old_level,
+            "new_level": new_level,
+            "hp_gain": hp_gain,
+            "hp_detail": detail,
+            "hp_max": character.hp_max,
+            "hp_current": character.hp_current,
+            "hit_die_size": character.hit_die_size,
+            "hit_dice_remaining": character.hit_dice_remaining,
+            "new_features": new_feature_names,
+            "reason": reason,
+        }
+        return self._success(
+            tool_name="character.level_up",
+            summary=summary,
+            payload=payload,
+            event_type="character_leveled_up",
+            content=reason,
+            state_patch={
+                "characters": {character.character_id: character.model_dump(mode="json")},
+                "campaign": {"chronicle_entries": list(state.campaign.chronicle_entries)},
             },
         )

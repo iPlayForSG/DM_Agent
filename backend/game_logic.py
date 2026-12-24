@@ -297,31 +297,31 @@ class GameLogic:
             return ""
 
         normalized_lower = normalized.lower()
-        stable_candidate = stable_id("evi", normalized)
+        expected_id = stable_id("evi", normalized)
         for record in self.state.evidence_records:
             if record.evidence_id == normalized:
                 return record.evidence_id
-            if record.evidence_id == stable_candidate:
+            if record.evidence_id == expected_id:
                 return record.evidence_id
             if record.title == normalized:
                 return record.evidence_id
             if record.title.lower() == normalized_lower:
                 return record.evidence_id
 
-        candidates = self.state.evidence_records
+        matching_records = self.state.evidence_records
         if holder_character_id:
-            candidates = [
-                record for record in candidates if record.holder_character_id == holder_character_id
-            ] or candidates
+            matching_records = [
+                record for record in matching_records if record.holder_character_id == holder_character_id
+            ] or matching_records
         if location:
             location_lower = location.lower()
-            candidates = [
+            matching_records = [
                 record
-                for record in candidates
+                for record in matching_records
                 if record.location.lower() == location_lower or record.source_ref.lower() == location_lower
-            ] or candidates
-        if len(candidates) == 1:
-            return candidates[0].evidence_id
+            ] or matching_records
+        if len(matching_records) == 1:
+            return matching_records[0].evidence_id
         return normalized
 
     def _start_turn_order_if_ready(self) -> bool:
@@ -343,6 +343,192 @@ class GameLogic:
         encounter.turn_order_started = True
         self._reset_turn_action_state(encounter)
         return True
+
+    @staticmethod
+    def _condition_set(actor: Any) -> set[str]:
+        if not actor:
+            return set()
+        aliases = {
+            "中毒": "poisoned", "恐慌": "frightened", "目盲": "blinded",
+            "倒地": "prone", "束缚": "restrained", "麻痹": "paralyzed",
+            "震慑": "stunned", "昏迷": "unconscious", "昏迷不醒": "unconscious",
+            "石化": "petrified", "失能": "incapacitated", "隐形": "invisible",
+        }
+        result: set[str] = set()
+        for raw in getattr(actor, "status_effects", []) or []:
+            key = str(raw or "").strip().casefold()
+            if key:
+                result.add(aliases.get(key, key))
+        return result
+
+    @staticmethod
+    def exhaustion_penalty(actor: Any) -> int:
+        level = int(getattr(actor, "exhaustion_level", 0) or 0)
+        return -2 * max(0, min(level, 6))
+
+    def set_exhaustion(self, identifier: str, level: int, reason: str = "") -> Optional[Dict[str, Any]]:
+        clamped = max(0, min(6, int(level)))
+        character = self.get_character(identifier)
+        if character:
+            previous = int(character.exhaustion_level or 0)
+            character.exhaustion_level = clamped
+            if clamped >= 6:
+                character.hp_current = 0
+                self._apply_defeat_state(character, "dead")
+                character.concentration_spell = ""
+                character.concentration_spell_level = 0
+            combatant = self._sync_combatant_from_character(character)
+            patch: Dict[str, Any] = {
+                "characters": {
+                    character.character_id: {
+                        "exhaustion_level": character.exhaustion_level,
+                        "defeat_state": character.defeat_state,
+                        "status_effects": list(character.status_effects),
+                        "concentration_spell": character.concentration_spell,
+                    }
+                }
+            }
+            if combatant:
+                patch["encounter"] = {
+                    "combatants": {
+                        combatant.combatant_id: {
+                            "exhaustion_level": combatant.exhaustion_level,
+                            "defeat_state": combatant.defeat_state,
+                            "status_effects": list(combatant.status_effects),
+                        }
+                    }
+                }
+            return {
+                "target_name": character.name,
+                "target_id": character.character_id,
+                "previous_level": previous,
+                "exhaustion_level": clamped,
+                "defeat_state": character.defeat_state,
+                "reason": reason,
+                "patch": self._route_actor_patch(patch),
+            }
+
+        combatant = self.get_combatant(identifier)
+        if not combatant:
+            return None
+        previous = int(combatant.exhaustion_level or 0)
+        combatant.exhaustion_level = clamped
+        if clamped >= 6:
+            combatant.hp_current = 0
+            self._apply_defeat_state(combatant, "dead")
+        linked = self._sync_character_from_combatant(combatant)
+        patch = {
+            "encounter": {
+                "combatants": {
+                    combatant.combatant_id: {
+                        "exhaustion_level": combatant.exhaustion_level,
+                        "defeat_state": combatant.defeat_state,
+                        "status_effects": list(combatant.status_effects),
+                    }
+                }
+            }
+        }
+        if linked:
+            patch["characters"] = {
+                linked.character_id: {
+                    "exhaustion_level": linked.exhaustion_level,
+                    "defeat_state": linked.defeat_state,
+                    "status_effects": list(linked.status_effects),
+                }
+            }
+        return {
+            "target_name": combatant.name,
+            "target_id": combatant.combatant_id,
+            "previous_level": previous,
+            "exhaustion_level": clamped,
+            "defeat_state": combatant.defeat_state,
+            "reason": reason,
+            "patch": self._route_actor_patch(patch),
+        }
+
+    def roll_death_save(self, character_ref: str, roll_mode: str = "normal") -> Dict[str, Any]:
+        character = self.get_character(character_ref)
+        if not character:
+            raise ValueError(f"Character not found for death save: {character_ref}")
+        if character.defeat_state == "dead":
+            raise ValueError(f"{character.name} 已死亡，无法进行死亡豁免。")
+        if character.hp_current > 0 or character.defeat_state != "unconscious":
+            raise ValueError(f"{character.name} 当前未处于 0 HP 昏迷濒死状态，无需死亡豁免。")
+        if character.is_stable:
+            raise ValueError(f"{character.name} 伤势已经稳定，无需继续掷死亡豁免。")
+
+        penalty = self.exhaustion_penalty(character)
+        with dice_context(kind="save", actor=character.name, label="死亡豁免", dc=10):
+            natural, total, detail = DiceRoller.roll_d20(penalty, roll_mode=roll_mode)
+
+        outcome = "failure"
+        if natural == 20:
+            character.hp_current = 1
+            character.death_save_successes = 0
+            character.death_save_failures = 0
+            character.is_stable = False
+            self._apply_defeat_state(character, "active")
+            outcome = "critical_recovery"
+        elif natural == 1:
+            character.death_save_failures = min(3, character.death_save_failures + 2)
+            outcome = "critical_failure"
+        elif total >= 10:
+            character.death_save_successes = min(3, character.death_save_successes + 1)
+            outcome = "success"
+        else:
+            character.death_save_failures = min(3, character.death_save_failures + 1)
+            outcome = "failure"
+
+        if character.death_save_failures >= 3:
+            self._apply_defeat_state(character, "dead")
+            character.concentration_spell = ""
+            character.concentration_spell_level = 0
+            outcome = "dead"
+        elif character.death_save_successes >= 3:
+            character.is_stable = True
+            character.death_save_successes = 0
+            character.death_save_failures = 0
+            outcome = "stabilized"
+
+        from roll_capture import annotate_test_roll
+        annotate_test_roll(success=(natural == 20 or (natural != 1 and total >= 10)), natural=natural, total=total, detail=detail)
+        combatant = self._sync_combatant_from_character(character)
+        patch: Dict[str, Any] = {
+            "characters": {
+                character.character_id: {
+                    "hp_current": character.hp_current,
+                    "death_save_successes": character.death_save_successes,
+                    "death_save_failures": character.death_save_failures,
+                    "is_stable": character.is_stable,
+                    "defeat_state": character.defeat_state,
+                    "status_effects": list(character.status_effects),
+                }
+            }
+        }
+        if combatant:
+            patch["encounter"] = {
+                "combatants": {
+                    combatant.combatant_id: {
+                        "hp_current": combatant.hp_current,
+                        "defeat_state": combatant.defeat_state,
+                        "status_effects": list(combatant.status_effects),
+                    }
+                }
+            }
+        return {
+            "character_id": character.character_id,
+            "character_name": character.name,
+            "natural": natural,
+            "total": total,
+            "detail": detail,
+            "outcome": outcome,
+            "hp_current": character.hp_current,
+            "death_save_successes": character.death_save_successes,
+            "death_save_failures": character.death_save_failures,
+            "is_stable": character.is_stable,
+            "defeat_state": character.defeat_state,
+            "patch": self._route_actor_patch(patch),
+        }
 
     @staticmethod
     def is_incapacitated(actor: Any) -> bool:
@@ -624,6 +810,7 @@ class GameLogic:
                 initiative_bonus=character.initiative_bonus,
                 status_effects=list(character.status_effects),
                 hiding=character.hiding.model_copy(deep=True) if character.hiding else None,
+                exhaustion_level=character.exhaustion_level,
                 defeat_state=character.defeat_state,
                 stats=character.stats.model_copy(deep=True),
                 skills=self._character_skill_modifiers(character),
@@ -653,6 +840,7 @@ class GameLogic:
         combatant.initiative_bonus = character.initiative_bonus
         combatant.status_effects = list(character.status_effects)
         combatant.hiding = character.hiding.model_copy(deep=True) if character.hiding else None
+        combatant.exhaustion_level = character.exhaustion_level
         combatant.defeat_state = character.defeat_state
         combatant.stats = character.stats.model_copy(deep=True)
         combatant.skills = self._character_skill_modifiers(character)
@@ -675,6 +863,7 @@ class GameLogic:
         character.initiative_bonus = combatant.initiative_bonus
         character.status_effects = list(combatant.status_effects)
         character.hiding = combatant.hiding.model_copy(deep=True) if combatant.hiding else None
+        character.exhaustion_level = combatant.exhaustion_level
         character.defeat_state = combatant.defeat_state
         return character
 
@@ -763,21 +952,39 @@ class GameLogic:
         result["effect_events"] = list(self.effect_events)
         return result
 
-    def update_target_hp(self, identifier: str, amount: int) -> Optional[Dict[str, Any]]:
-        return self._effect_transaction(lambda: self._settle_spell_effects(self._update_target_hp_base(identifier, amount), identifier, max(0, -amount)))
+    def update_target_hp(self, identifier: str, amount: int, *, critical: bool = False) -> Optional[Dict[str, Any]]:
+        return self._effect_transaction(lambda: self._settle_spell_effects(self._update_target_hp_base(identifier, amount, critical=critical), identifier, max(0, -amount)))
 
-    def _update_target_hp_base(self, identifier: str, amount: int) -> Optional[Dict[str, Any]]:
+    def _update_target_hp_base(self, identifier: str, amount: int, *, critical: bool = False) -> Optional[Dict[str, Any]]:
         concentration_check: Optional[Dict[str, Any]] = None
         damage_amount = max(0, -int(amount))
         character = self.get_character(identifier)
         if character:
+            was_at_zero = character.hp_current <= 0 and character.defeat_state == "unconscious"
+            old_hp = character.hp_current
             absorbed = min(max(0, character.temp_hp), damage_amount)
             character.temp_hp -= absorbed
+            effective_damage = max(0, damage_amount - absorbed)
             character.hp_current = max(0, min(character.hp_current + amount + absorbed, character.hp_max))
             if character.hp_current > 0 and character.defeat_state != "captured":
+                character.death_save_successes = 0
+                character.death_save_failures = 0
+                character.is_stable = False
                 self._apply_defeat_state(character, "active")
+            elif was_at_zero and effective_damage > 0:
+                if effective_damage >= character.hp_max:
+                    self._apply_defeat_state(character, "dead")
+                else:
+                    character.is_stable = False
+                    character.death_save_failures = min(3, character.death_save_failures + (2 if critical else 1))
+                    if character.death_save_failures >= 3:
+                        self._apply_defeat_state(character, "dead")
             elif character.hp_current <= 0 and amount < 0 and character.defeat_state == "active":
-                self._apply_defeat_state(character, "unconscious")
+                overflow = effective_damage - old_hp
+                if overflow >= character.hp_max:
+                    self._apply_defeat_state(character, "dead")
+                else:
+                    self._apply_defeat_state(character, "unconscious")
             combatant = self._sync_combatant_from_character(character)
             patch: Dict[str, Any] = {
                 "characters": {
@@ -786,6 +993,9 @@ class GameLogic:
                         "temp_hp": character.temp_hp,
                         "status_effects": character.status_effects,
                         "defeat_state": character.defeat_state,
+                        "death_save_successes": character.death_save_successes,
+                        "death_save_failures": character.death_save_failures,
+                        "is_stable": character.is_stable,
                     }
                 }
             }
@@ -1461,6 +1671,8 @@ class GameLogic:
             self.state.campaign.completed_chapters = remaining
             log_entry = f"Chapter {record.chapter_number} complete: {record.title} | {record.summary}"
             self.append_adventure_log(log_entry)
+            from chronicle import append_chronicle_entry
+            append_chronicle_entry(self.state, "chapter", f"第 {record.chapter_number} 章：{record.title}", record.summary)
             for character in self.state.characters.values():
                 experience_entry = f"Chapter {record.chapter_number}: {record.title} - {record.summary}"
                 if experience_entry not in character.major_experiences:
@@ -1639,10 +1851,12 @@ class GameLogic:
     def resolve_attack(self, attacker_ref: str, target_ref: str, attack_bonus: int,
                        damage_expression: str, damage_type: str = "", resolution_mode: str = "normal",
                        roll_mode: str = "normal", attacker_sees_invisible: bool = False,
-                       target_sees_invisible: bool = False, range_disadvantage: bool = False) -> Optional[Dict[str, Any]]:
+                       target_sees_invisible: bool = False, range_disadvantage: bool = False,
+                       distance_feet: Optional[float] = None) -> Optional[Dict[str, Any]]:
         return self._effect_transaction(self._resolve_attack_base, attacker_ref, target_ref, attack_bonus,
                                         damage_expression, damage_type, resolution_mode, roll_mode,
-                                        attacker_sees_invisible, target_sees_invisible, range_disadvantage)
+                                        attacker_sees_invisible, target_sees_invisible, range_disadvantage,
+                                        distance_feet)
 
     def _resolve_attack_base(
         self,
@@ -1656,6 +1870,7 @@ class GameLogic:
         attacker_sees_invisible: bool = False,
         target_sees_invisible: bool = False,
         range_disadvantage: bool = False,
+        distance_feet: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         target_character = self.get_character(target_ref)
         target_combatant = None if target_character else self.get_combatant(target_ref)
@@ -1668,22 +1883,36 @@ class GameLogic:
         target_ac = target.ac + sum(modifiers_for(self, target_ref, 'ac_bonus'))
         from stealth_rules import actor_for, is_invisible, combine_roll_mode, end_hiding
         attacker = actor_for(self, attacker_ref)
-        effective_mode = combine_roll_mode(roll_mode,
-            advantage=is_invisible(attacker) and not target_sees_invisible,
-            disadvantage=(is_invisible(target) and not attacker_sees_invisible) or range_disadvantage)
+        attacker_conds = self._condition_set(attacker)
+        target_conds = self._condition_set(target)
+        within_5ft = distance_feet is None or float(distance_feet) <= 5.0
+        cond_adv = bool(target_conds & {"blinded", "paralyzed", "petrified", "restrained", "stunned", "unconscious"}) or (
+            "prone" in target_conds and within_5ft
+        )
+        cond_disadv = bool(attacker_conds & {"poisoned", "frightened", "blinded", "prone", "restrained"}) or (
+            "prone" in target_conds and not within_5ft
+        )
+        effective_mode = combine_roll_mode(
+            roll_mode,
+            advantage=(is_invisible(attacker) and not target_sees_invisible) or cond_adv,
+            disadvantage=(is_invisible(target) and not attacker_sees_invisible) or range_disadvantage or cond_disadv,
+        )
         penalty = 0
         for expression in modifiers_for(self, target_ref, 'incoming_attack_penalty'):
             with dice_context(kind="effect", actor=target.name, target=self.get_actor_name(attacker_ref), label="防护效果", dc=None):
                 amount, _ = DiceRoller.roll(expression)
                 penalty += amount
+        exhaustion_mod = self.exhaustion_penalty(attacker)
         with dice_context(kind="attack", actor=self.get_actor_name(attacker_ref), target=target.name, label="攻击检定", dc=target_ac):
-            natural, attack_total, attack_detail = DiceRoller.roll_d20(attack_bonus - penalty, roll_mode=effective_mode)
+            natural, attack_total, attack_detail = DiceRoller.roll_d20(attack_bonus - penalty + exhaustion_mod, roll_mode=effective_mode)
         from d20_bonuses import apply_failed_test
         attack_total, attack_detail, bonus_events = apply_failed_test(
-            self, attacker_ref, attack_total, target_ac, attack_detail, eligible=natural not in (1, 20))
+            self, attacker_ref, attack_total, target_ac, attack_detail, eligible=natural not in (1, 20),
+            modifier=attack_bonus - penalty + exhaustion_mod, roll_mode=effective_mode)
         hiding_patch = end_hiding(self, attacker_ref) if attacker and attacker.hiding else {}
-        critical = natural == 20
-        hit = critical or (natural != 1 and attack_total >= target_ac)
+        hit = natural == 20 or (natural != 1 and attack_total >= target_ac)
+        auto_crit = hit and within_5ft and bool(target_conds & {"paralyzed", "unconscious"})
+        critical = natural == 20 or auto_crit
         from roll_capture import annotate_test_roll
         annotate_test_roll(success=hit, natural=natural, critical=critical, total=attack_total, detail=attack_detail)
         from spell_effects import dispatch
@@ -1701,17 +1930,18 @@ class GameLogic:
                 damage_total, damage_detail = DiceRoller.roll(damage_roll)
             damage_total = max(0, damage_total)
             # 先确定致死/非致死的最终败北状态，再触发持续法术的受伤事件。
-            hp_result = self._update_target_hp_base(target_ref, -damage_total)
+            hp_result = self._update_target_hp_base(target_ref, -damage_total, critical=critical)
             if hp_result:
                 patch = self._merge_patches(patch, hp_result["patch"])
                 target = hp_result["target"]
                 concentration_check = hp_result.get("concentration_check")
                 if target.hp_current <= 0:
+                    defeat_result = None
                     if resolution_mode == "nonlethal":
                         defeat_result = self.set_defeat_state(target_ref, "unconscious")
                     elif resolution_mode == "capture":
                         defeat_result = self.set_defeat_state(target_ref, "captured")
-                    else:
+                    elif getattr(target, "defeat_state", "active") != "dead":
                         defeat_result = self.set_defeat_state(target_ref, self._default_zero_hp_state(target_ref))
                     if defeat_result:
                         patch = self._merge_patches(patch, defeat_result["patch"])
@@ -1754,10 +1984,16 @@ class GameLogic:
         dc: int = 0,
         roll_mode: str = "normal",
     ) -> Dict[str, Any]:
+        from stealth_rules import actor_for, combine_roll_mode
+        actor = actor_for(self, actor_ref)
+        conds = self._condition_set(actor)
+        effective_mode = combine_roll_mode(roll_mode, disadvantage=bool(conds & {"poisoned", "frightened"}))
+        effective_mod = modifier + self.exhaustion_penalty(actor)
         with dice_context(kind="skill", actor=self.get_actor_name(actor_ref), label=skill_name, dc=dc if dc > 0 else None):
-            natural, total, detail = DiceRoller.roll_d20(modifier, roll_mode=roll_mode)
+            natural, total, detail = DiceRoller.roll_d20(effective_mod, roll_mode=effective_mode)
         from d20_bonuses import apply_failed_test
-        total, detail, bonus_events = apply_failed_test(self, actor_ref, total, dc, detail)
+        total, detail, bonus_events = apply_failed_test(
+            self, actor_ref, total, dc, detail, modifier=effective_mod, roll_mode=effective_mode)
         from roll_capture import annotate_test_roll
         annotate_test_roll(success=None if dc <= 0 else total >= dc, total=total, detail=detail)
         return {
@@ -1765,13 +2001,13 @@ class GameLogic:
             "patch": {"granted_dice": [b.model_dump(mode="json") for b in self.state.granted_dice]},
             "actor_name": self.get_actor_name(actor_ref),
             "skill_name": skill_name,
-            "modifier": modifier,
+            "modifier": effective_mod,
             "dc": dc,
             "natural": natural,
             "total": total,
             "detail": detail,
             "success": None if dc <= 0 else total >= dc,
-            "roll_mode": roll_mode,
+            "roll_mode": effective_mode,
         }
 
     def roll_saving_throw(
@@ -1782,10 +2018,34 @@ class GameLogic:
         dc: int,
         roll_mode: str = "normal",
     ) -> Dict[str, Any]:
+        from stealth_rules import actor_for, combine_roll_mode
+        target = actor_for(self, target_ref)
+        conds = self._condition_set(target)
+        ability_key = ABILITY_ALIAS.get(save_name, save_name).lower()
+        if ability_key in {"strength", "dexterity"} and bool(conds & {"paralyzed", "stunned", "unconscious", "petrified"}):
+            return {
+                "bonus_events": [],
+                "patch": {"granted_dice": [b.model_dump(mode="json") for b in self.state.granted_dice]},
+                "target_name": self.get_actor_name(target_ref),
+                "save_name": save_name,
+                "modifier": modifier,
+                "dc": dc,
+                "natural": 0,
+                "total": 0,
+                "detail": "因失能/麻痹/昏迷自动失败",
+                "success": False,
+                "roll_mode": roll_mode,
+            }
+        effective_mode = combine_roll_mode(
+            roll_mode,
+            disadvantage=(ability_key == "dexterity" and "restrained" in conds),
+        )
+        effective_mod = modifier + self.exhaustion_penalty(target)
         with dice_context(kind="save", actor=self.get_actor_name(target_ref), label=save_name, dc=dc):
-            natural, total, detail = DiceRoller.roll_d20(modifier, roll_mode=roll_mode)
+            natural, total, detail = DiceRoller.roll_d20(effective_mod, roll_mode=effective_mode)
         from d20_bonuses import apply_failed_test
-        total, detail, bonus_events = apply_failed_test(self, target_ref, total, dc, detail)
+        total, detail, bonus_events = apply_failed_test(
+            self, target_ref, total, dc, detail, modifier=effective_mod, roll_mode=effective_mode)
         from roll_capture import annotate_test_roll
         annotate_test_roll(success=total >= dc, total=total, detail=detail)
         return {
@@ -1793,13 +2053,13 @@ class GameLogic:
             "patch": {"granted_dice": [b.model_dump(mode="json") for b in self.state.granted_dice]},
             "target_name": self.get_actor_name(target_ref),
             "save_name": save_name,
-            "modifier": modifier,
+            "modifier": effective_mod,
             "dc": dc,
             "natural": natural,
             "total": total,
             "detail": detail,
             "success": total >= dc,
-            "roll_mode": roll_mode,
+            "roll_mode": effective_mode,
         }
 
     def set_initiative(self, identifier: str, initiative: int) -> Optional[Combatant]:
@@ -1833,9 +2093,10 @@ class GameLogic:
         surprised = combatant.surprised_at_start and not self.state.encounter.turn_order_started
         roll_mode = combine_roll_mode(advantage=is_invisible(combatant), disadvantage=surprised or self.is_incapacitated(combatant))
         reasons = [reason for reason, active in (("躲藏或隐形", is_invisible(combatant)), ("开战被突袭", surprised), ("失能", self.is_incapacitated(combatant))) if active]
-        expression = f"1d20{combatant.initiative_bonus:+d}" if combatant.initiative_bonus else "1d20"
+        init_mod = combatant.initiative_bonus + self.exhaustion_penalty(combatant)
+        expression = f"1d20{init_mod:+d}" if init_mod else "1d20"
         with dice_context(kind="initiative", actor=combatant.name, label="先攻", dc=None, reason="、".join(reasons)):
-            _, total, detail = DiceRoller.roll_d20(combatant.initiative_bonus, roll_mode)
+            _, total, detail = DiceRoller.roll_d20(init_mod, roll_mode)
         combatant.initiative_roll_mode = roll_mode
         combatant.initiative = total
         self._refresh_initiative_order()
@@ -1959,6 +2220,8 @@ class GameLogic:
 
         summary = self.build_encounter_end_summary(summary_payload)
         self.append_adventure_log(summary)
+        from chronicle import append_chronicle_entry
+        append_chronicle_entry(self.state, "combat", "战斗结束", summary)
         return {
             "encounter": ended_encounter,
             "summary": summary,
@@ -1991,9 +2254,11 @@ class GameLogic:
 
     def get_state_summary(self) -> str:
         # The DM prompt gets a compact but stateful snapshot instead of raw JSON.
+        from chronicle import format_campaign_time
         active = self.state.get_active_char()
         lines = [
             f"Scene: {self.state.scene}",
+            f"Campaign Time: {format_campaign_time(self.state.rules_time_seconds)}",
             f"Turn: {self.state.turn_number}",
             f"Title: {self.state.title or self.state.game_id or 'Untitled Adventure'}",
             "Party combat controllers: " + ", ".join(f"{c.name}: {'player' if self.state.is_player_controlled(c.character_id) else 'DM'}" for c in self.state.characters.values()),
@@ -2049,12 +2314,24 @@ class GameLogic:
                     statuses += f", 躲藏（发现DC {character.hiding.stealth_total}，{character.hiding.cover}）"
                 prepared_spell_names = self._library.normalize_spell_names(character.spells.prepared[:8])
                 prepared_spells = ", ".join(prepared_spell_names) if prepared_spell_names else "无"
+                hit_dice_rem = character.level if character.hit_dice_remaining is None else character.hit_dice_remaining
+                extra_bits = [f"Hit Dice {hit_dice_rem}/{character.level}d{character.hit_die_size}"]
+                if character.exhaustion_level > 0:
+                    extra_bits.append(f"Exhaustion Lv.{character.exhaustion_level} (-{2 * character.exhaustion_level} D20)")
+                if character.inspiration:
+                    extra_bits.append("Heroic Inspiration: Available")
+                if character.defeat_state == "unconscious" and character.hp_current <= 0:
+                    if character.is_stable:
+                        extra_bits.append("Death Saves: Stable")
+                    else:
+                        extra_bits.append(f"Death Saves: {character.death_save_successes}/3 succ, {character.death_save_failures}/3 fail")
                 lines.append(
                     (
                         f"- {character.name} [{character.character_id}] | "
                         f"{class_name} Lv.{character.level} | "
                         f"HP {character.hp_current}/{character.hp_max} | AC {character.ac} | "
                         f"Init Bonus {character.initiative_bonus:+d} | "
+                        f"{' | '.join(extra_bits)} | "
                         f"Defeat State: {character.defeat_state} | "
                         f"Status: {statuses} | Concentration: {self._library.normalize_spell_name(character.concentration_spell) if character.concentration_spell else 'none'} | Prepared Spells: {prepared_spells}"
                     )

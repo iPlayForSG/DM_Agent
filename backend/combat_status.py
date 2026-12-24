@@ -68,6 +68,16 @@ def combat_status_entries(state, ref):
                         'source':'','description':'攻击、言语施法、被发现或暴露可能结束躲藏。'})
     if value.temp_hp>0:
         entries.append({'id':'temp-hp','name':'临时生命','kind':'buff','summary':str(value.temp_hp),'source':'','description':'受到伤害时优先消耗临时生命；不会与另一份临时生命相加。'})
+    exhaustion = int(getattr(value, 'exhaustion_level', 0) or 0)
+    if exhaustion > 0:
+        entries.append({'id':'exhaustion','name':f'力竭 Lv.{exhaustion}','kind':'debuff',
+                        'summary':f'D20 检定 -{2 * exhaustion} · 速度 -{5 * exhaustion} 尺',
+                        'source':'D&D 2024 力竭规则',
+                        'description':'每级力竭令所有 D20 检定 -2、移动速度 -5 尺；达到 6 级立即死亡；长休减少 1 级。'})
+    if character and character.defeat_state == 'unconscious' and character.hp_current <= 0:
+        summary = '伤势稳定' if character.is_stable else f'成功 {character.death_save_successes}/3 · 失败 {character.death_save_failures}/3'
+        entries.append({'id':'death-saves','name':'濒死状态','kind':'debuff','summary':summary,'source':'',
+                        'description':'0 HP 昏迷时每回合开始须进行死亡豁免（DC 10）；满 3 次成功稳定，满 3 次失败死亡。'})
     if character and character.inspiration:
-        entries.append({'id':'inspiration','name':'激励','kind':'buff','summary':'可用','source':'','description':'已记录激励，可在规则允许时使用。'})
+        entries.append({'id':'inspiration','name':'英雄激励','kind':'buff','summary':'可用','source':'','description':'可在 D20 检定失败后消耗英雄激励重掷一次。'})
     return entries

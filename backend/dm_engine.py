@@ -1,0 +1,1531 @@
+"""下一代单环 D&D 5e 2024 地下城主引擎（DMEngine）。
+
+5 节点单图架构：
+prepare_turn -> dm_step -> execute_tool -> check_mechanics -> commit_turn
+"""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import os
+import re
+import sqlite3
+import time
+from typing import Annotated, Any, Dict, List, Optional, Sequence, TypedDict
+from uuid import uuid4
+
+import model_backends  # noqa: F401
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.errors import GraphInterrupt
+from langgraph.types import Command, interrupt
+from pydantic import ValidationError
+
+from agent_tools import AgentToolExecution, AgentToolService, merge_patch
+from chronicle import compile_campaign_chronicle
+from combat_flow import after_tool as update_combat_flow, guidance as combat_guidance, initial_flow, narrative_scope
+from d20_bonuses import decision_context, graph_decision, replay_pending_rolls
+from dm_tools import BATCH_SAFE_TOOLS, TOOL_SPECS, ToolCatalog
+from game_logic import GameLogic
+from model_backends import (
+    CODEX_CLI_PROVIDER,
+    CodingAgentCLIChatModel,
+    DEFAULT_MODEL_PROVIDER,
+    INVALID_TOOL_ARGS_KEY,
+    OPENAI_COMPATIBLE_PROVIDER,
+    default_cli_command,
+    default_model_name,
+    default_reasoning_effort,
+)
+from models import (
+    AdventureHook,
+    ChatMessage,
+    GameState,
+    NodeTrace,
+    PendingTurnState,
+    RollRecord,
+    SessionEvent,
+    ToolResult,
+    TurnResult,
+    TurnTrace,
+)
+from inventory_narration import ensure_inventory_annotations, inventory_annotations
+from prompts import build_dm_instruction
+from roll_capture import capture_rolls, settle_rolls, tool_roll_context
+from storage import GAME_DIR
+from turn_stream import emit_turn_stream_event, remaining_turn_seconds
+from world_prep import WorldPrepQueue, apply_world_prep
+from world_state import WORLD_TOOLS, agenda_context
+
+try:
+    from langchain_openai import ChatOpenAI
+except Exception:  # pragma: no cover - optional in offline unit tests
+    ChatOpenAI = None
+
+try:
+    from langgraph.checkpoint.sqlite import SqliteSaver
+except Exception:  # pragma: no cover
+    SqliteSaver = None
+
+
+PROMPT_CONTEXT_MAX_CHARS = 4200
+MAX_TOOL_STEPS = 18
+MAX_SAFE_BATCH_SIZE = 6
+CANCEL_INPUTS = {"取消", "算了", "暂不决定", "cancel"}
+TRANSIENT_ERRORS = ("timeout", "timed out", "rate limit", "429", "502", "503", "504", "connection", "temporary", "temporarily unavailable")
+
+
+class DMTurnState(TypedDict, total=False):
+    mode: str
+    thread_id: str
+    user_input: str
+    initial_game_state: Dict[str, Any]
+    game_state: Dict[str, Any]
+    messages: Annotated[List[BaseMessage], add_messages]
+    phase: str
+    instruction: str
+    allowed_tools: List[str]
+    combat_flow: Dict[str, Any]
+    rag_context: str
+    rag_metadata: Dict[str, Any]
+    tool_results: List[Dict[str, Any]]
+    timeline_events: List[Dict[str, Any]]
+    state_delta: Dict[str, Any]
+    node_traces: List[Dict[str, Any]]
+    step_count: int
+    consecutive_tool_errors: int
+    enemy_turn_nudges: int
+    narration_cap_nudge_sent: bool
+    world_prep_plan_id: str
+    turn_status: str
+    final_response: str
+    narrative_mode: str
+    rule_conflict_message: str
+    pending_dice_replay: List[Dict[str, Any]]
+
+
+def _extract_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+        return "".join(parts)
+    return str(content or "")
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}".casefold()
+    return any(marker in text for marker in TRANSIENT_ERRORS)
+
+
+def _checkpoint_db_default() -> str:
+    return os.path.join(GAME_DIR, "langgraph_checkpoints.sqlite")
+
+
+class DMEngine:
+    """单环 D&D 5e 2024 DM 引擎：无二次改写器、无关键词意图猜测、严格工具结算与原子提交。"""
+
+    def __init__(
+        self,
+        rag_engine: Any = None,
+        tool_service: Optional[AgentToolService] = None,
+        *,
+        model_name: str = "",
+        reasoning_effort: str = "",
+        api_key: str = "",
+        base_url: str = "",
+        model_provider: str = DEFAULT_MODEL_PROVIDER,
+        cli_command: str = "",
+        cli_timeout_s: int = 300,
+        enable_model: bool = False,
+        checkpoint_mode: Optional[str] = None,
+        checkpoint_db_path: Optional[str] = None,
+        world_prep: Optional[WorldPrepQueue] = None,
+    ):
+        self.rag_engine = rag_engine
+        self.tool_service = tool_service or AgentToolService(rag_engine, None, None)
+        self.model_provider = str(model_provider or DEFAULT_MODEL_PROVIDER).strip().lower()
+        self.model_name = str(model_name or "").strip() or default_model_name(self.model_provider)
+        self.reasoning_effort = str(reasoning_effort or "").strip() or default_reasoning_effort(self.model_provider)
+        self.api_key = str(api_key or "")
+        self.base_url = str(base_url or "")
+        self.cli_command = str(cli_command or "").strip() or default_cli_command(self.model_provider)
+        self.cli_timeout_s = max(10, min(int(cli_timeout_s or 300), 1800))
+        self.enable_model = bool(enable_model)
+        self.world_prep: Optional[WorldPrepQueue] = world_prep
+        self._model: Any = None
+        self._sqlite_conn: Optional[sqlite3.Connection] = None
+        self.checkpoint_backend = "memory"
+        self.checkpoint_db_path = ""
+        self.checkpoint_warning = ""
+        self._checkpointer = self._init_checkpointer(checkpoint_mode, checkpoint_db_path)
+        self._graph = self._build_graph()
+
+    @property
+    def preparation(self) -> Optional[WorldPrepQueue]:
+        return self.world_prep
+
+    @preparation.setter
+    def preparation(self, value: Optional[WorldPrepQueue]) -> None:
+        self.world_prep = value
+
+    def _init_checkpointer(self, mode: Optional[str], db_path: Optional[str]) -> Any:
+        effective_mode = (mode or os.getenv("LANGGRAPH_CHECKPOINT_MODE", "sqlite")).strip().lower()
+        if effective_mode == "memory" or SqliteSaver is None:
+            self.checkpoint_backend = "memory"
+            if effective_mode != "memory" and SqliteSaver is None:
+                self.checkpoint_warning = "langgraph-checkpoint-sqlite unavailable; using in-memory checkpointer."
+            return InMemorySaver()
+        resolved_path = db_path or os.getenv("LANGGRAPH_CHECKPOINT_DB_PATH") or _checkpoint_db_default()
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(resolved_path)), exist_ok=True)
+            self._sqlite_conn = sqlite3.connect(resolved_path, check_same_thread=False)
+            saver = SqliteSaver(self._sqlite_conn)
+            saver.setup()
+            self.checkpoint_backend = "sqlite"
+            self.checkpoint_db_path = resolved_path
+            return saver
+        except Exception as exc:  # pragma: no cover
+            self.checkpoint_backend = "memory"
+            self.checkpoint_warning = f"SQLite checkpointer fallback to memory: {exc}"
+            return InMemorySaver()
+
+    def _delete_checkpoint_thread(self, thread_id: str, *, turn_number: int = 0) -> None:
+        if not thread_id:
+            return
+        deleter = getattr(self._checkpointer, "delete_thread", None)
+        if callable(deleter):
+            try:
+                deleter(thread_id)
+            except Exception:
+                pass
+        if self._sqlite_conn is not None and turn_number > 0 and turn_number % 20 == 0:
+            try:
+                self._sqlite_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        if self.world_prep is not None:
+            self.world_prep.close()
+        try:
+            from codex_transport import close_codex_sessions
+            close_codex_sessions()
+        except Exception:
+            pass
+        if self._sqlite_conn is not None:
+            try:
+                self._sqlite_conn.close()
+            except Exception:
+                pass
+            self._sqlite_conn = None
+
+    def registered_agent_topology(self) -> Dict[str, List[str]]:
+        return ToolCatalog.topology()
+
+    def _create_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+        if not self.enable_model:
+            raise RuntimeError("模型尚未配置，请在设置中完成模型档案配置后再开始跑团。")
+        if self.model_provider == OPENAI_COMPATIBLE_PROVIDER:
+            if ChatOpenAI is None:
+                raise RuntimeError("langchain-openai 未安装，无法连接 OpenAI 兼容模型。")
+            return ChatOpenAI(
+                model=self.model_name,
+                api_key=self.api_key,
+                base_url=self.base_url or None,
+                timeout=self.cli_timeout_s,
+                max_retries=0,
+            )
+        return CodingAgentCLIChatModel(
+            provider=self.model_provider,
+            command=self.cli_command,
+            model_name=self.model_name,
+            reasoning_effort=self.reasoning_effort if self.model_provider == CODEX_CLI_PROVIDER else "",
+            timeout_s=self.cli_timeout_s,
+        )
+
+    @staticmethod
+    def _state_fingerprint(state: GameState) -> str:
+        raw = state.model_dump(mode="json")
+        for key in ("state_version", "updated_at", "pending_turn", "chat_history", "turn_traces"):
+            raw.pop(key, None)
+        encoded = json.dumps(raw, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @staticmethod
+    def _strip_inline_action_options(response: str) -> str:
+        lines = str(response or "").splitlines()
+        if not lines:
+            return ""
+        # Remove trailing numbered/bulleted suggested player action lists
+        item_pat = re.compile(r"^\s*(?:[1-9][\.、\)）]|[A-Da-d][\.、\)）]|[-*•])\s+\S+")
+        header_pat = re.compile(r"^\s*(?:你可以|你可以选择|接下来你可以|可选行动|行动建议|选项)[：:]?\s*$")
+        end = len(lines)
+        while end > 0 and not lines[end - 1].strip():
+            end -= 1
+        list_start = end
+        count = 0
+        while list_start > 0 and item_pat.match(lines[list_start - 1]):
+            list_start -= 1
+            count += 1
+        if count >= 2:
+            cut = list_start
+            while cut > 0 and not lines[cut - 1].strip():
+                cut -= 1
+            if cut > 0 and header_pat.match(lines[cut - 1]):
+                cut -= 1
+            if cut > 0:
+                return "\n".join(lines[:cut]).rstrip()
+        return str(response or "").strip()
+
+    @classmethod
+    def clean_player_response(cls, response: str) -> str:
+        text = str(response or "").strip()
+        if not text:
+            return ""
+        if text.startswith("```") and text.endswith("```"):
+            lines = text.splitlines()
+            if len(lines) >= 2:
+                text = "\n".join(lines[1:-1]).strip()
+        text = cls._strip_inline_action_options(text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
+
+    def _retrieve_rules(self, user_input: str) -> tuple[str, Dict[str, Any]]:
+        auto_n = int(os.getenv("RAG_AUTO_CONTEXT_RESULTS", "3") or "0")
+        if auto_n <= 0 or not self.rag_engine or not getattr(self.rag_engine, "is_ready", lambda: False)():
+            return "", {"used": False, "snippet_count": 0, "queries": []}
+        query = str(user_input or "").strip()
+        if not query:
+            return "", {"used": False, "snippet_count": 0, "queries": []}
+        try:
+            snippets = self.rag_engine.query(query, n_results=auto_n)
+        except Exception:
+            return "", {"used": False, "snippet_count": 0, "queries": [query]}
+        if not snippets:
+            return "", {"used": False, "snippet_count": 0, "queries": [query]}
+        lines: List[str] = []
+        for idx, item in enumerate(snippets[:auto_n], 1):
+            if isinstance(item, dict):
+                title = item.get("title") or item.get("source") or f"规则片段 {idx}"
+                body = item.get("content") or item.get("text") or ""
+                lines.append(f"[{idx}] {title}：{str(body).strip()[:450]}")
+            else:
+                lines.append(f"[{idx}] {str(item).strip()[:450]}")
+        meta = {"used": True, "snippet_count": len(lines), "queries": [query]}
+        emit_turn_stream_event("rag.completed", {"status": "completed", **meta})
+        return "\n".join(lines), meta
+
+    def _allowed_tools_for_state(self, state: GameState) -> List[str]:
+        names = ToolCatalog.allowed_tool_names(state)
+        if state.encounter and state.encounter.active:
+            if state.encounter.turn_action_used:
+                spent_action_tools = {"hide_actor", "search_hidden", "roll_skill_check", "use_item"}
+                if not state.pending_spell_attacks:
+                    spent_action_tools.add("attack_target")
+                names = [n for n in names if n not in spent_action_tools]
+            logic = GameLogic(state)
+            party_can_act = any(
+                c.side == "party" and logic._combatant_can_take_turn(c)
+                for c in state.encounter.combatants.values()
+            )
+            if not party_can_act and "advance_turn" in names:
+                names = [n for n in names if n != "advance_turn"]
+        return names
+
+    def _build_instruction_for_state(
+        self,
+        state: GameState,
+        user_input: str,
+        *,
+        rag_context: str = "",
+        combat_flow: Optional[Dict[str, Any]] = None,
+        initial_state_dict: Optional[Dict[str, Any]] = None,
+    ) -> tuple[str, str, List[str]]:
+        phase = ToolCatalog.effective_phase(state)
+        allowed = self._allowed_tools_for_state(state)
+        logic = GameLogic(state)
+        state_summary = logic.get_state_summary()
+        recent_history = logic.get_recent_history(limit=12)
+        chronicle = compile_campaign_chronicle(state, max_chars=PROMPT_CONTEXT_MAX_CHARS, recent_chat_window=12)
+        can_advance_clock = "advance_world_clock" in allowed
+        can_record_world = "record_world_entry" in allowed
+        world_ctx = state.world.context(user_input, max_chars=2400, separate_active_clocks=True)
+        agenda_ctx = agenda_context(state, can_advance=can_advance_clock, can_record=can_record_world)
+        scope = narrative_scope(state, combat_flow or initial_flow(state), initial_state_dict)
+        rag_enabled = bool(self.rag_engine and getattr(self.rag_engine, "is_ready", lambda: False)())
+        instruction = build_dm_instruction(
+            state_summary=state_summary,
+            recent_history=recent_history,
+            campaign_chronicle=chronicle,
+            rag_enabled=rag_enabled,
+            retrieved_context=rag_context,
+            phase_name=phase,
+            phase_objective=ToolCatalog.phase_objective(phase),
+            reply_min_chars=int(state.campaign.reply_min_chars or 0),
+            reply_max_chars=int(state.campaign.reply_max_chars or 0),
+            pacing_scope=scope,
+            world_context=world_ctx,
+            agenda_context=agenda_ctx,
+        )
+        flow_obj = combat_flow or initial_flow(state)
+        if flow_obj.get("combat") or (state.encounter and state.encounter.active):
+            instruction = instruction + "\n\n" + combat_guidance(state, flow_obj, initial_state_dict)
+        return phase, instruction, allowed
+
+    @staticmethod
+    def _clip_tail(text: str, limit: int = PROMPT_CONTEXT_MAX_CHARS) -> str:
+        raw = str(text or "")
+        return raw if len(raw) <= limit else raw[-limit:]
+
+    @staticmethod
+    def _clip_head(text: str, limit: int = PROMPT_CONTEXT_MAX_CHARS) -> str:
+        raw = str(text or "")
+        return raw if len(raw) <= limit else raw[:limit]
+
+    def _prepare_context(self, raw_state: Dict[str, Any]) -> Dict[str, Any]:
+        """Helper to build the system instruction and phase context for a state snapshot."""
+        state = GameState.model_validate(raw_state["game_state"])
+        user_input = str(raw_state.get("user_input", ""))
+        rag_context = self._clip_head(str(raw_state.get("rag_context", "")), PROMPT_CONTEXT_MAX_CHARS)
+        logic = GameLogic(state)
+        raw_summary = logic.get_state_summary()
+        state_summary = raw_summary if len(raw_summary) <= PROMPT_CONTEXT_MAX_CHARS else (raw_summary[: PROMPT_CONTEXT_MAX_CHARS // 2 - 4] + "\n...\n" + raw_summary[-(PROMPT_CONTEXT_MAX_CHARS // 2 - 4) :])
+        recent_history = self._clip_tail(logic.get_recent_history(limit=12), PROMPT_CONTEXT_MAX_CHARS)
+        campaign_memory = compile_campaign_chronicle(state, max_chars=PROMPT_CONTEXT_MAX_CHARS, recent_chat_window=12)
+        phase, instruction, allowed = self._build_instruction_for_state(
+            state,
+            user_input,
+            rag_context=rag_context,
+            combat_flow=raw_state.get("combat_flow"),
+            initial_state_dict=raw_state.get("initial_game_state"),
+        )
+        return {
+            "phase": phase,
+            "instruction": instruction,
+            "allowed_tools": allowed,
+            "state_summary": state_summary,
+            "recent_history": recent_history,
+            "campaign_memory": campaign_memory,
+            "rag_context": rag_context,
+        }
+
+    @staticmethod
+    def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
+        parts: List[str] = []
+        for issue in exc.errors()[:4]:
+            loc = ".".join(str(x) for x in issue.get("loc", ())) or "args"
+            msg = str(issue.get("msg") or "invalid value")
+            parts.append(f"{loc}: {msg}")
+        return f"工具 {tool_name} 参数校验失败：{'；'.join(parts)}"
+
+    @classmethod
+    def _validate_tool_args(
+        cls,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        method: Optional[Any] = None,
+    ) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+        raw = dict(tool_args or {})
+        if INVALID_TOOL_ARGS_KEY in raw:
+            return None, f"工具 {tool_name} 参数 JSON 解析失败：{raw[INVALID_TOOL_ARGS_KEY]}"
+        spec = TOOL_SPECS.get(tool_name)
+        if spec is None:
+            return raw, None
+        try:
+            validated = spec.args_schema.model_validate(raw)
+        except ValidationError as exc:
+            return None, cls._format_validation_error(tool_name, exc)
+
+        # WORLD_TOOLS 内部依赖嵌套模型的 model_fields_set 保留既有 links/actor_id/evidence_id
+        if tool_name in WORLD_TOOLS:
+            allowed_keys = set(spec.args_schema.model_fields.keys())
+            return {k: v for k, v in raw.items() if k in allowed_keys}, None
+
+        dumped = validated.model_dump()
+        fields_set = set(validated.model_fields_set)
+        if method is None:
+            return {
+                k: dumped[k]
+                for k, finfo in spec.args_schema.model_fields.items()
+                if k in fields_set or finfo.is_required()
+            }, None
+
+        try:
+            sig = inspect.signature(method)
+        except (TypeError, ValueError):
+            return {
+                k: dumped[k]
+                for k, finfo in spec.args_schema.model_fields.items()
+                if k in fields_set or finfo.is_required()
+            }, None
+
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            return {
+                k: dumped[k]
+                for k, finfo in spec.args_schema.model_fields.items()
+                if k in fields_set or finfo.is_required()
+            }, None
+
+        bound: Dict[str, Any] = {}
+        for pname, param in sig.parameters.items():
+            if pname in ("self", "state") or pname not in dumped:
+                continue
+            if pname in fields_set or param.default is inspect.Parameter.empty:
+                bound[pname] = dumped[pname]
+        return bound, None
+
+    @staticmethod
+    def _select_executable_tool_batch(tool_calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if len(tool_calls) <= 1:
+            return list(tool_calls)
+        first_name = str(tool_calls[0].get("name") or "")
+        if first_name not in BATCH_SAFE_TOOLS:
+            return [tool_calls[0]]
+        selected: List[Dict[str, Any]] = []
+        for tc in tool_calls:
+            if str(tc.get("name") or "") not in BATCH_SAFE_TOOLS or len(selected) >= MAX_SAFE_BATCH_SIZE:
+                break
+            selected.append(tc)
+        return selected or [tool_calls[0]]
+
+    def _execute_single_tool(
+        self,
+        state: GameState,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        allowed_tools: Sequence[str],
+    ) -> AgentToolExecution:
+        if tool_name not in allowed_tools:
+            return AgentToolExecution(ok=False, error=f"当前阶段不允许调用工具：{tool_name}")
+        method = getattr(self.tool_service, tool_name, None)
+        if not callable(method):
+            return AgentToolExecution(ok=False, error=f"未注册的工具：{tool_name}")
+        validated_args, validation_error = self._validate_tool_args(tool_name, tool_args, method=method)
+        if validation_error:
+            return AgentToolExecution(ok=False, error=validation_error)
+        with tool_roll_context(tool_name=tool_name) as roll_outcome:
+            try:
+                execution = method(state, **dict(validated_args or {}))
+            except GraphInterrupt:
+                raise
+            except Exception as exc:
+                return AgentToolExecution(ok=False, error=str(exc))
+            if not isinstance(execution, AgentToolExecution):
+                roll_outcome["ok"] = True
+                return AgentToolExecution(ok=True, payload={"result": execution})
+            roll_outcome["ok"] = bool(execution.ok)
+            return execution
+
+    @staticmethod
+    def _dm_controlled_turn_pending(graph_state: Dict[str, Any]) -> bool:
+        if graph_state.get("turn_status") in {"failed", "cancelled", "input_required", "rule_conflict", "rules_feedback"}:
+            return False
+        state = GameState.model_validate(graph_state["game_state"])
+        encounter = state.encounter
+        if not encounter or not encounter.active:
+            return False
+        current = encounter.get_current_combatant()
+        if not current:
+            return False
+        logic = GameLogic(state)
+        if not logic._combatant_can_take_turn(current):
+            return False
+        if current.linked_character_id and state.is_player_controlled(current.linked_character_id):
+            return False
+        # Only pending if at least one player-controlled combatant is still able to take turns
+        has_player_actor = any(
+            c.linked_character_id
+            and state.is_player_controlled(c.linked_character_id)
+            and logic._combatant_can_take_turn(c)
+            for c in encounter.combatants.values()
+        )
+        return has_player_actor
+
+    # -----------------------------------------------------------------------
+    # Graph Nodes (5 nodes total)
+    # -----------------------------------------------------------------------
+
+    def _node_prepare_turn(self, graph_state: DMTurnState) -> Dict[str, Any]:
+        state = GameState.model_validate(graph_state["game_state"])
+        user_input = str(graph_state.get("user_input") or "")
+        state_delta = dict(graph_state.get("state_delta") or {})
+        world_prep_plan_id = ""
+
+        if graph_state.get("mode", "start") == "start" and state.campaign.preparation_enabled and self.world_prep is not None:
+            peek_fn = getattr(self.world_prep, "peek_if_ready", None)
+            if callable(peek_fn):
+                peeked = peek_fn(state.game_id)
+                if peeked is not None:
+                    world_prep_plan_id, plan = peeked
+                    monster_store = getattr(self.tool_service, "monster_storage", None)
+                    prep_outcome = apply_world_prep(state, plan, monster_storage=monster_store)
+                    if prep_outcome.get("patch"):
+                        state_delta = merge_patch(state_delta, prep_outcome["patch"])
+            else:
+                consumed = self.world_prep.consume_if_ready(state)
+                if isinstance(consumed, dict) and consumed.get("patch"):
+                    state_delta = merge_patch(state_delta, consumed["patch"])
+
+        rag_context, rag_meta = self._retrieve_rules(user_input)
+        flow = initial_flow(state)
+        phase, instruction, allowed = self._build_instruction_for_state(
+            state,
+            user_input,
+            rag_context=rag_context,
+            combat_flow=flow,
+            initial_state_dict=graph_state.get("initial_game_state"),
+        )
+        trace = NodeTrace(
+            node_name="prepare_turn",
+            status="completed",
+            summary=f"阶段={phase}，可用工具 {len(allowed)} 个",
+            metadata={"phase": phase, "allowed_tools_count": len(allowed), "rag_used": rag_meta.get("used", False)},
+        ).model_dump(mode="json")
+        emit_turn_stream_event("turn.node", {"node_name": "prepare_turn", "status": "completed", "metadata": trace["metadata"]})
+        return {
+            "game_state": state.model_dump(mode="json"),
+            "state_delta": state_delta,
+            "world_prep_plan_id": world_prep_plan_id,
+            "phase": phase,
+            "instruction": instruction,
+            "allowed_tools": allowed,
+            "combat_flow": flow,
+            "rag_context": rag_context,
+            "rag_metadata": rag_meta,
+            "messages": [HumanMessage(content=user_input)],
+            "node_traces": [*(graph_state.get("node_traces") or []), trace],
+            "step_count": 0,
+            "consecutive_tool_errors": 0,
+            "enemy_turn_nudges": 0,
+            "narration_cap_nudge_sent": False,
+            "turn_status": "completed",
+        }
+
+    def _invoke_model_with_streaming(self, bound_model: Any, messages: List[BaseMessage]) -> AIMessage:
+        remaining_turn_seconds(self.cli_timeout_s)
+        max_attempts = 2
+        last_exc: Optional[Exception] = None
+        for attempt in range(max_attempts):
+            remaining_turn_seconds(self.cli_timeout_s)
+            emit_turn_stream_event("agent.output.started", {"stage": "dm_model", "attempt": attempt + 1})
+            try:
+                if hasattr(bound_model, "stream") and callable(bound_model.stream):
+                    accumulated: Any = None
+                    for chunk in bound_model.stream(messages):
+                        accumulated = chunk if accumulated is None else (accumulated + chunk)
+                        delta = _extract_text(getattr(chunk, "content", ""))
+                        if delta:
+                            emit_turn_stream_event("agent.output.delta", {"stage": "dm_model", "text": delta})
+                    ai_msg = accumulated if isinstance(accumulated, AIMessage) else AIMessage(content=_extract_text(getattr(accumulated, "content", "")), tool_calls=list(getattr(accumulated, "tool_calls", None) or []))
+                else:
+                    ai_msg = bound_model.invoke(messages)
+                    text = _extract_text(getattr(ai_msg, "content", ""))
+                    if text:
+                        emit_turn_stream_event("agent.output.delta", {"stage": "dm_model", "text": text})
+                remaining_turn_seconds(self.cli_timeout_s)
+                emit_turn_stream_event("agent.output.completed", {"stage": "dm_model"})
+                return ai_msg
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 < max_attempts and _is_transient_error(exc):
+                    emit_turn_stream_event("agent.output.retrying", {"stage": "dm_model", "attempt": attempt + 2, "reason": str(exc)[:160]})
+                    time.sleep(0.5)
+                    continue
+                raise
+        raise last_exc or RuntimeError("Model invocation failed.")
+
+    _invoke_dm_model = _invoke_model_with_streaming
+
+    def _node_dm_step(self, graph_state: DMTurnState) -> Dict[str, Any]:
+        state = GameState.model_validate(graph_state["game_state"])
+        user_input = str(graph_state.get("user_input") or "")
+        phase, instruction, allowed = self._build_instruction_for_state(
+            state,
+            user_input,
+            rag_context=str(graph_state.get("rag_context") or ""),
+            combat_flow=graph_state.get("combat_flow"),
+            initial_state_dict=graph_state.get("initial_game_state"),
+        )
+        at_step_cap = bool(graph_state.get("narration_cap_nudge_sent"))
+        structured_tools = (
+            []
+            if at_step_cap
+            else [tool for tool in ToolCatalog.build_tools(state, lambda _n, _a: "") if tool.name in allowed]
+        )
+        model = self._create_model()
+        bound = model.bind_tools(structured_tools) if hasattr(model, "bind_tools") and structured_tools else model
+        if hasattr(bound, "bind"):
+            try:
+                bound = bound.bind(timeout=remaining_turn_seconds(self.cli_timeout_s))
+            except Exception:
+                pass
+
+        messages: List[BaseMessage] = [SystemMessage(content=instruction), *(graph_state.get("messages") or [])]
+        ai_msg = self._invoke_model_with_streaming(bound, messages)
+
+        node_traces = list(graph_state.get("node_traces") or [])
+        tool_calls = list(getattr(ai_msg, "tool_calls", None) or [])
+        if at_step_cap and tool_calls:
+            ai_msg = AIMessage(
+                content=_extract_text(ai_msg.content),
+                tool_calls=[],
+                id=getattr(ai_msg, "id", None),
+            )
+            tool_calls = []
+        elif len(tool_calls) > 1:
+            selected_calls = self._select_executable_tool_batch(tool_calls)
+            if len(selected_calls) < len(tool_calls):
+                ai_msg = AIMessage(
+                    content=_extract_text(ai_msg.content),
+                    tool_calls=selected_calls,
+                    id=getattr(ai_msg, "id", None),
+                )
+                batch_trace = NodeTrace(
+                    node_name="agent.dm.tool_batch_serialized",
+                    status="completed",
+                    summary=(
+                        f"单步串行执行首个工具：{selected_calls[0].get('name', '')}"
+                        if len(selected_calls) == 1
+                        else f"同批执行 {len(selected_calls)} 个只读/记账工具，截断后续 {len(tool_calls) - len(selected_calls)} 个调用"
+                    ),
+                    metadata={
+                        "kept_count": len(selected_calls),
+                        "dropped_count": len(tool_calls) - len(selected_calls),
+                        "tool_name": selected_calls[0].get("name", ""),
+                        "kept_tools": [str(c.get("name") or "") for c in selected_calls],
+                    },
+                ).model_dump(mode="json")
+                node_traces.append(batch_trace)
+                emit_turn_stream_event("turn.node", {"node_name": "agent.dm.tool_batch_serialized", "status": "completed", "metadata": batch_trace["metadata"]})
+                tool_calls = selected_calls
+
+        step_summary = (
+            "生成叙事回复"
+            if not tool_calls
+            else f"工具调用：{tool_calls[0].get('name', '')}"
+            if len(tool_calls) == 1
+            else f"批量工具调用：{', '.join(str(c.get('name') or '') for c in tool_calls)}"
+        )
+        step_trace = NodeTrace(
+            node_name="dm_step",
+            status="completed",
+            summary=step_summary,
+            metadata={"phase": phase, "has_tool_call": bool(tool_calls), "tool_call_count": len(tool_calls)},
+        ).model_dump(mode="json")
+        node_traces.append(step_trace)
+        emit_turn_stream_event("turn.node", {"node_name": "dm_step", "status": "completed", "metadata": step_trace["metadata"]})
+
+        return {
+            "phase": phase,
+            "instruction": instruction,
+            "allowed_tools": allowed,
+            "messages": [ai_msg],
+            "final_response": _extract_text(ai_msg.content) if not tool_calls else graph_state.get("final_response", ""),
+            "node_traces": node_traces,
+        }
+
+    def _route_after_dm_step(self, graph_state: DMTurnState) -> str:
+        messages = graph_state.get("messages") or []
+        last = messages[-1] if messages else None
+        tool_calls = list(getattr(last, "tool_calls", None) or []) if isinstance(last, AIMessage) else []
+        if tool_calls and int(graph_state.get("step_count") or 0) < MAX_TOOL_STEPS:
+            return "execute_tool"
+        return "check_mechanics"
+
+    def _node_execute_tool(self, graph_state: DMTurnState) -> Dict[str, Any]:
+        messages = graph_state.get("messages") or []
+        last = messages[-1]
+        pending_calls = list(getattr(last, "tool_calls", None) or [])
+        tool_call = pending_calls[0]
+        tool_name = str(tool_call.get("name") or "")
+        tool_args = dict(tool_call.get("args") or {})
+        tool_call_id = str(tool_call.get("id") or f"call-{uuid4().hex[:8]}")
+
+        state = GameState.model_validate(graph_state["game_state"])
+        allowed = list(graph_state.get("allowed_tools") or self._allowed_tools_for_state(state))
+        step_count = int(graph_state.get("step_count") or 0) + 1
+        node_traces = list(graph_state.get("node_traces") or [])
+
+        # 1. Special interactive tool: request_player_choice
+        if len(pending_calls) == 1 and tool_name == "request_player_choice":
+            validated_choice, choice_err = self._validate_tool_args(tool_name, tool_args)
+            if choice_err:
+                err_msg = ToolMessage(
+                    content=json.dumps({"ok": False, "error": choice_err}, ensure_ascii=False),
+                    tool_call_id=tool_call_id,
+                    name=tool_name,
+                )
+                consecutive = int(graph_state.get("consecutive_tool_errors") or 0) + 1
+                out_err: Dict[str, Any] = {
+                    "messages": [err_msg],
+                    "step_count": step_count,
+                    "consecutive_tool_errors": consecutive,
+                }
+                if consecutive >= 3:
+                    out_err["turn_status"] = "failed"
+                    out_err["final_response"] = f"连续工具调用失败，本回合已回滚：{choice_err}"
+                return out_err
+            choice_args = dict(validated_choice or {})
+            prompt = str(choice_args.get("prompt") or "请做出你的选择。").strip() or "请做出你的选择。"
+            options = [str(opt).strip() for opt in (choice_args.get("options") or []) if str(opt).strip()]
+            allow_free_text = bool(choice_args.get("allow_free_text", True))
+            reason = str(choice_args.get("reason") or "")
+            selected = interrupt({
+                "kind": "player_choice",
+                "phase": graph_state.get("phase") or ToolCatalog.effective_phase(state),
+                "prompt": prompt,
+                "details": {
+                    "options": options,
+                    "allow_free_text": allow_free_text,
+                    "allow_cancel": True,
+                    "reason": reason,
+                },
+            })
+            answer = str(selected.get("message", "") if isinstance(selected, dict) else selected).strip()
+            if answer.casefold() in CANCEL_INPUTS:
+                return {
+                    "turn_status": "cancelled",
+                    "final_response": "已取消本次抉择，未修改游戏状态。",
+                    "step_count": step_count,
+                }
+            tool_msg = ToolMessage(
+                content=json.dumps({"ok": True, "choice": answer}, ensure_ascii=False),
+                tool_call_id=tool_call_id,
+                name=tool_name,
+            )
+            return {
+                "messages": [tool_msg],
+                "step_count": step_count,
+                "consecutive_tool_errors": 0,
+            }
+
+        # 2. Special rule-conflict tool: roll back staged mutations and return crisp rules feedback
+        if len(pending_calls) == 1 and tool_name == "report_rule_conflict":
+            validated_conflict, conflict_err = self._validate_tool_args(tool_name, tool_args)
+            if conflict_err:
+                err_msg = ToolMessage(
+                    content=json.dumps({"ok": False, "error": conflict_err}, ensure_ascii=False),
+                    tool_call_id=tool_call_id,
+                    name=tool_name,
+                )
+                consecutive = int(graph_state.get("consecutive_tool_errors") or 0) + 1
+                out_err = {
+                    "messages": [err_msg],
+                    "step_count": step_count,
+                    "consecutive_tool_errors": consecutive,
+                }
+                if consecutive >= 3:
+                    out_err["turn_status"] = "failed"
+                    out_err["final_response"] = f"连续工具调用失败，本回合已回滚：{conflict_err}"
+                return out_err
+            cur_flow = dict(graph_state.get("combat_flow") or {})
+            if cur_flow.get("combat") and not (state.encounter and state.encounter.active):
+                reject_msg = ToolMessage(
+                    content=json.dumps({"ok": False, "error": "当前回合已完成战斗收尾，不能再用 report_rule_conflict 回滚已完成的战果，请直接输出最终叙事。"}, ensure_ascii=False),
+                    tool_call_id=tool_call_id,
+                    name=tool_name,
+                )
+                return {"messages": [reject_msg], "step_count": step_count}
+            conflict_msg = str((validated_conflict or {}).get("message") or "该行动与当前 D&D 2024 规则存在冲突，请调整后再试。").strip()
+            return {
+                "turn_status": "rules_feedback",
+                "narrative_mode": "rules_feedback",
+                "rule_conflict_message": conflict_msg,
+                "final_response": conflict_msg,
+                "step_count": step_count,
+            }
+
+        # 3. Standard deterministic tool execution (supports 1-N batch-safe tools or 1 roll/state tool)
+        replay_draws = list(graph_state.get("pending_dice_replay") or [])
+        tool_results = list(graph_state.get("tool_results") or [])
+        timeline_events = list(graph_state.get("timeline_events") or [])
+        state_delta = dict(graph_state.get("state_delta") or {})
+        combat_flow = dict(graph_state.get("combat_flow") or initial_flow(state))
+        consecutive_errors = int(graph_state.get("consecutive_tool_errors") or 0)
+        tool_messages: List[ToolMessage] = []
+        last_error_text = ""
+
+        for idx, call_item in enumerate(pending_calls):
+            cur_name = str(call_item.get("name") or "")
+            cur_args = dict(call_item.get("args") or {})
+            cur_id = str(call_item.get("id") or f"call-{uuid4().hex[:8]}")
+
+            if consecutive_errors >= 3:
+                tool_messages.append(
+                    ToolMessage(
+                        content=json.dumps({"ok": False, "error": "前序工具连续失败，已中止本批后续调用。"}, ensure_ascii=False),
+                        tool_call_id=cur_id,
+                        name=cur_name,
+                    )
+                )
+                continue
+
+            before_state = state.model_copy(deep=True)
+            cur_allowed = self._allowed_tools_for_state(state) if idx > 0 else allowed
+            cur_replay = replay_draws if idx == 0 else []
+            with decision_context(graph_decision), replay_pending_rolls(cur_replay):
+                execution = self._execute_single_tool(state, cur_name, cur_args, cur_allowed)
+
+            if execution.ok:
+                consecutive_errors = 0
+                combat_flow = update_combat_flow(before_state, state, combat_flow, cur_name)
+                if execution.tool_result is not None:
+                    tr_dict = execution.tool_result.model_dump(mode="json")
+                    tool_results.append(tr_dict)
+                    if tr_dict.get("payload", {}).get("visibility") != "hidden":
+                        emit_turn_stream_event(
+                            "tool.completed",
+                            {
+                                "tool_name": tr_dict["tool_name"],
+                                "status": tr_dict["status"],
+                                "summary": tr_dict["summary"],
+                                "payload": tr_dict.get("payload", {}),
+                            },
+                        )
+                if execution.timeline_event is not None:
+                    timeline_events.append(execution.timeline_event.model_dump(mode="json"))
+                if execution.state_patch:
+                    state_delta = merge_patch(state_delta, execution.state_patch)
+                payload_out: Dict[str, Any] = {"ok": True}
+                if execution.payload:
+                    payload_out.update(execution.payload)
+                    payload_out["payload"] = execution.payload
+                if execution.tool_result is not None:
+                    payload_out["summary"] = execution.tool_result.summary
+            else:
+                consecutive_errors += 1
+                last_error_text = execution.error or "工具执行失败"
+                payload_out = {"ok": False, "error": last_error_text}
+                if execution.payload:
+                    payload_out["detail"] = execution.payload
+
+            tool_messages.append(
+                ToolMessage(
+                    content=json.dumps(payload_out, ensure_ascii=False, default=str),
+                    tool_call_id=cur_id,
+                    name=cur_name,
+                )
+            )
+            trace = NodeTrace(
+                node_name="execute_tool",
+                status="completed" if execution.ok else "error",
+                summary=f"{cur_name} -> {'成功' if execution.ok else (execution.error or '')[:80]}",
+                metadata={"tool_name": cur_name, "ok": execution.ok},
+            ).model_dump(mode="json")
+            node_traces.append(trace)
+            emit_turn_stream_event("turn.node", {"node_name": "execute_tool", "status": trace["status"], "metadata": trace["metadata"]})
+
+        out: Dict[str, Any] = {
+            "game_state": state.model_dump(mode="json"),
+            "combat_flow": combat_flow,
+            "tool_results": tool_results,
+            "timeline_events": timeline_events,
+            "state_delta": state_delta,
+            "messages": tool_messages,
+            "node_traces": node_traces,
+            "step_count": step_count,
+            "consecutive_tool_errors": consecutive_errors,
+            "pending_dice_replay": [],
+        }
+        if consecutive_errors >= 3:
+            out["turn_status"] = "failed"
+            out["final_response"] = f"连续工具调用失败，本回合已回滚：{last_error_text}"
+        return out
+
+    def _route_after_execute_tool(self, graph_state: DMTurnState) -> str:
+        if graph_state.get("turn_status") in {"cancelled", "rule_conflict", "rules_feedback", "failed"}:
+            return "commit_turn"
+        return "dm_step"
+
+    def _node_check_mechanics(self, graph_state: DMTurnState) -> Dict[str, Any]:
+        node_traces = list(graph_state.get("node_traces") or [])
+        if graph_state.get("turn_status") in {"cancelled", "rule_conflict", "rules_feedback", "failed"}:
+            return {"node_traces": node_traces}
+
+        state = GameState.model_validate(graph_state["game_state"])
+        logic = GameLogic(state)
+        for char in state.characters.values():
+            logic._sync_combatant_from_character(char)
+
+        # Pure mechanical check: if DM-controlled combatant still holds the active turn, nudge DM once or twice
+        nudges = int(graph_state.get("enemy_turn_nudges") or 0)
+        if self._dm_controlled_turn_pending(graph_state):
+            if int(graph_state.get("step_count") or 0) >= MAX_TOOL_STEPS:
+                return {
+                    "turn_status": "failed",
+                    "final_response": "本回合战斗轮次步骤超出上限，已中止并保留回合前状态，请重试。",
+                    "node_traces": node_traces,
+                }
+            if nudges < 2:
+                current = state.encounter.get_current_combatant() if state.encounter else None
+                actor_name = current.name if current else "敌方单位"
+                trace = NodeTrace(
+                    node_name="check_mechanics",
+                    status="noted",
+                    summary=f"等待结算 DM 控制单位 {actor_name} 的回合",
+                    metadata={"action": "nudge_dm_turn", "actor": actor_name},
+                ).model_dump(mode="json")
+                node_traces.append(trace)
+                return {
+                    "game_state": state.model_dump(mode="json"),
+                    "enemy_turn_nudges": nudges + 1,
+                    "messages": [
+                        HumanMessage(
+                            content=f"[系统提示] 当前先攻仍停留在由 DM 控制的 {actor_name}。请先用工具结算其动作并调用 advance_turn 推进到下一位玩家控制角色，再输出最终叙事。"
+                        )
+                    ],
+                    "node_traces": node_traces,
+                }
+
+        # Step-cap narration recovery: if step_count hit MAX_TOOL_STEPS while attempting a non-essential tool call,
+        # pair unexecuted tool_calls with synthetic ToolMessages and perform one final tool-free narration pass.
+        messages = list(graph_state.get("messages") or [])
+        last_msg = messages[-1] if messages else None
+        unexecuted_calls = list(getattr(last_msg, "tool_calls", None) or []) if isinstance(last_msg, AIMessage) else []
+        if (
+            unexecuted_calls
+            and not str(graph_state.get("final_response") or "").strip()
+            and not graph_state.get("narration_cap_nudge_sent")
+        ):
+            cap_messages: List[BaseMessage] = [
+                ToolMessage(
+                    content=json.dumps(
+                        {"ok": False, "error": "本回合工具步数已达上限，该附加调用未执行；请基于已结算事实直接生成最终叙事。"},
+                        ensure_ascii=False,
+                    ),
+                    tool_call_id=str(tc.get("id") or f"cap-{idx}"),
+                    name=str(tc.get("name") or "tool"),
+                )
+                for idx, tc in enumerate(unexecuted_calls)
+            ]
+            cap_messages.append(
+                HumanMessage(
+                    content="[系统提示] 本回合工具调用步数已达上限。请不要再调用任何工具，直接依据上方已结算事实输出面向玩家的完整中文叙事。"
+                )
+            )
+            trace = NodeTrace(
+                node_name="check_mechanics",
+                status="noted",
+                summary="工具步数触顶，切入无工具最终叙事收尾",
+                metadata={"action": "nudge_final_narration", "dropped_tool_calls": len(unexecuted_calls)},
+            ).model_dump(mode="json")
+            node_traces.append(trace)
+            return {
+                "game_state": state.model_dump(mode="json"),
+                "narration_cap_nudge_sent": True,
+                "messages": cap_messages,
+                "node_traces": node_traces,
+            }
+
+        trace = NodeTrace(
+            node_name="check_mechanics",
+            status="completed",
+            summary="规则状态同步完成",
+            metadata={"phase": ToolCatalog.effective_phase(state)},
+        ).model_dump(mode="json")
+        node_traces.append(trace)
+        emit_turn_stream_event("turn.node", {"node_name": "check_mechanics", "status": "completed", "metadata": trace["metadata"]})
+        return {
+            "game_state": state.model_dump(mode="json"),
+            "node_traces": node_traces,
+        }
+
+    def _route_after_check_mechanics(self, graph_state: DMTurnState) -> str:
+        messages = graph_state.get("messages") or []
+        if graph_state.get("turn_status") == "completed" and messages and isinstance(messages[-1], HumanMessage) and str(messages[-1].content).startswith("[系统提示]"):
+            return "dm_step"
+        return "commit_turn"
+
+    def _node_commit_turn(self, graph_state: DMTurnState) -> Dict[str, Any]:
+        return self._finalize_turn(dict(graph_state))
+
+    def _finalize_turn(self, graph_state: Dict[str, Any]) -> Dict[str, Any]:
+        status = str(graph_state.get("turn_status") or "completed")
+        initial = GameState.model_validate(graph_state["initial_game_state"])
+        user_input = str(graph_state.get("user_input") or "")
+        node_traces = list(graph_state.get("node_traces") or [])
+
+        if status in {"cancelled", "failed"}:
+            rolled_back = initial.model_copy(deep=True)
+            rolled_back.pending_turn = None
+            return {
+                "game_state": rolled_back.model_dump(mode="json"),
+                "turn_status": "failed" if status in {"cancelled", "failed"} else status,
+                "final_response": self.clean_player_response(graph_state.get("final_response") or "本回合未完成，已恢复回合前状态。"),
+                "state_delta": {},
+                "tool_results": [],
+                "timeline_events": [],
+                "node_traces": node_traces,
+            }
+
+        if status in {"rule_conflict", "rules_feedback"}:
+            rolled_back = initial.model_copy(deep=True)
+            rolled_back.pending_turn = None
+            rf_dict = graph_state.get("rules_feedback") or {}
+            reply = self.clean_player_response(
+                graph_state.get("rule_conflict_message") or (rf_dict.get("message") if isinstance(rf_dict, dict) else "") or graph_state.get("final_response") or "行动与当前规则冲突，请调整后再试。"
+            )
+            appended_chat = [
+                ChatMessage(role="user", content=user_input, narrative_mode="rules_feedback"),
+                ChatMessage(role="assistant", content=reply, narrative_mode="rules_feedback", roll_records_recorded=True),
+            ]
+            rolled_back.chat_history.extend(appended_chat)
+            rolled_back.turn_number += 1
+            return {
+                "game_state": rolled_back.model_dump(mode="json"),
+                "turn_status": "rules_feedback",
+                "narrative_mode": "rules_feedback",
+                "final_response": reply,
+                "state_delta": {},
+                "tool_results": [],
+                "timeline_events": [],
+                "node_traces": node_traces,
+            }
+
+        state = GameState.model_validate(graph_state["game_state"])
+        if state.pending_spell_attacks:
+            rolled_back = initial.model_copy(deep=True)
+            rolled_back.pending_turn = None
+            return {
+                "game_state": rolled_back.model_dump(mode="json"),
+                "turn_status": "failed",
+                "final_response": "存在尚未结算的法术攻击，本回合已回滚，请重试。",
+                "state_delta": {},
+                "tool_results": [],
+                "timeline_events": [],
+                "node_traces": node_traces,
+            }
+        state.pending_turn = None
+        state.turn_number += 1
+        response_text = self.clean_player_response(graph_state.get("final_response") or "")
+        if not response_text:
+            response_text = "局势已按规则结算完毕，请告诉我你接下来的行动。"
+        response_text = ensure_inventory_annotations(response_text, inventory_annotations(initial, state))
+        missing_saves: List[str] = []
+        for tr in (graph_state.get("tool_results") or []):
+            for ev in ((tr.get("payload") or {}).get("effect_events") or []):
+                if ev.get("type") == "spell_save" and ev.get("summary"):
+                    marker = f"*骰点｜{ev['summary']}*"
+                    if ev["summary"] not in response_text and marker not in missing_saves:
+                        missing_saves.append(marker)
+        if missing_saves:
+            response_text = response_text + "\n\n" + "\n".join(missing_saves)
+
+        combat_flow = graph_state.get("combat_flow") or {}
+        in_combat = bool((state.encounter and state.encounter.active) or combat_flow.get("combat"))
+        narrative_mode = str(graph_state.get("narrative_mode") or ("combat" if in_combat else "story"))
+
+        user_msg = ChatMessage(role="user", content=user_input, narrative_mode=narrative_mode)
+        assistant_msg = ChatMessage(
+            role="assistant",
+            content=response_text,
+            narrative_mode=narrative_mode,
+            roll_records_recorded=True,
+        )
+        state.chat_history.extend([user_msg, assistant_msg])
+
+        timeline_events = [
+            SessionEvent.model_validate(ev) for ev in (graph_state.get("timeline_events") or [])
+        ]
+        player_event = SessionEvent(type="player_action", summary="Player action", content=user_input)
+        dm_event = SessionEvent(
+            type="assistant_response",
+            summary="DM response",
+            content=response_text,
+            payload={"turn_status": "completed", "narrative_mode": narrative_mode},
+        )
+        all_new_events = [player_event, *timeline_events, dm_event]
+        state.timeline.extend(all_new_events)
+
+        tool_results = [
+            ToolResult.model_validate(item) for item in (graph_state.get("tool_results") or [])
+        ]
+        state.latest_tool_results = tool_results
+
+        commit_trace = NodeTrace(
+            node_name="commit_turn",
+            status="completed",
+            summary=f"回合 #{state.turn_number} 已提交",
+            metadata={"narrative_mode": narrative_mode, "tool_results_count": len(tool_results)},
+        ).model_dump(mode="json")
+        node_traces.append(commit_trace)
+        emit_turn_stream_event("turn.node", {"node_name": "commit_turn", "status": "completed", "metadata": commit_trace["metadata"]})
+
+        turn_trace = TurnTrace(
+            turn_number=state.turn_number,
+            turn_status="completed",
+            mode=str(graph_state.get("mode") or "start"),
+            thread_id=str(graph_state.get("thread_id") or ""),
+            phase=ToolCatalog.effective_phase(state),
+            scene=state.scene,
+            tool_round_limit=MAX_TOOL_STEPS,
+            user_input=user_input,
+            response=response_text,
+            allowed_tools=list(graph_state.get("allowed_tools") or []),
+            tool_results=tool_results,
+            rag_metadata=dict(graph_state.get("rag_metadata") or {}),
+            state_delta=dict(graph_state.get("state_delta") or {}),
+            node_traces=[NodeTrace.model_validate(nt) for nt in node_traces],
+        )
+        state.turn_traces.append(turn_trace)
+        if len(state.turn_traces) > 30:
+            state.turn_traces = state.turn_traces[-30:]
+
+        return {
+            "game_state": state.model_dump(mode="json"),
+            "turn_status": "completed",
+            "narrative_mode": narrative_mode,
+            "final_response": response_text,
+            "tool_results": [item.model_dump(mode="json") for item in tool_results],
+            "timeline_events": [ev.model_dump(mode="json") for ev in all_new_events],
+            "state_delta": dict(graph_state.get("state_delta") or {}),
+            "node_traces": node_traces,
+        }
+
+    def _build_graph(self) -> Any:
+        builder = StateGraph(DMTurnState)
+        builder.add_node("prepare_turn", self._node_prepare_turn)
+        builder.add_node("dm_step", self._node_dm_step)
+        builder.add_node("execute_tool", self._node_execute_tool)
+        builder.add_node("check_mechanics", self._node_check_mechanics)
+        builder.add_node("commit_turn", self._node_commit_turn)
+
+        builder.add_edge(START, "prepare_turn")
+        builder.add_edge("prepare_turn", "dm_step")
+        builder.add_conditional_edges("dm_step", self._route_after_dm_step, {"execute_tool": "execute_tool", "check_mechanics": "check_mechanics"})
+        builder.add_conditional_edges("execute_tool", self._route_after_execute_tool, {"dm_step": "dm_step", "commit_turn": "commit_turn"})
+        builder.add_conditional_edges("check_mechanics", self._route_after_check_mechanics, {"dm_step": "dm_step", "commit_turn": "commit_turn"})
+        builder.add_edge("commit_turn", END)
+        return builder.compile(checkpointer=self._checkpointer)
+
+    # -----------------------------------------------------------------------
+    # Public Turn Lifecycle (run_turn / resume_turn / generate_adventure_hook)
+    # -----------------------------------------------------------------------
+
+    def _package_result(
+        self,
+        initial_state: GameState,
+        graph_output: Dict[str, Any],
+        thread_id: str,
+        mode: str,
+        user_input: str,
+        captured_rolls: List[RollRecord],
+    ) -> TurnResult:
+        # Check for LangGraph interrupt payload
+        interrupts = graph_output.get("__interrupt__")
+        if interrupts:
+            first = interrupts[0]
+            payload = getattr(first, "value", first) if not isinstance(first, dict) else first
+            if not isinstance(payload, dict):
+                payload = {"kind": "player_choice", "prompt": str(payload), "details": {}}
+            details = dict(payload.get("details") or {})
+            details["state_fingerprint"] = self._state_fingerprint(initial_state)
+            pending = PendingTurnState(
+                thread_id=thread_id,
+                kind=str(payload.get("kind") or "player_choice"),
+                phase=str(payload.get("phase") or ToolCatalog.effective_phase(initial_state)),
+                prompt=str(payload.get("prompt") or "请做出你的选择。"),
+                original_input=user_input,
+                details=details,
+                roll_records=settle_rolls(captured_rolls, "pending"),
+            )
+            paused_state = initial_state.model_copy(deep=True)
+            paused_state.pending_turn = pending
+            return TurnResult(
+                response=pending.prompt,
+                roll_records=list(pending.roll_records),
+                turn_status="input_required",
+                pending_input=pending.to_client_payload(),
+                history=list(paused_state.chat_history),
+                history_append=[],
+                timeline=list(paused_state.timeline),
+                timeline_append=[],
+                tool_results=[],
+                state_delta={},
+                game_state=paused_state,
+            )
+
+        status = str(graph_output.get("turn_status") or "completed")
+        final_state = GameState.model_validate(graph_output["game_state"])
+        settled_rolls = settle_rolls(captured_rolls, "committed" if status == "completed" else "rolled_back")
+        if status == "completed" and final_state.chat_history and final_state.chat_history[-1].role == "assistant":
+            final_state.chat_history[-1].roll_records = settled_rolls
+            final_state.chat_history[-1].roll_records_recorded = True
+
+        base_hist_len = len(initial_state.chat_history)
+        history_append = list(final_state.chat_history[base_hist_len:]) if status in {"completed", "rules_feedback"} else []
+        timeline_append = [
+            SessionEvent.model_validate(ev) for ev in (graph_output.get("timeline_events") or [])
+        ] if status == "completed" else []
+        tool_results = [
+            ToolResult.model_validate(tr) for tr in (graph_output.get("tool_results") or [])
+        ] if status == "completed" else []
+        turn_trace = final_state.turn_traces[-1] if final_state.turn_traces and status == "completed" else None
+        if status == "completed" and turn_trace is not None:
+            final_state.turn_traces = [*initial_state.turn_traces[-29:], turn_trace]
+        elif status != "completed":
+            final_state.turn_traces = list(initial_state.turn_traces)
+
+        return TurnResult(
+            response=str(graph_output.get("final_response") or ""),
+            roll_records=settled_rolls,
+            turn_status=status,
+            pending_input={},
+            turn_trace=turn_trace,
+            history=list(final_state.chat_history),
+            history_append=history_append,
+            timeline=list(final_state.timeline),
+            timeline_append=timeline_append,
+            tool_results=tool_results,
+            rag_metadata=dict(graph_output.get("rag_metadata") or {}),
+            state_delta=dict(graph_output.get("state_delta") or {}) if status == "completed" else {},
+            game_state=final_state,
+        )
+
+    def run_turn(self, state: GameState, user_input: str) -> TurnResult:
+        initial = state.model_copy(deep=True)
+        thread_id = f"{state.game_id or 'game'}-{uuid4().hex[:12]}"
+        config = {"configurable": {"thread_id": thread_id}}
+        slim_state = initial.model_dump(mode="json")
+        slim_state["turn_traces"] = []
+        initial_payload: DMTurnState = {
+            "mode": "start",
+            "thread_id": thread_id,
+            "user_input": str(user_input or ""),
+            "initial_game_state": slim_state,
+            "game_state": dict(slim_state),
+            "messages": [],
+            "tool_results": [],
+            "timeline_events": [],
+            "state_delta": {},
+            "node_traces": [],
+            "pending_dice_replay": [],
+        }
+        with capture_rolls() as rolls:
+            try:
+                output = self._graph.invoke(initial_payload, config=config)
+            except GraphInterrupt:
+                raise
+            except Exception as exc:
+                self._delete_checkpoint_thread(thread_id)
+                rolled_back = initial.model_copy(deep=True)
+                rolled_back.pending_turn = None
+                return TurnResult(
+                    response=f"本回合执行失败，已保留回合前状态：{exc}",
+                    roll_records=settle_rolls(rolls.records, "rolled_back"),
+                    turn_status="failed",
+                    history=list(rolled_back.chat_history),
+                    timeline=list(rolled_back.timeline),
+                    state_delta={},
+                    game_state=rolled_back,
+                )
+        result = self._package_result(initial, output, thread_id, "start", user_input, list(rolls.records))
+        if result.turn_status == "completed" and self.world_prep is not None:
+            ack = getattr(self.world_prep, "acknowledge", None)
+            plan_id = str(output.get("world_prep_plan_id") or "")
+            if callable(ack) and plan_id:
+                ack(state.game_id, plan_id)
+        if result.turn_status != "input_required":
+            self._delete_checkpoint_thread(thread_id, turn_number=result.game_state.turn_number)
+        return result
+
+    def resume_turn(self, state: GameState, user_input: str) -> TurnResult:
+        initial = state.model_copy(deep=True)
+        pending = initial.pending_turn
+        if not pending:
+            return self.run_turn(state, user_input)
+
+        # Drift guard: if saved state changed while paused, abort checkpoint and preserve saved state
+        expected_fp = str(pending.details.get("state_fingerprint") or "")
+        if expected_fp and expected_fp != self._state_fingerprint(initial):
+            self._delete_checkpoint_thread(pending.thread_id)
+            cleaned = initial.model_copy(deep=True)
+            cleaned.pending_turn = None
+            return TurnResult(
+                response="暂停的回合因存档版本已变化而中止；已保存的物品和进度保留。",
+                turn_status="failed",
+                history=list(cleaned.chat_history),
+                timeline=list(cleaned.timeline),
+                state_delta={},
+                game_state=cleaned,
+            )
+
+        # Direct cancel before touching checkpoint if allow_cancel is enabled
+        answer = str(user_input or "").strip()
+        if pending.details.get("allow_cancel", True) and answer.casefold() in CANCEL_INPUTS:
+            self._delete_checkpoint_thread(pending.thread_id)
+            cleaned = initial.model_copy(deep=True)
+            cleaned.pending_turn = None
+            return TurnResult(
+                response="已取消本次抉择，已保留回合前状态。",
+                turn_status="failed",
+                history=list(cleaned.chat_history),
+                timeline=list(cleaned.timeline),
+                state_delta={},
+                game_state=cleaned,
+            )
+
+        thread_id = pending.thread_id
+        config = {"configurable": {"thread_id": thread_id}}
+        prior_rolls = list(pending.roll_records or [])
+        replay_draws = list(pending.details.get("_dice_replay") or [])
+        if replay_draws:
+            try:
+                self._graph.update_state(config, {"pending_dice_replay": replay_draws})
+            except Exception:
+                pass
+
+        with capture_rolls() as rolls:
+            try:
+                output = self._graph.invoke(Command(resume={"message": answer}), config=config)
+            except GraphInterrupt:
+                raise
+            except Exception as exc:
+                self._delete_checkpoint_thread(thread_id)
+                rolled_back = initial.model_copy(deep=True)
+                rolled_back.pending_turn = None
+                return TurnResult(
+                    response=f"恢复暂停回合失败，已保留回合前状态：{exc}",
+                    roll_records=settle_rolls(prior_rolls + list(rolls.records), "rolled_back"),
+                    turn_status="failed",
+                    history=list(rolled_back.chat_history),
+                    timeline=list(rolled_back.timeline),
+                    state_delta={},
+                    game_state=rolled_back,
+                )
+        result = self._package_result(
+            initial,
+            output,
+            thread_id,
+            "resume",
+            pending.original_input or answer,
+            prior_rolls + list(rolls.records),
+        )
+        if result.turn_status == "completed" and self.world_prep is not None:
+            ack = getattr(self.world_prep, "acknowledge", None)
+            plan_id = str(output.get("world_prep_plan_id") or "")
+            if callable(ack) and plan_id:
+                ack(state.game_id, plan_id)
+        if result.turn_status != "input_required":
+            self._delete_checkpoint_thread(thread_id, turn_number=result.game_state.turn_number)
+        return result
+
+    def generate_improv_adventure(self, state: GameState) -> tuple[AdventureHook, Dict[str, Any]]:
+        from adventure_service import build_ai_adventure_prompt, parse_generated_adventure_bundle
+
+        characters = list(state.characters.values())
+        if not self.enable_model and self._model is None:
+            party = "、".join(f"{c.name}（{c.class_name} {c.level}级）" for c in characters) or "新组建的冒险小队"
+            hook = AdventureHook(
+                adventure_id="adv-ai-mistport-ledger",
+                title="雾港黑钟与沉船契约",
+                summary=f"为 {party} 量身构思的剑湾海港调查冒险：沉没旧码头的海底古钟在涨潮夜自行鸣响，失踪渡船人留下的蜡封账本牵出商会与水下教团的暗约。",
+                tone="剑湾悬疑·海岸调查",
+                difficulty="中等",
+                opening_scene="细雨敲打着雾港老石砌码头的木栈桥，潮水刚漫过第三级生满藤壶的石阶。守夜人老巴伦提着昏黄的风灯快步迎上来，把半块沾满海藻与暗红封蜡的羊皮残片塞进你们手里——那是昨夜失踪的渡船人托他转交的求救信。远处防波堤外，那座沉没半截的旧钟楼在无风的夜雾里闷响了一声，码头仓库阴影中随即响起沉重而急促的靴声。",
+                scale="improv",
+                scale_label="DM 即兴",
+                recommended_levels=f"{min((c.level for c in characters), default=1)} 级",
+                estimated_chapters="动态展开",
+                setting="剑湾南岸·雾港旧码头",
+                tags=["DM 即兴", "海港调查", "沉船暗约"],
+            )
+            seed = {
+                "starting_location": "雾港旧码头·三号栈桥",
+                "starting_objectives": [
+                    "检查守夜人老巴伦塞来的蜡封残片，辨认失踪渡船人留下的线索",
+                    "查明码头仓库阴影中逼近的来客身份，并探寻防波堤外沉没古钟的异常",
+                ],
+                "world_entries": [
+                    {
+                        "entry_id": "loc-mistport-pier",
+                        "fact": {
+                            "kind": "location",
+                            "title": "雾港旧码头",
+                            "summary": "雾港年久失修的北侧货栈与防波堤，退潮时露出通往沉没旧钟楼地窖的石道。",
+                        },
+                        "basis": "DM即兴开局",
+                        "public_discovery": {
+                            "title": "雾港见闻：沉没钟楼的夜鸣",
+                            "summary": "近半个月来，每逢大潮夜雾港外海都会传来沉闷钟声，已有两名夜班渡船人失踪。",
+                        },
+                    },
+                    {
+                        "entry_id": "npc-barren-watchman",
+                        "fact": {
+                            "kind": "npc",
+                            "title": "老守夜人巴伦",
+                            "summary": "在旧码头值守二十年的独眼老水手，手握渡船人托付的半块蜡封契约。",
+                            "motive": "保住老友性命并把真相交给敢管闲事的冒险者。",
+                            "attitude": "紧张友善",
+                            "links": ["loc-mistport-pier"],
+                        },
+                        "basis": "DM即兴开局",
+                    },
+                    {
+                        "entry_id": "sec-sunken-pact",
+                        "fact": {
+                            "kind": "secret",
+                            "title": "港务商会与深海教团的走私契约",
+                            "summary": "港务副总管私下用沉没钟楼地窖向鱼人教团交付祭品以换取航道平安，渡船人无意间撞破交接现场被囚禁在钟楼底层。",
+                            "links": ["loc-mistport-pier", "npc-barren-watchman"],
+                        },
+                        "basis": "DM即兴开局",
+                    },
+                    {
+                        "entry_id": "clk-high-tide-offering",
+                        "fact": {
+                            "kind": "clock",
+                            "title": "午夜大潮献祭",
+                            "summary": "深海教团将在午夜满潮时把被俘的渡船人拖入沉没钟楼底层完成血契。",
+                            "segments": 4,
+                            "trigger": "时钟走满时，渡船人遇害，钟楼周边海域涌出鱼人突袭码头。",
+                            "links": ["sec-sunken-pact"],
+                        },
+                        "basis": "DM即兴开局",
+                        "progress": 0,
+                    },
+                    {
+                        "entry_id": "qst-mistport-ferryman",
+                        "fact": {
+                            "kind": "quest",
+                            "title": "寻找失踪渡船人与黑钟真相",
+                            "summary": "沿着蜡封残片追查渡船人下落，揭开雾港旧码头的幕后交易。",
+                            "status": "open",
+                            "links": ["loc-mistport-pier", "npc-barren-watchman"],
+                        },
+                        "basis": "DM即兴开局",
+                        "public_discovery": {
+                            "title": "眼前委托：渡船人的求救蜡封",
+                            "summary": "失踪渡船人托老巴伦转交了半块暗红蜡封残片，似乎指向旧码头仓库与防波堤外的沉没钟楼。",
+                        },
+                    },
+                ],
+            }
+            return hook, seed
+
+        model = self._create_model()
+        prompt = build_ai_adventure_prompt(characters, state.campaign.available_adventures)
+        resp = model.invoke([HumanMessage(content=prompt)])
+        raw = _extract_text(getattr(resp, "content", resp)).strip()
+        return parse_generated_adventure_bundle(raw, characters=characters)
+
+    def generate_adventure_hook(self, state: GameState) -> AdventureHook:
+        hook, _ = self.generate_improv_adventure(state)
+        return hook
+
+
+# Compatibility alias
+DMGraphRunner = DMEngine

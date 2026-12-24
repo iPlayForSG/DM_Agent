@@ -164,13 +164,6 @@ class GameActionService:
             if attack_bonus is None or not str(damage_expression or "").strip():
                 raise ValueError("Non-character attacks require attack_bonus and damage_expression")
             attack_bonus = int(attack_bonus)
-            balance_error = self.rules.solo_level_one_npc_attack_error(
-                state,
-                attack_bonus,
-                damage_expression,
-            )
-            if balance_error:
-                raise ValueError(balance_error)
             resolved_attack_name = str(attack_name or "")
             modifier_source = "explicit_non_character"
 
@@ -185,6 +178,7 @@ class GameActionService:
             attacker_sees_invisible=attacker_sees_invisible,
             target_sees_invisible=target_sees_invisible,
             range_disadvantage=bool(attacker and profile.get('range_disadvantage')),
+            distance_feet=distance_feet,
         )
         if not result:
             raise ValueError(f"Attack target not found: {target_ref}")
@@ -385,7 +379,7 @@ class GameActionService:
         )
 
     def cast_spell(self, state: GameState, caster_ref: str, spell_name: str,
-                   slot_level: int = 0, target_ref: str = "", damage_type: str = "", target_refs=None) -> Dict[str, Any]:
+                   slot_level: int = 0, target_ref: str = "", damage_type: str = "", target_refs=None, as_ritual: bool = False) -> Dict[str, Any]:
         from spell_resolution import cast_spell, resolve_spell_attack
         logic = GameLogic(state)
         caster = self._linked_character(state, logic, caster_ref)
@@ -399,7 +393,7 @@ class GameActionService:
                 raise ValueError("Unsupported spell damage type")
             if not damage_type and len(profile["damage_types"]) > 1:
                 raise ValueError("Choose a damage type for this spell")
-        payload, patch = cast_spell(state, self.rules, caster_ref, spell_name, slot_level, target_ref, target_refs)
+        payload, patch = cast_spell(state, self.rules, caster_ref, spell_name, slot_level, target_ref, target_refs, as_ritual=as_ritual)
         summary = f"{payload['caster_name']} 施放 {payload['spell_name']}"
         if payload["resolved_slot_level"]:
             summary += f"，消耗 {payload['resolved_slot_level']} 环法术位"

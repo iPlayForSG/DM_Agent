@@ -42,7 +42,7 @@ def profile(catalog, character, name, mode, distance, damage_type, equivalent, r
     if mode == 'thrown':
         normal, maximum = (20, 60) if improvised else THROWN_RANGES.get(definition.get('name'), (0, 0))
         if not maximum:
-            raise ValueError('Thrown weapon has no authoritative range')
+            raise ValueError('Thrown weapon has no configured range')
         if distance is None or not 0 <= distance <= maximum:
             raise ValueError(f'Thrown attack requires distance_feet within {maximum} feet')
         roll_mode = combine_roll_mode(roll_mode, disadvantage=distance > normal)

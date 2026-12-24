@@ -1,9 +1,7 @@
-"""战役世界的存档契约、确定性工具和 DM 私有上下文。"""
+"""战役世界的存档契约、确定性工具与 DM 私有上下文。"""
 
 from __future__ import annotations
 
-import json
-import re
 from typing import Annotated, Literal, TYPE_CHECKING
 from uuid import uuid4
 
@@ -19,7 +17,7 @@ Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 
 class WorldModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
 
 
 class Fact(WorldModel):
@@ -33,6 +31,13 @@ class NPC(Fact):
     motive: Note
     attitude: Note
     actor_id: Title | None = None
+
+
+class Faction(Fact):
+    kind: Literal["faction"]
+    goal: Note
+    attitude: Note
+    standing: int = Field(default=0, ge=-5, le=5)
 
 
 class Location(Fact):
@@ -59,7 +64,7 @@ class Quest(Fact):
     status: Literal["open", "completed", "failed"]
 
 
-WorldFact = Annotated[NPC | Location | Secret | Clue | Clock | Quest, Field(discriminator="kind")]
+WorldFact = Annotated[NPC | Faction | Location | Secret | Clue | Clock | Quest, Field(discriminator="kind")]
 
 
 class Discovery(WorldModel):
@@ -86,8 +91,29 @@ class WorldEntry(WorldModel):
         return self
 
 
+class PreparedEncounterEnemy(WorldModel):
+    monster_id: WorldID
+    name: Title
+    challenge_rating: str = Field(default="1/4", max_length=16)
+    count: int = Field(ge=1, le=12)
+
+
+class PreparedEncounter(WorldModel):
+    encounter_id: WorldID
+    title: Title
+    location_id: WorldID
+    summary: Note
+    target_difficulty: Literal["low", "moderate", "high"] = "moderate"
+    computed_difficulty: str = Field(default="", max_length=32)
+    difficulty_label: str = Field(default="", max_length=32)
+    encounter_xp: int = Field(default=0, ge=0)
+    enemies: list[PreparedEncounterEnemy] = Field(min_length=1, max_length=6)
+    updated_turn: int = Field(default=0, ge=0)
+
+
 class CampaignWorld(WorldModel):
     entries: dict[WorldID, WorldEntry] = Field(default_factory=dict)
+    prepared_encounters: dict[WorldID, PreparedEncounter] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_links(self):
@@ -104,28 +130,106 @@ class CampaignWorld(WorldModel):
             raise ValueError("World entry does not exist.")
         return self.entries[entry_id]
 
+    def _neighbors(self, keys: set[str]) -> set[str]:
+        found: set[str] = set()
+        for key in keys:
+            entry = self.entries.get(key)
+            if entry:
+                found.update(entry.fact.links)
+        for other_id, other in self.entries.items():
+            if other_id not in keys and any(link in keys for link in other.fact.links):
+                found.add(other_id)
+        return found - keys
+
+    @staticmethod
+    def _format_entry_line(entry_id: str, entry: WorldEntry) -> str:
+        fact = entry.fact
+        parts = [f"- [{entry_id}] {fact.title}"]
+        if isinstance(fact, NPC):
+            parts.append(f"（NPC｜态度：{fact.attitude}｜动机：{fact.motive}）")
+        elif isinstance(fact, Faction):
+            parts.append(f"（势力｜声望：{fact.standing:+d}｜态度：{fact.attitude}｜目标：{fact.goal}）")
+        elif isinstance(fact, Quest):
+            status_zh = {"open": "进行中", "completed": "已完成", "failed": "已失败"}.get(fact.status, fact.status)
+            parts.append(f"（任务｜{status_zh}）")
+        elif isinstance(fact, Clock):
+            parts.append(f"（时钟 {entry.progress}/{fact.segments}｜触发：{fact.trigger}）")
+        elif isinstance(fact, Location):
+            parts.append("（地点）")
+        elif isinstance(fact, Secret):
+            parts.append("（秘密）")
+        elif isinstance(fact, Clue):
+            parts.append("（线索）")
+        parts.append(f"：{fact.summary}")
+        if fact.links:
+            parts.append(f" [关联: {', '.join(fact.links)}]")
+        if entry.discovery:
+            parts.append(f" [玩家已知: {entry.discovery.title}]")
+        return "".join(parts)
+
     def context(self, user_input: str, max_chars: int, *, separate_active_clocks: bool = False) -> str:
-        # 优先取本回合点名的人物/地点，然后补近期事实。预算不足时跳过整条，避免半截秘密被误读。
-        query = user_input.casefold()
+        # 2-hop 联想检索：优先命中当前点名实体 -> 1-hop 关联 -> 2-hop 关联 -> 开放任务 -> 最近更新。
+        if not self.entries or max_chars <= 0:
+            return ""
+        query = (user_input or "").casefold()
         mentioned = {
             key for key, entry in self.entries.items()
-            if key in query or entry.fact.title.casefold() in query
-            or (entry.discovery and entry.discovery.title.casefold() in query)
+            if (query and (
+                key in query
+                or entry.fact.title.casefold() in query
+                or (entry.discovery and entry.discovery.title.casefold() in query)
+            ))
         }
-        related = {link for key in mentioned for link in self.entries[key].fact.links}
-        ordered = sorted(self.entries.items(), key=lambda pair: (
-            pair[0] in mentioned, pair[0] in related, pair[1].updated_turn,
-        ), reverse=True)
-        lines = []
+        hop1 = self._neighbors(mentioned)
+        hop2 = self._neighbors(mentioned | hop1)
+
+        def rank(pair: tuple[str, WorldEntry]) -> tuple[int, int, int, int, int]:
+            key, entry = pair
+            is_open_quest = int(isinstance(entry.fact, Quest) and entry.fact.status == "open")
+            return (
+                int(key in mentioned),
+                int(key in hop1),
+                int(key in hop2),
+                is_open_quest,
+                entry.updated_turn,
+            )
+
+        ordered = sorted(self.entries.items(), key=rank, reverse=True)
+        groups: dict[str, list[str]] = {
+            "【开放任务】": [],
+            "【势力与人物】": [],
+            "【地点、秘密与线索】": [],
+            "【私有时钟】": [],
+        }
+
         remaining = max_chars
+        selected: list[tuple[str, str]] = []
         for entry_id, entry in ordered:
-            if separate_active_clocks and isinstance(entry.fact, Clock) and entry.progress < entry.fact.segments:
+            fact = entry.fact
+            if separate_active_clocks and isinstance(fact, Clock) and (entry.progress or 0) < fact.segments:
                 continue
-            line = json.dumps({entry_id: entry.model_dump(exclude_none=True)}, ensure_ascii=False)
-            if len(line) + 1 <= remaining:
-                lines.append(line)
-                remaining -= len(line) + 1
-        return "\n".join(lines)
+            line = self._format_entry_line(entry_id, entry)
+            if isinstance(fact, Quest):
+                bucket = "【开放任务】"
+            elif isinstance(fact, (Faction, NPC)):
+                bucket = "【势力与人物】"
+            elif isinstance(fact, Clock):
+                bucket = "【私有时钟】"
+            else:
+                bucket = "【地点、秘密与线索】"
+            # Reserve header cost the first time a bucket is used
+            header_cost = (len(bucket) + 1) if not groups[bucket] else 0
+            line_cost = len(line) + 1 + header_cost
+            if line_cost <= remaining:
+                groups[bucket].append(line)
+                selected.append((bucket, line))
+                remaining -= line_cost
+
+        sections: list[str] = []
+        for title in ("【开放任务】", "【势力与人物】", "【地点、秘密与线索】", "【私有时钟】"):
+            if groups[title]:
+                sections.append(title + "\n" + "\n".join(groups[title]))
+        return "\n".join(sections)
 
 
 class RecordWorldEntry(WorldModel):
@@ -140,8 +244,8 @@ class RecordWorldEntry(WorldModel):
         old = world.entries.get(self.entry_id)
         if old and old.fact.kind != self.fact.kind:
             raise ValueError("An established entry cannot change kind.")
-        if isinstance(self.fact, Clock) and old and old.fact.segments != self.fact.segments:
-            raise ValueError("An established clock cannot change size.")
+        if isinstance(self.fact, Clock) and old and old.progress is not None and self.fact.segments < old.progress:
+            raise ValueError("Clock segments cannot be smaller than current progress.")
         # 重述人物或线索时常只改性格/描述；只有显式传空才能解除已确认的关联。
         retained = {}
         if old:
@@ -167,85 +271,64 @@ class RecordWorldEntry(WorldModel):
         )
 
 
-def clock_event_excerpt(event) -> str:
-    if event.type == "world_updated" and event.payload.get("discovery_published"):
-        return event.content
-    if (event.payload.get("visibility") == "hidden" or event.payload.get("turn_status") in {"failed", "rules_feedback"}
-            or event.payload.get("adventure_id")):
-        return ""
-    if event.type in {"assistant_response", "skill_check", "search_recorded", "evidence_recorded", "time_advanced",
-                      "scene_changed", "attack_resolved", "spell_cast", "item_used", "encounter_ended", "encounter_started",
-                      "inventory_item_added", "log_entry", "chapter_recorded", "major_experience_recorded"}:
-        return event.content.strip() or event.summary.strip()
-    return ""
+def agenda_context(state: GameState, *, can_advance: bool = True, can_record: bool = True) -> str:
+    """DM 私有议程：列出活跃与刚满格的时钟，以及后台已按 XP 预算验算的预备遭遇草稿。"""
+    all_clocks = [(key, entry) for key, entry in state.world.entries.items() if isinstance(entry.fact, Clock)]
+    lines = []
+    if all_clocks:
+        clocks = [(key, entry) for key, entry in all_clocks if entry.progress < entry.fact.segments]
+        filled = [(key, entry) for key, entry in all_clocks
+                  if entry.progress >= entry.fact.segments and entry.updated_turn >= state.turn_number - 1]
+        if clocks:
+            if can_advance:
+                lines.append("DM 私有时钟：当对应触发条件在剧情中成立时，调用 advance_world_clock 推进。")
+            else:
+                lines.append("当前阶段没有时钟写权限，以下时钟仅供了解局势：")
+            for key, entry in clocks:
+                lines.append(f"- {key} | {entry.fact.title} | {entry.progress}/{entry.fact.segments} | 触发：{entry.fact.trigger}")
+        for key, entry in filled:
+            lines.append(f"- 后果到期：{key} | {entry.fact.title} 已满 {entry.fact.segments}/{entry.fact.segments} | {entry.fact.summary[:200]}")
+        if not clocks and can_record:
+            lines.append("当前没有未满时钟。若威胁仍在延续，可用 record_world_entry 登记新的后续时钟。")
 
-
-def clock_sources(state: GameState):
-    """最近一个已结束回合与当前回合可核对的事件，排除玩家意图、隐藏和失败收据。"""
-    actions = 0
-    sources = []
-    for event in reversed(state.timeline):
-        if event.type == "player_action":
-            actions += 1
-            if actions >= 2:
-                break
-            continue
-        if clock_event_excerpt(event):
-            sources.append(event)
-    return sources
-
-
-def agenda_context(state: GameState, *, can_advance: bool = True) -> str:
-    clocks = [(key, entry) for key, entry in state.world.entries.items()
-              if isinstance(entry.fact, Clock) and entry.progress < entry.fact.segments]
-    if not clocks:
-        return ""
-    # 所有活跃时钟都参与核查，与其他世界条目的相关性排序、篇幅预算独立。
-    lines = ["DM 私有议程：在最终叙述前逐项核查时钟。"]
-    if can_advance:
-        lines.append("只在触发事件已经发生时串行调用 advance_world_clock。传实际旧刻度、具体 basis 与清单或成功工具"
-                     "返回的 source_event_id（逐字 source_quote 可选）。没有来源就暂缓；不得把工具调用 ID 或玩家意图当成事件。"
-                     "一次事件每个时钟仅计一次。")
-    else:
-        lines.append("本次阶段/意图没有时钟写权限，仅供 DM 了解局势。")
-    events = clock_sources(state)[:6]
-    for key, entry in clocks:
-        # 字词重合只帮助寻找证据，是否真的符合触发条件仍由 DM 判断。
-        terms = set(re.findall(r"(?=([\u4e00-\u9fff]{2}))|([a-z]{3,})", entry.fact.trigger.lower()))
-        words = {a or b for a, b in terms} - {"每次", "完成", "一次", "一格", "推进", "之后", "队伍"}
-        used = {e.payload.get("source_event_id") for e in state.timeline if e.payload.get("clock_id") == key}
-        matches = [e.event_id for e in events if e.event_id not in used
-                   and any(word in clock_event_excerpt(e).lower() for word in words)]
-        lines.append(f"- {key} | {entry.fact.title} | {entry.progress}/{entry.fact.segments} | {entry.fact.trigger}"
-                     f" | 待核对：{', '.join(matches) or '无词面匹配，可核对新的工具收据'}")
-    lines.append("近期可核对事件（ID 与原文）：")
-    for event in events:
-        lines.append(f"- {event.event_id} | {clock_event_excerpt(event)[:650]}")
+    in_combat = bool(state.encounter and state.encounter.active)
+    if state.world.prepared_encounters and not in_combat:
+        enc_items = sorted(
+            state.world.prepared_encounters.values(),
+            key=lambda item: item.updated_turn,
+            reverse=True,
+        )[:3]
+        if lines:
+            lines.append("")
+        lines.append("DM 幕后预备遭遇（已按 2024 XP 预算校验，仅在玩家进入对应地点且冲突自然爆发时选用）：")
+        for enc in enc_items:
+            loc_entry = state.world.entries.get(enc.location_id)
+            loc_label = f"{loc_entry.fact.title}({enc.location_id})" if loc_entry else enc.location_id
+            roster = "、".join(
+                f"{g.name}[{g.monster_id}, CR {g.challenge_rating}]x{g.count}" for g in enc.enemies
+            )
+            diff_text = enc.difficulty_label or enc.computed_difficulty or enc.target_difficulty
+            lines.append(
+                f"- {enc.encounter_id} | {enc.title} @ {loc_label} | 难度：{diff_text}（{enc.encounter_xp} XP） | 编制：{roster} | 契机：{enc.summary}"
+            )
     return "\n".join(lines)
 
 
 class AdvanceWorldClock(WorldModel):
-    """Advance a clock after its fictional trigger occurs. Use the observed starting progress. Cite the source_event_id from the agenda or a successful tool's clock_evidence; source_quote optionally selects an exact passage."""
+    """Advance a clock after its fictional trigger occurs."""
 
     entry_id: WorldID
-    expected_progress: int = Field(ge=0, le=23)
-    steps: int = Field(ge=1, le=24)
+    steps: int = Field(default=1, ge=1, le=24)
     basis: Note
-    source_event_id: Title | None = None
-    source_quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=240)] | None = None
+    expected_progress: int | None = Field(default=None, ge=0, le=23)
 
     def apply(self, state: GameState) -> WorldEntry:
         entry = state.world.require(self.entry_id)
-        if not isinstance(entry.fact, Clock) or entry.progress != self.expected_progress:
-            raise ValueError("Clock kind or expected progress does not match.")
-        if self.source_event_id or self.source_quote:
-            source = next((event for event in clock_sources(state) if event.event_id == self.source_event_id), None)
-            if not source or (self.source_quote and self.source_quote not in clock_event_excerpt(source)):
-                raise ValueError("Cite an exact quote from an eligible recent event.")
-            if any(event.type == "world_updated" and event.payload.get("clock_id") == self.entry_id
-                   and event.payload.get("source_event_id") == self.source_event_id for event in state.timeline):
-                raise ValueError("This event has already advanced this clock.")
-        progress = self.expected_progress + self.steps
+        if not isinstance(entry.fact, Clock):
+            raise ValueError("Target world entry is not a clock.")
+        if self.expected_progress is not None and entry.progress != self.expected_progress:
+            raise ValueError("Clock expected progress does not match.")
+        progress = (entry.progress or 0) + self.steps
         if progress > entry.fact.segments:
             raise ValueError("Advance exceeds the clock size.")
         return entry.model_copy(update={"progress": progress, "basis": self.basis, "updated_turn": state.turn_number + 1})

@@ -16,11 +16,11 @@ from fastapi.testclient import TestClient
 import main as api
 import storage as storage_module
 from agent_tools import AgentToolService
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine as DMGraphRunner
 from models import ChatMessage, InventoryItem
 from rules_catalog import RuleCatalog
 from storage import GameStorage, MonsterStorage, StateConflictError, atomic_write
-import test_dm_graph_workflow as fixtures
+import test_helpers as fixtures
 
 
 class PendingTurnWriteTests(unittest.TestCase):

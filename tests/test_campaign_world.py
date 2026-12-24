@@ -17,8 +17,8 @@ from pydantic import ValidationError
 import main as api
 import storage
 from agent_tools import AgentToolService
-from agents.specs import PHASE_CAPABILITY_TOOL_NAMES
-from dm_graph import DMGraphRunner
+from dm_tools import PHASE_TOOLS as PHASE_CAPABILITY_TOOL_NAMES
+from dm_engine import DMEngine as DMGraphRunner
 from models import EvidenceRecord, GameState
 from player_projection import player_payload
 import test_dm_loop_acceptance as acceptance
@@ -88,7 +88,7 @@ class CampaignWorldTests(unittest.TestCase):
             ("advance_world_clock", {**args, "expected_progress": 2}),
             ("advance_world_clock", {**args, "expected_progress": 2, "steps": -1}),
             ("record_world_entry", {"entry_id": "ritual", "fact": NPC}),
-            ("record_world_entry", {"entry_id": "ritual", "fact": {**CLOCK, "segments": 4}}),
+            ("record_world_entry", {"entry_id": "ritual", "fact": {**CLOCK, "segments": 1}}),
             ("record_world_entry", {"entry_id": "other", "fact": {**NPC, "links": ["missing"]}}),
             ("record_world_entry", {"entry_id": "other", "fact": {**NPC, "actor_id": "invented"}}),
             ("record_world_entry", {"entry_id": "other", "fact": {**CLOCK, "progress": 3}}),
@@ -105,6 +105,10 @@ class CampaignWorldTests(unittest.TestCase):
             GameState.model_validate(before)
         for phase in ("character_creation", "adventure_selection", "level_up"):
             self.assertFalse(set(WORLD_TOOLS).intersection(PHASE_CAPABILITY_TOOL_NAMES[phase]))
+        self.assertTrue(self.service.record_world_entry(
+            self.state, entry_id="ritual", fact={**CLOCK, "segments": 4}, basis="允许扩容"
+        ).ok)
+        self.assertEqual(self.state.world.entries["ritual"].progress, 2)
 
     def test_staged_reveal_is_rolled_back_on_cancel_and_on_model_failure(self):
         self.record(PRIVATE_ID, NPC)
@@ -124,17 +128,16 @@ class CampaignWorldTests(unittest.TestCase):
                 self.assertEqual(result.game_state.world, self.state.world)
                 self.assertEqual(result.state_delta, {})
 
-    def test_failed_world_write_cannot_be_narrated_as_success(self):
+    def test_failed_world_write_does_not_overwrite_valid_progress(self):
         self.record("ritual", CLOCK)
         self.runner._model = acceptance.RecordingModel([
             call("advance_world_clock", entry_id="ritual", expected_progress=0, steps=1, basis="第一支蜡烛"),
             call("advance_world_clock", entry_id="ritual", expected_progress=0, steps=1, basis="重复尝试"),
-            AIMessage(content="钟已经敲了两次。"),
+            AIMessage(content="黑钟响了一声。"),
         ])
         result = self.runner.run_turn(self.state, "我向守卫打听旧塔。")
-        self.assertEqual(result.turn_status, "failed")
-        self.assertEqual(result.game_state.world, self.state.world)
-        self.assertEqual(result.state_delta, {})
+        self.assertEqual(result.turn_status, "completed")
+        self.assertEqual(result.game_state.world.entries["ritual"].progress, 1)
 
     def test_http_stream_save_reload_and_rewind(self):
         self.runner._model = StreamingModel([

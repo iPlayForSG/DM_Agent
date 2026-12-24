@@ -1,0 +1,715 @@
+"""DM 统一工具目录与阶段工具集定义（D&D 5e 2024）。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Tuple, Type, Union
+
+from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, Field
+
+from models import GameState
+from world_state import WORLD_TOOLS
+
+
+# ---------------------------------------------------------------------------
+# Tool argument schemas
+# ---------------------------------------------------------------------------
+
+class LookupRulesArgs(BaseModel):
+    query: str = Field(description="要查询的 D&D 2024 规则、法术、状态、职业特性或怪物关键词。")
+    n_results: int = Field(default=3, ge=1, le=8)
+
+
+class GenerateAbilityScoresArgs(BaseModel):
+    method: str = Field(default="standard_array", description="point_buy | standard_array | rolled")
+    scores: Optional[Dict[str, int]] = None
+
+
+class RollDiceArgs(BaseModel):
+    expression: str = Field(description="骰子表达式，例如 1d20+5 或 2d6。")
+    reason: str = Field(default="", description="掷骰原因。")
+    visibility: Literal["public", "hidden"] = Field(default="public", description="public 为公开骰，hidden 为 DM 暗骰。")
+
+
+class AdjustHpArgs(BaseModel):
+    target_ref: str = Field(description="角色或战斗单位的 ID 或名称。")
+    amount: int = Field(description="生命值变化量，正数为治疗，负数为伤害。")
+    reason: str = Field(default="")
+
+
+class StatusArgs(BaseModel):
+    target_ref: str = Field(description="目标角色或战斗单位的 ID 或名称。")
+    status: str = Field(description="D&D 状态名称，例如 Prone、Poisoned、Blinded。")
+
+
+class AppendAdventureLogArgs(BaseModel):
+    entry: str = Field(description="写入冒险日志的简明记录。")
+
+
+class AdjustCurrencyArgs(BaseModel):
+    character_ref: str
+    amount: int
+    denomination: str = Field(default="gp", description="cp | sp | ep | gp | pp")
+    reason: str = Field(default="")
+
+
+class AddInventoryItemArgs(BaseModel):
+    character_ref: str
+    item_name: str
+    quantity: int = Field(default=1, ge=1)
+    item_type: str = Field(default="gear")
+    notes: str = Field(default="")
+    source: str = Field(default="")
+    tags: Optional[List[str]] = None
+    rules_name: str = Field(default="")
+    damage_expression: str = Field(default="")
+    damage_type: str = Field(default="")
+    healing_expression: str = Field(default="")
+    effect_description: str = Field(default="")
+    properties: Optional[List[str]] = None
+    spell_name: str = Field(default="")
+    spell_level: Optional[int] = None
+
+
+class RecordEvidenceArgs(BaseModel):
+    title: str
+    summary: str
+    holder_ref: str = Field(default="")
+    source_ref: str = Field(default="")
+    location: str = Field(default="")
+    tags: Optional[List[str]] = None
+    add_to_inventory: bool = Field(default=True)
+
+
+class RecordSearchOutcomeArgs(BaseModel):
+    searcher_ref: str
+    target_ref: str
+    summary: str
+    location: str = Field(default="")
+    recovered_items: Optional[List[str]] = None
+    recovered_evidence_ids: Optional[List[str]] = None
+
+
+class RecordMajorExperienceArgs(BaseModel):
+    character_ref: str
+    entry: str
+
+
+class RecordChapterProgressArgs(BaseModel):
+    chapter_title: str
+    summary: str
+    chapter_number: int = Field(default=0)
+    completed: bool = Field(default=False)
+
+
+class SetDefeatStateArgs(BaseModel):
+    target_ref: str
+    defeat_state: Literal["active", "unconscious", "captured", "dead"]
+
+
+class SetSceneArgs(BaseModel):
+    scene: str = Field(description="setup | exploration | social | combat | downtime")
+
+
+class SetActiveCharacterArgs(BaseModel):
+    character_ref: str
+
+
+class HideActorArgs(BaseModel):
+    actor_ref: str
+    cover: str = Field(default="three_quarters", description="掩蔽或遮蔽情况。")
+    observed: bool = Field(default=False, description="尝试躲藏时是否正被敌人直接看见。")
+    reason: str = Field(default="")
+    roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
+
+
+class SearchHiddenArgs(BaseModel):
+    actor_ref: str
+    target_ref: str
+    passive: bool = Field(default=False)
+    roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
+
+
+class EndHidingArgs(BaseModel):
+    actor_ref: str
+    reason: str = Field(default="")
+
+
+class RegisterSceneActorArgs(BaseModel):
+    name: str
+    source: str = Field(default="scene")
+    creature_type: str = Field(default="Humanoid")
+    ability_scores: Optional[Dict[str, int]] = None
+    template_ref: str = Field(default="")
+    hp_max: int = Field(default=10, ge=1)
+    ac: int = Field(default=10, ge=1)
+    saving_throws: Optional[Dict[str, int]] = None
+    condition_immunities: Optional[List[str]] = None
+
+
+class CheckSpellSequenceArgs(BaseModel):
+    caster_ref: str
+    casts: List[Dict[str, Any]]
+    preserve_effects: bool = Field(default=True)
+
+
+class ReportRuleConflictArgs(BaseModel):
+    message: str = Field(description="向玩家清晰说明规则冲突原因及可行替代方案。")
+
+
+class RequestPlayerChoiceArgs(BaseModel):
+    prompt: str = Field(description="向玩家提出的具体剧情或抉择问题。")
+    options: List[str] = Field(default_factory=list, description="2-4 个具体、故事化的选项。")
+    allow_free_text: bool = Field(default=True)
+    reason: str = Field(default="")
+
+
+class StartEncounterArgs(BaseModel):
+    enemy_names: List[str]
+    enemy_hp: int = Field(default=10, ge=1)
+    enemy_ac: int = Field(default=12, ge=1)
+    auto_roll_initiative: bool = Field(default=True)
+    surprised_refs: Optional[List[str]] = None
+    surprise_reason: str = Field(default="")
+    approach_reason: str = Field(default="")
+    surprise_basis: Literal["hidden", "other"] = Field(default="hidden")
+
+
+class AddEnemyArgs(BaseModel):
+    name: str
+    hp_max: int = Field(default=10, ge=1)
+    ac: int = Field(default=12, ge=1)
+    initiative_bonus: int = Field(default=0)
+    side: str = Field(default="enemy")
+    auto_roll_initiative: bool = Field(default=True)
+
+
+class SaveMonsterTemplateArgs(BaseModel):
+    name: str
+    creature_type: str = Field(default="Beast")
+    challenge_rating: str = Field(default="1/4")
+    hp_max: int = Field(default=10, ge=1)
+    ac: int = Field(default=12, ge=1)
+    initiative_bonus: int = Field(default=0)
+    size: str = Field(default="Medium")
+    alignment: str = Field(default="Unaligned")
+    speed: Union[int, str] = Field(default=30)
+    notes: str = Field(default="")
+    traits: Optional[List[Union[Dict[str, str], str]]] = None
+    actions: Optional[List[Union[Dict[str, str], str]]] = None
+    reactions: Optional[List[Union[Dict[str, str], str]]] = None
+    bonus_actions: Optional[List[Union[Dict[str, str], str]]] = None
+
+
+class SpawnMonsterFromTemplateArgs(BaseModel):
+    monster_ref: str
+    quantity: int = Field(default=1, ge=1, le=12)
+    custom_name: str = Field(default="")
+    hp_override: Optional[int] = None
+    side: str = Field(default="enemy")
+    auto_roll_initiative: bool = Field(default=True)
+
+
+class AttackTargetArgs(BaseModel):
+    attacker_ref: str
+    target_ref: str
+    attack_bonus: Optional[int] = None
+    damage_expression: str = Field(default="")
+    damage_type: str = Field(default="")
+    resolution_mode: Literal["normal", "nonlethal", "capture"] = Field(default="normal")
+    reason: str = Field(default="")
+    attack_name: str = Field(default="")
+    attack_mode: Literal["normal", "thrown", "improvised"] = Field(default="normal")
+    distance_feet: Optional[float] = Field(default=None, ge=0)
+    equivalent_weapon: str = Field(default="")
+    roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
+    cast_id: str = Field(default="")
+    attacker_sees_invisible: bool = Field(default=False)
+    target_sees_invisible: bool = Field(default=False)
+
+
+class RollSkillCheckArgs(BaseModel):
+    actor_ref: str
+    skill_name: str
+    modifier: Optional[int] = None
+    dc: int = Field(default=0, ge=0)
+    reason: str = Field(default="")
+    roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
+
+
+class RollSavingThrowArgs(BaseModel):
+    target_ref: str
+    save_name: str
+    dc: int = Field(default=0, ge=0)
+    modifier: Optional[int] = None
+    reason: str = Field(default="")
+    roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
+    source_ref: str = Field(default="")
+    spell_name: str = Field(default="")
+
+
+class CastSpellArgs(BaseModel):
+    caster_ref: str
+    spell_name: str
+    slot_level: int = Field(default=0, ge=0, le=9)
+    reason: str = Field(default="")
+    target_ref: str = Field(default="")
+    target_refs: Optional[List[str]] = None
+    as_ritual: bool = Field(default=False, description="是否以仪式方式施法（非战斗、耗时+10分钟、不消耗法术位）。")
+
+
+class EndConcentrationArgs(BaseModel):
+    caster_ref: str
+
+
+class AdvanceTimeArgs(BaseModel):
+    seconds: int = Field(ge=1, le=86400)
+    reason: str
+
+
+class UseItemArgs(BaseModel):
+    user_ref: str
+    item_name: str
+    quantity: int = Field(default=1, ge=1)
+    reason: str = Field(default="")
+
+
+class UseFeatureArgs(BaseModel):
+    actor_ref: str
+    feature_name: str
+    action_cost: Literal["action", "bonus_action", "reaction", "free"] = Field(default="action")
+    resource_name: str = Field(default="")
+    resource_cost: int = Field(default=0, ge=0)
+    reason: str = Field(default="")
+    target_ref: str = Field(default="")
+    distance_feet: Optional[float] = Field(default=None, ge=0)
+    target_can_perceive: Optional[bool] = None
+
+
+class SetInitiativeArgs(BaseModel):
+    combatant_ref: str
+    initiative: int
+
+
+class CombatantRefArgs(BaseModel):
+    combatant_ref: str
+
+
+class EmptyArgs(BaseModel):
+    pass
+
+
+class ListCharacterOptionsArgs(BaseModel):
+    category: str = Field(default="classes")
+    name: str = Field(default="")
+    level: int = Field(default=1, ge=1, le=20)
+    subclass_id: str = Field(default="")
+
+
+class ListClassSpellsArgs(BaseModel):
+    class_name: str = Field(default="")
+    max_level: Optional[int] = Field(default=None, ge=0, le=9)
+    spell_name: str = Field(default="")
+
+
+class ListStarterEquipmentArgs(BaseModel):
+    class_name: str
+    option_id: str = Field(default="")
+
+
+class CharacterRefArgs(BaseModel):
+    character_ref: str
+
+
+class CreatePartyCharacterArgs(BaseModel):
+    name: str
+    class_name: str
+    species: str = Field(default="Human")
+    background_name: str = Field(default="")
+    ability_scores: Optional[Dict[str, int]] = None
+    ability_generation_method: str = Field(default="standard_array")
+    skill_proficiencies: Optional[List[str]] = None
+    cantrips: Optional[List[str]] = None
+    prepared_spells: Optional[List[str]] = None
+    starter_option_id: str = Field(default="")
+    starter_choice_ids: Optional[Dict[str, str]] = None
+    alignment: str = Field(default="Neutral")
+    set_active: bool = Field(default=True)
+    level: int = Field(default=1, ge=1, le=20)
+    subclass_id: str = Field(default="")
+    subclass_spell_variant: str = Field(default="")
+    bonus_spells: Optional[List[str]] = None
+    ability_increases: Optional[Dict[str, List[str]]] = None
+    expertise_skills: Optional[List[str]] = None
+    mystic_arcanum: Optional[Dict[str, str]] = None
+
+
+class SelectAdventureHookArgs(BaseModel):
+    adventure_id: str
+
+
+class EstimateEncounterDifficultyArgs(BaseModel):
+    enemies: Optional[List[Dict[str, Any]]] = None
+    party_levels: Optional[List[int]] = None
+
+
+class EstimateMonsterCrArgs(BaseModel):
+    hp: int = Field(ge=1)
+    ac: int = Field(ge=1)
+    damage_per_round: int = Field(ge=0)
+    attack_bonus: int = Field(default=0)
+    save_dc: int = Field(default=0)
+    monster_ref: str = Field(default="")
+
+
+class TakeShortRestArgs(BaseModel):
+    hit_dice_by_character: Optional[Dict[str, int]] = Field(
+        default=None, description="按角色名或 ID 指定本次短休消耗的生命骰数量。"
+    )
+    character_refs: Optional[List[str]] = None
+    reason: str = Field(default="")
+
+
+class TakeLongRestArgs(BaseModel):
+    character_refs: Optional[List[str]] = None
+    reason: str = Field(default="")
+
+
+class RollDeathSaveArgs(BaseModel):
+    character_ref: str
+    roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
+    reason: str = Field(default="")
+
+
+class SetExhaustionArgs(BaseModel):
+    target_ref: str
+    level: int = Field(ge=0, le=6, description="D&D 2024 力竭等级 0-6。")
+    reason: str = Field(default="")
+
+
+class SetInspirationArgs(BaseModel):
+    character_ref: str
+    granted: bool = Field(default=True, description="True 授予英雄激励，False 消耗或移除。")
+    reason: str = Field(default="")
+
+
+class LevelUpCharacterArgs(BaseModel):
+    character_ref: str
+    hp_method: Literal["average", "roll"] = Field(default="average", description="average 取均值，roll 掷生命骰。")
+    subclass_id: str = Field(default="")
+    ability_increases: Optional[List[str]] = None
+    reason: str = Field(default="")
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    args_schema: Type[BaseModel]
+
+
+TOOL_SPECS: Dict[str, ToolSpec] = {
+    "lookup_rules": ToolSpec("lookup_rules", "检索 D&D 2024 规则、法术、职业特性或怪物资料。", LookupRulesArgs),
+    "generate_ability_scores": ToolSpec("generate_ability_scores", "生成或校验角色六维属性。", GenerateAbilityScoresArgs),
+    "roll_dice": ToolSpec("roll_dice", "掷骰（公开骰或 DM 暗骰）。", RollDiceArgs),
+    "adjust_hp": ToolSpec("adjust_hp", "调整目标生命值（负数为伤害，正数为治疗）。", AdjustHpArgs),
+    "add_status": ToolSpec("add_status", "为目标添加状态条件。", StatusArgs),
+    "remove_status": ToolSpec("remove_status", "移除目标身上的状态条件。", StatusArgs),
+    "append_adventure_log": ToolSpec("append_adventure_log", "追加一条战役冒险日志。", AppendAdventureLogArgs),
+    "adjust_currency": ToolSpec("adjust_currency", "增减角色金币或其他货币。", AdjustCurrencyArgs),
+    "add_inventory_item": ToolSpec("add_inventory_item", "向角色背包添加战利品、装备或证物。", AddInventoryItemArgs),
+    "record_world_entry": ToolSpec("record_world_entry", "记录或更新 DM 私有世界档案（NPC、势力、地点、秘密、线索、时钟、任务）。", WORLD_TOOLS["record_world_entry"]),
+    "advance_world_clock": ToolSpec("advance_world_clock", "在对应剧情触发条件成立后推进私有时钟。", WORLD_TOOLS["advance_world_clock"]),
+    "reveal_world_entry": ToolSpec("reveal_world_entry", "向玩家公开已查明的世界观察摘要。", WORLD_TOOLS["reveal_world_entry"]),
+    "lookup_world_entry": ToolSpec("lookup_world_entry", "按 ID 或标题检索 DM 私有世界档案。", WORLD_TOOLS["lookup_world_entry"]),
+    "record_evidence": ToolSpec("record_evidence", "登记队伍掌握的重要证据与线索。", RecordEvidenceArgs),
+    "record_search_outcome": ToolSpec("record_search_outcome", "记录一次有意义的搜查或搜身结果。", RecordSearchOutcomeArgs),
+    "record_major_experience": ToolSpec("record_major_experience", "记录角色的重大经历与里程碑。", RecordMajorExperienceArgs),
+    "record_chapter_progress": ToolSpec("record_chapter_progress", "更新当前章节进度或标记章节完结。", RecordChapterProgressArgs),
+    "set_defeat_state": ToolSpec("set_defeat_state", "设置目标的昏迷、被俘、死亡或正常状态。", SetDefeatStateArgs),
+    "set_scene": ToolSpec("set_scene", "切换当前场景模式（exploration/social/combat/downtime）。", SetSceneArgs),
+    "set_active_character": ToolSpec("set_active_character", "切换当前行动的主控角色。", SetActiveCharacterArgs),
+    "hide_actor": ToolSpec("hide_actor", "按 2024 规则结算角色的躲藏（Hide）动作。", HideActorArgs),
+    "search_hidden": ToolSpec("search_hidden", "按 2024 规则搜索或被动察觉躲藏中的目标。", SearchHiddenArgs),
+    "end_hiding": ToolSpec("end_hiding", "结束角色的躲藏状态。", EndHidingArgs),
+    "register_scene_actor": ToolSpec("register_scene_actor", "将已出场的非队伍 NPC 登记为可被法术/检定选中的场景单位。", RegisterSceneActorArgs),
+    "check_spell_sequence": ToolSpec("check_spell_sequence", "预检多法术连续施放的专注与规则兼容性。", CheckSpellSequenceArgs),
+    "report_rule_conflict": ToolSpec("report_rule_conflict", "当玩家意图与 D&D 规则冲突时中止本回合写入并向玩家清晰说明。", ReportRuleConflictArgs),
+    "request_player_choice": ToolSpec("request_player_choice", "在真正未决的关键分岔处暂停回合并请求玩家选择。", RequestPlayerChoiceArgs),
+    "start_encounter": ToolSpec("start_encounter", "开始战斗遭遇、生成敌人并按 2024 规则掷先攻。", StartEncounterArgs),
+    "add_enemy": ToolSpec("add_enemy", "向进行中的战斗追加新的敌方或友方单位。", AddEnemyArgs),
+    "save_monster_template": ToolSpec("save_monster_template", "在当前存档内保存自定义怪物模板。", SaveMonsterTemplateArgs),
+    "spawn_monster_from_template": ToolSpec("spawn_monster_from_template", "从怪物模板生成单位加入战斗。", SpawnMonsterFromTemplateArgs),
+    "attack_target": ToolSpec("attack_target", "按 D&D 2024 规则结算攻击检定与伤害。", AttackTargetArgs),
+    "roll_skill_check": ToolSpec("roll_skill_check", "进行技能或属性检定。", RollSkillCheckArgs),
+    "roll_saving_throw": ToolSpec("roll_saving_throw", "进行环境或非自动管理效果的豁免检定。", RollSavingThrowArgs),
+    "cast_spell": ToolSpec("cast_spell", "施放法术（支持升环与仪式施法 as_ritual=True）。", CastSpellArgs),
+    "end_concentration": ToolSpec("end_concentration", "主动结束施法者的专注。", EndConcentrationArgs),
+    "advance_time": ToolSpec("advance_time", "在非战斗阶段推进游戏内时间并结算持续法术到期与重复豁免。", AdvanceTimeArgs),
+    "use_item": ToolSpec("use_item", "使用角色背包中的消耗品或道具。", UseItemArgs),
+    "use_feature": ToolSpec("use_feature", "使用职业特性、怪物特性、附赠动作或反应。", UseFeatureArgs),
+    "set_initiative": ToolSpec("set_initiative", "手动设定战斗单位的先攻值。", SetInitiativeArgs),
+    "roll_initiative": ToolSpec("roll_initiative", "为战斗单位掷先攻。", CombatantRefArgs),
+    "advance_turn": ToolSpec("advance_turn", "推进战斗先攻到下一位行动者并结算回合末豁免。", EmptyArgs),
+    "list_character_options": ToolSpec("list_character_options", "列出建卡职业、种族、背景或子职业选项。", ListCharacterOptionsArgs),
+    "list_class_spells": ToolSpec("list_class_spells", "列出指定职业的可选法术。", ListClassSpellsArgs),
+    "list_starter_equipment": ToolSpec("list_starter_equipment", "列出职业起始装备方案。", ListStarterEquipmentArgs),
+    "validate_character_sheet": ToolSpec("validate_character_sheet", "校验角色卡合法性。", CharacterRefArgs),
+    "create_party_character": ToolSpec("create_party_character", "创建并登记队伍角色。", CreatePartyCharacterArgs),
+    "select_adventure_hook": ToolSpec("select_adventure_hook", "选定冒险模组并进入正式跑团。", SelectAdventureHookArgs),
+    "estimate_encounter_difficulty": ToolSpec("estimate_encounter_difficulty", "按 2024 XP 预算估算遭遇难度。", EstimateEncounterDifficultyArgs),
+    "estimate_monster_cr": ToolSpec("estimate_monster_cr", "估算怪物的挑战等级（CR）。", EstimateMonsterCrArgs),
+    "remove_combatant": ToolSpec("remove_combatant", "将撤离或离场的单位移出当前战斗。", CombatantRefArgs),
+    "end_encounter": ToolSpec("end_encounter", "结束当前战斗并记录战果摘要。", EmptyArgs),
+    "take_short_rest": ToolSpec("take_short_rest", "执行 D&D 2024 短休（1 小时）：消耗生命骰回血、恢复短休资源与契约法术位。", TakeShortRestArgs),
+    "take_long_rest": ToolSpec("take_long_rest", "执行 D&D 2024 长休（8 小时）：回满生命与全部生命骰、恢复法术位与资源、力竭-1、人类获英雄激励。", TakeLongRestArgs),
+    "roll_death_save": ToolSpec("roll_death_save", "为 0 HP 角色结算 2024 死亡豁免。", RollDeathSaveArgs),
+    "set_exhaustion": ToolSpec("set_exhaustion", "设置或调整目标的 2024 力竭等级（0-6）。", SetExhaustionArgs),
+    "set_inspiration": ToolSpec("set_inspiration", "授予或移除角色的 2024 英雄激励。", SetInspirationArgs),
+    "level_up_character": ToolSpec("level_up_character", "在里程碑节点为角色提升 1 级并更新生命、生命骰、法术位、资源与职业特性。", LevelUpCharacterArgs),
+}
+
+
+# 无随机掷骰、无交互中断、无阶段跳变且不改变战斗生命/状态的只读查询与纯记账工具，允许同批安全串行。
+BATCH_SAFE_TOOLS: FrozenSet[str] = frozenset({
+    # 只读查询与预检
+    "lookup_rules",
+    "lookup_world_entry",
+    "list_character_options",
+    "list_class_spells",
+    "list_starter_equipment",
+    "validate_character_sheet",
+    "check_spell_sequence",
+    "estimate_encounter_difficulty",
+    "estimate_monster_cr",
+    # 确定性编年史、世界账本与战利品记账
+    "record_world_entry",
+    "advance_world_clock",
+    "reveal_world_entry",
+    "record_evidence",
+    "record_search_outcome",
+    "record_major_experience",
+    "record_chapter_progress",
+    "append_adventure_log",
+    "add_inventory_item",
+    "adjust_currency",
+    "save_monster_template",
+    "register_scene_actor",
+    "set_inspiration",
+})
+
+
+_EXPLORATION_TOOLS: Tuple[str, ...] = (
+    "lookup_rules",
+    "roll_dice",
+    "roll_skill_check",
+    "roll_saving_throw",
+    "adjust_hp",
+    "add_status",
+    "remove_status",
+    "set_defeat_state",
+    "set_exhaustion",
+    "set_inspiration",
+    "cast_spell",
+    "end_concentration",
+    "check_spell_sequence",
+    "use_item",
+    "use_feature",
+    "hide_actor",
+    "search_hidden",
+    "end_hiding",
+    "register_scene_actor",
+    "advance_time",
+    "take_short_rest",
+    "take_long_rest",
+    "level_up_character",
+    "start_encounter",
+    "save_monster_template",
+    "estimate_encounter_difficulty",
+    "estimate_monster_cr",
+    "add_inventory_item",
+    "adjust_currency",
+    "record_evidence",
+    "record_search_outcome",
+    "record_major_experience",
+    "record_chapter_progress",
+    "append_adventure_log",
+    "record_world_entry",
+    "advance_world_clock",
+    "reveal_world_entry",
+    "lookup_world_entry",
+    "set_scene",
+    "set_active_character",
+    "report_rule_conflict",
+    "request_player_choice",
+)
+
+_COMBAT_TOOLS: Tuple[str, ...] = (
+    "lookup_rules",
+    "attack_target",
+    "roll_death_save",
+    "advance_turn",
+    "roll_initiative",
+    "set_initiative",
+    "add_enemy",
+    "spawn_monster_from_template",
+    "remove_combatant",
+    "end_encounter",
+    "cast_spell",
+    "end_concentration",
+    "check_spell_sequence",
+    "use_item",
+    "use_feature",
+    "hide_actor",
+    "search_hidden",
+    "end_hiding",
+    "register_scene_actor",
+    "roll_skill_check",
+    "roll_saving_throw",
+    "roll_dice",
+    "adjust_hp",
+    "add_status",
+    "remove_status",
+    "set_defeat_state",
+    "set_exhaustion",
+    "set_inspiration",
+    "save_monster_template",
+    "estimate_encounter_difficulty",
+    "estimate_monster_cr",
+    "add_inventory_item",
+    "adjust_currency",
+    "record_evidence",
+    "record_search_outcome",
+    "record_major_experience",
+    "append_adventure_log",
+    "record_world_entry",
+    "advance_world_clock",
+    "reveal_world_entry",
+    "lookup_world_entry",
+    "set_scene",
+    "set_active_character",
+    "report_rule_conflict",
+    "request_player_choice",
+)
+
+PHASE_TOOLS: Dict[str, Tuple[str, ...]] = {
+    "character_creation": (
+        "lookup_rules",
+        "generate_ability_scores",
+        "list_character_options",
+        "list_class_spells",
+        "list_starter_equipment",
+        "create_party_character",
+        "validate_character_sheet",
+        "set_active_character",
+        "report_rule_conflict",
+        "request_player_choice",
+    ),
+    "party_creation": (
+        "lookup_rules",
+        "generate_ability_scores",
+        "list_character_options",
+        "list_class_spells",
+        "list_starter_equipment",
+        "create_party_character",
+        "validate_character_sheet",
+        "set_active_character",
+        "report_rule_conflict",
+        "request_player_choice",
+    ),
+    "adventure_selection": (
+        "lookup_rules",
+        "select_adventure_hook",
+        "validate_character_sheet",
+        "set_active_character",
+        "report_rule_conflict",
+        "request_player_choice",
+    ),
+    "level_up": (
+        "lookup_rules",
+        "list_character_options",
+        "list_class_spells",
+        "level_up_character",
+        "validate_character_sheet",
+        "record_major_experience",
+        "report_rule_conflict",
+        "request_player_choice",
+    ),
+    "exploration": _EXPLORATION_TOOLS,
+    "dialogue": _EXPLORATION_TOOLS,
+    "social": _EXPLORATION_TOOLS,
+    "rest": _EXPLORATION_TOOLS,
+    "downtime": _EXPLORATION_TOOLS,
+    "combat": _COMBAT_TOOLS,
+}
+
+
+PHASE_OBJECTIVES: Dict[str, str] = {
+    "character_creation": "引导玩家完成 D&D 2024 角色创建与建卡核验。",
+    "adventure_selection": "介绍可选冒险并协助玩家选定战役开端。",
+    "level_up": "引导角色升级，确认生命值、子职与新特性。",
+    "exploration": "推进探索、调查、社交与休整，公正裁定检定并维护活世界与编年史。",
+    "combat": "严格按 2024 先攻与动作经济主持战斗，清晰呈现战术局势与战斗后果。",
+}
+
+
+class ToolCatalog:
+    """按当前阶段向模型暴露干净、无冗余的工具集合。"""
+
+    @staticmethod
+    def effective_phase(state: GameState) -> str:
+        if state.encounter and state.encounter.active:
+            return "combat"
+        raw = str(state.campaign.phase or "").strip().lower()
+        if raw in PHASE_TOOLS:
+            return raw
+        if not state.characters:
+            return "character_creation"
+        if not state.campaign.setup_complete and not state.campaign.selected_adventure_id:
+            return "adventure_selection"
+        return "exploration"
+
+    @classmethod
+    def phase_objective(cls, phase: str) -> str:
+        return PHASE_OBJECTIVES.get(phase, PHASE_OBJECTIVES["exploration"])
+
+    @classmethod
+    def allowed_tool_names(cls, state: GameState) -> List[str]:
+        phase = cls.effective_phase(state)
+        return list(PHASE_TOOLS.get(phase, _EXPLORATION_TOOLS))
+
+    @classmethod
+    def build_tools(
+        cls,
+        state: GameState,
+        execute_fn: Callable[[str, Dict[str, Any]], str],
+    ) -> List[StructuredTool]:
+        tools: List[StructuredTool] = []
+        for name in cls.allowed_tool_names(state):
+            spec = TOOL_SPECS.get(name)
+            if not spec:
+                continue
+
+            def _make_handler(tool_name: str) -> Callable[..., str]:
+                def _call(**kwargs: Any) -> str:
+                    return execute_fn(tool_name, kwargs)
+                return _call
+
+            tools.append(
+                StructuredTool.from_function(
+                    func=_make_handler(spec.name),
+                    name=spec.name,
+                    description=spec.description,
+                    args_schema=spec.args_schema,
+                )
+            )
+        return tools
+
+    @staticmethod
+    def topology() -> Dict[str, List[str]]:
+        return {
+            phase: list(names)
+            for phase, names in PHASE_TOOLS.items()
+            if phase in ("character_creation", "adventure_selection", "exploration", "combat", "level_up")
+        }

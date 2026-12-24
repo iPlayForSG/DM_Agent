@@ -3,41 +3,18 @@
 import os
 import re
 import sys
-import site
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from lexical_rag import LexicalRuleIndex
-from rag_embeddings import DEFAULT_RAG_COLLECTION, DEFAULT_RAG_EMBEDDING_MODEL, get_query_embedder
 
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
+DEFAULT_RAG_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B-GGUF"
+DEFAULT_RAG_COLLECTION = "dnd_rules_qwen3_embedding_4b_q6_k"
 LEXICAL_RETRIEVAL_MODE = "lexical"
 VECTOR_RETRIEVAL_MODE = "vector"
-
-
-def _remove_user_site_packages() -> None:
-    user_site = site.getusersitepackages()
-    if isinstance(user_site, str):
-        user_sites = [user_site]
-    else:
-        user_sites = list(user_site or [])
-    normalized = {os.path.normcase(os.path.abspath(path)) for path in user_sites}
-    sys.path[:] = [
-        path
-        for path in sys.path
-        if os.path.normcase(os.path.abspath(path or os.curdir)) not in normalized
-    ]
-
-
-_remove_user_site_packages()
-
-try:
-    import chromadb
-    from chromadb.api.models.Collection import Collection
-except ImportError:
-    chromadb = None
-    Collection = Any
+Collection = Any
 
 
 class RAGEngine:
@@ -86,13 +63,15 @@ class RAGEngine:
 
     def _load_collection(self) -> None:
         self._reset_vector_state()
-        if chromadb is None:
-            self.vector_error = "chromadb is not installed"
+        if not self.db_path or not os.path.exists(self.db_path):
+            self.vector_error = "vector db path not found"
             self.last_error = self.vector_error
             return
 
-        if not self.db_path or not os.path.exists(self.db_path):
-            self.vector_error = "vector db path not found"
+        try:
+            import chromadb
+        except ImportError:
+            self.vector_error = "chromadb is not installed"
             self.last_error = self.vector_error
             return
 
@@ -136,14 +115,14 @@ class RAGEngine:
             return self._resolve_config_path(explicit_path)
 
         base_dir = os.path.dirname(__file__)
-        candidates = [
+        db_paths = [
             os.path.join(base_dir, "Knowledge", "vector_db"),
             os.path.join(base_dir, "data", "vector_db"),
         ]
-        for candidate in candidates:
-            if os.path.exists(candidate):
-                return candidate
-        return candidates[0]
+        for db_path in db_paths:
+            if os.path.exists(db_path):
+                return db_path
+        return db_paths[0]
 
     def _resolve_source_root(self) -> str:
         explicit_path = os.getenv("RAG_SOURCE_ROOT", "").strip()
@@ -151,11 +130,11 @@ class RAGEngine:
             return self._resolve_config_path(explicit_path)
 
         base_dir = os.path.dirname(__file__)
-        candidates = [os.path.join(base_dir, "Documents", "DND5e 2024")]
-        for candidate in candidates:
-            if os.path.exists(candidate):
-                return candidate
-        return candidates[0]
+        source_paths = [os.path.join(base_dir, "Documents", "DND5e 2024")]
+        for source_path in source_paths:
+            if os.path.exists(source_path):
+                return source_path
+        return source_paths[0]
 
     def _resolve_lexical_root(self) -> str:
         explicit_path = os.getenv("RAG_LEXICAL_ROOT", "").strip()
@@ -241,11 +220,11 @@ class RAGEngine:
         if self.retrieval_mode == VECTOR_RETRIEVAL_MODE and self.collection is not None:
             try:
                 for query in normalized_queries:
-                    for candidate in self._query_collection(query, query_limit):
-                        key = f"{candidate.get('source', 'unknown')}::{candidate.get('chunk_index', '0')}"
+                    for hit in self._query_collection(query, query_limit):
+                        key = f"{hit.get('source', 'unknown')}::{hit.get('chunk_index', '0')}"
                         existing = merged.get(key)
-                        if not existing or candidate["_distance_value"] < existing["_distance_value"]:
-                            merged[key] = candidate
+                        if not existing or hit["_distance_value"] < existing["_distance_value"]:
+                            merged[key] = hit
             except Exception as exc:
                 # 向量库存在但嵌入服务失效时，本回合仍可通过词法索引查阅同一规则源。
                 self.vector_error = str(exc)
@@ -271,7 +250,7 @@ class RAGEngine:
                 return self._select_diverse(cleaned, requested)
             return []
 
-        ordered = self._rerank_candidates(list(merged.values()), normalized_queries)
+        ordered = self._rerank_hits(list(merged.values()), normalized_queries)
         cleaned: List[Dict[str, str]] = []
         for item in ordered:
             cleaned.append(
@@ -305,12 +284,12 @@ class RAGEngine:
                     return unique
         return unique
 
-    def _rerank_candidates(self, candidates: List[Dict[str, Any]], queries: List[str]) -> List[Dict[str, Any]]:
-        if not candidates:
+    def _rerank_hits(self, hits: List[Dict[str, Any]], queries: List[str]) -> List[Dict[str, Any]]:
+        if not hits:
             return []
         if not self.rerank_enabled:
             return sorted(
-                candidates,
+                hits,
                 key=lambda item: (
                     item.get("_distance_value", float("inf")),
                     item.get("source", ""),
@@ -320,10 +299,10 @@ class RAGEngine:
 
         query_terms = self._extract_query_terms(queries)
         scored: List[Dict[str, Any]] = []
-        for candidate in candidates:
-            source = str(candidate.get("source", "")).casefold()
-            heading = str(candidate.get("heading", "")).casefold()
-            content = str(candidate.get("content", "")).casefold()
+        for hit in hits:
+            source = str(hit.get("source", "")).casefold()
+            heading = str(hit.get("heading", "")).casefold()
+            content = str(hit.get("content", "")).casefold()
             lexical_score = 0
             for term in query_terms:
                 if term in heading:
@@ -332,7 +311,7 @@ class RAGEngine:
                     lexical_score += 3
                 elif term in content:
                     lexical_score += 1
-            enriched = dict(candidate)
+            enriched = dict(hit)
             enriched["_lexical_score"] = lexical_score
             scored.append(enriched)
 
@@ -367,6 +346,7 @@ class RAGEngine:
         normalized_query = (query or "").strip()
         if not normalized_query:
             return []
+        from rag_embeddings import get_query_embedder
         query_embedding = get_query_embedder().embed_queries([normalized_query])[0]
         results = self.collection.query(
             query_embeddings=[query_embedding],
@@ -377,13 +357,13 @@ class RAGEngine:
         documents = results.get("documents", [[]])[0]
         metadatas = results.get("metadatas", [[]])[0]
         distances = results.get("distances", [[]])[0]
-        candidates: List[Dict[str, Any]] = []
+        hits: List[Dict[str, Any]] = []
 
         for index, document in enumerate(documents):
             metadata = metadatas[index] if index < len(metadatas) and isinstance(metadatas[index], dict) else {}
             distance = distances[index] if index < len(distances) else ""
             distance_value = float(distance) if distance not in ("", None) else float("inf")
-            candidates.append(
+            hits.append(
                 {
                     "source": str(metadata.get("source", "unknown")),
                     "chunk_index": str(metadata.get("chunk_index", index)),
@@ -395,7 +375,7 @@ class RAGEngine:
                     "_distance_value": distance_value,
                 }
             )
-        return candidates
+        return hits
 
     def _select_diverse(self, snippets: List[Dict[str, str]], limit: int) -> List[Dict[str, str]]:
         selected: List[Dict[str, str]] = []
@@ -446,3 +426,13 @@ class RAGEngine:
             formatted.append(block)
             remaining -= len(block)
         return "\n\n".join(formatted)
+
+    def close(self) -> None:
+        self.collection = None
+        self.client = None
+        self.collection_count = 0
+        if "rag_embeddings" in sys.modules:
+            try:
+                sys.modules["rag_embeddings"].shutdown_query_embedder()
+            except Exception:
+                pass

@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 import main as api
 from agent_tools import AgentToolService
 from action_service import GameActionService
-from dm_graph import LANGGRAPH_TOOL_SCHEMAS
+from dm_tools import TOOL_SPECS
 from models import Character, GameState, InventoryItem, Stats
 from rules_catalog import RuleCatalog
 from starter_shop import get_shop_item_by_name
@@ -134,7 +134,7 @@ class ItemEffectMetadataTests(unittest.TestCase):
         self.assertEqual(self.hero.ac, before_ac)
 
     def test_registered_pickup_schema_accepts_effect_metadata(self):
-        schema = next(x for x in LANGGRAPH_TOOL_SCHEMAS if x["name"] == "add_inventory_item")
+        schema = {"parameters": TOOL_SPECS["add_inventory_item"].args_schema.model_json_schema()}
         self.assertTrue({"rules_name", "damage_expression", "damage_type", "healing_expression", "effect_description", "spell_name", "spell_level"} <= schema["parameters"]["properties"].keys())
 
     def test_scroll_level_change_cannot_upgrade_existing_stack(self):

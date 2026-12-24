@@ -14,7 +14,7 @@ os.environ.setdefault("LANGGRAPH_CHECKPOINT_MODE", "memory")
 
 from pydantic import ValidationError
 
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine as DMGraphRunner
 from models import Character, GameState, MonsterTemplate
 import storage
 

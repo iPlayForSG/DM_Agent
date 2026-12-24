@@ -11,10 +11,72 @@ export function formatLlmHealthMessage(health) {
 }
 
 export const MODEL_PROVIDER_LABELS = {
-  "openai-compatible": "API（OpenAI-compatible）",
-  "claude-code": "Claude Code CLI",
-  "codex-cli": "Codex CLI",
+  "openai-compatible": "直连 API（OpenAI 兼容 · 低延迟流式）",
+  "codex-cli": "Codex CLI（热驻留加速 · 复用订阅额度）",
+  "claude-code": "Claude Code CLI（复用订阅额度）",
+  "gemini-cli": "Gemini CLI（复用 Google 登录额度）",
+  "opencode-cli": "OpenCode CLI（本机多模型代理）",
 };
+
+export const DEFAULT_CLI_COMMANDS = {
+  "codex-cli": "codex",
+  "claude-code": "claude",
+  "gemini-cli": "gemini",
+  "opencode-cli": "opencode",
+};
+
+export const DIRECT_API_PRESETS = [
+  {
+    id: "deepseek",
+    label: "DeepSeek 官方",
+    base_url: "https://api.deepseek.com/v1",
+    model_name: "deepseek-chat",
+    requires_key: true,
+  },
+  {
+    id: "openai",
+    label: "OpenAI 官方",
+    base_url: "https://api.openai.com/v1",
+    model_name: "gpt-5.4",
+    requires_key: true,
+  },
+  {
+    id: "gemini",
+    label: "Google Gemini API",
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model_name: "gemini-2.5-pro",
+    requires_key: true,
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    base_url: "https://openrouter.ai/api/v1",
+    model_name: "anthropic/claude-sonnet-4.5",
+    requires_key: true,
+  },
+  {
+    id: "siliconflow",
+    label: "硅基流动",
+    base_url: "https://api.siliconflow.cn/v1",
+    model_name: "deepseek-ai/DeepSeek-V3",
+    requires_key: true,
+  },
+  {
+    id: "ollama",
+    label: "本地 Ollama / vLLM",
+    base_url: "http://127.0.0.1:11434/v1",
+    model_name: "qwen2.5:32b",
+    requires_key: false,
+  },
+];
+
+export const ADVENTURE_SCALE_FILTERS = [
+  { id: "all", label: "全部模组" },
+  { id: "small", label: "短篇 (1-2章)" },
+  { id: "medium", label: "中篇 (3-5章)" },
+  { id: "large", label: "长篇战役 (6-10章)" },
+  { id: "improv", label: "DM 即兴开场" },
+];
 
 export const CODEX_DEFAULT_MODEL = "gpt-5.6-terra";
 export const CODEX_DEFAULT_REASONING_EFFORT = "high";
@@ -409,6 +471,12 @@ export const EVENT_LABELS = {
   encounter_started: "遭遇",
   monster_template_saved: "模板记录",
   monster_spawned: "遭遇生成",
+  short_rest_completed: "短休",
+  long_rest_completed: "长休",
+  death_save_rolled: "死亡豁免",
+  exhaustion_updated: "力竭",
+  inspiration_updated: "激励",
+  character_leveled_up: "升级",
 };
 
 export const SHOW_DM_ENCOUNTER_TEMPLATE_TOOLS = false;
@@ -437,6 +505,10 @@ export const eventContent = (event) => {
 export const WORKFLOW_NODE_LABELS = {
   turn_started: "启动",
   prepare_turn: "准备",
+  dm_step: "主持推演",
+  execute_tool: "规则结算",
+  check_mechanics: "机制核对",
+  commit_turn: "回合提交",
   input_gate: "输入检查",
   plan_turn: "回合规划",
   route_phase: "路由",

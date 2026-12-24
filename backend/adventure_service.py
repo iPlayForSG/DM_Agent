@@ -1,158 +1,105 @@
-"""Generate starter adventure hooks and parse model-created adventure hooks."""
+"""Pre-built D&D 5e 2024 adventure modules, DM improv adventure generation, and world seeding."""
 
+from __future__ import annotations
+
+from functools import lru_cache
 import json
+from pathlib import Path
 import re
-from typing import Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from models import AdventureHook, Character, stable_id
+from chronicle import append_chronicle_entry
+from models import AdventureHook, Character, GameState, stable_id
+from world_state import Discovery, WorldEntry
 
 
 AI_GENERATED_ADVENTURE_ID = "adv-ai-generated"
 
-
-# Fixed seeds keep early-game QA stable while still rotating by party makeup.
-ADVENTURE_TEMPLATES = [
+LEGACY_PURGED_ADVENTURE_IDS = frozenset(
     {
-        "adventure_id": "adv-ashes-under-blackbarrow",
-        "title": "黑冢下的余烬",
-        "summary": "一座矿业村落在旧墓丘下方的封闭墓道冒出烟雾后陷入死寂。",
-        "tone": "阴郁",
-        "difficulty": "中等",
-        "opening_scene": "队伍抵达一座雨水浸透的边境村庄，那里每根烟囱都冷透了，唯有一处仍冒着烟。",
-    },
-    {
-        "adventure_id": "adv-the-lantern-road-debt",
-        "title": "灯路旧债",
-        "summary": "一家商会出钱雇人护送货队，但那条道路两侧满是失踪商队与讨债亡魂的传闻。",
-        "tone": "黑暗奇幻",
-        "difficulty": "简单",
-        "opening_scene": "疲惫的商会代理人把一本染血账册摊在酒馆桌上，说出了那条没人愿意踏上的道路名字。",
-    },
-    {
-        "adventure_id": "adv-the-broken-chapel-bell",
-        "title": "破礼拜堂之钟",
-        "summary": "山坡废弃神殿会在无月之夜自行鸣响，每一声钟响后都会有一名村民失踪。",
-        "tone": "恐怖",
-        "difficulty": "中等",
-        "opening_scene": "钟声越过山谷响了一下，而祭司坚持说那座礼拜堂既没有钟绳，也没有活着的看守。",
-    },
-    {
-        "adventure_id": "adv-knives-at-lowwater-market",
-        "title": "低水集市的刀影",
-        "summary": "一座河畔集镇正被勒索、破坏，以及雇佣刀手与绝望行会成员之间的仇怨拖入腐败。",
-        "tone": "街头冒险",
-        "difficulty": "中等",
-        "opening_scene": "鱼市尚未收摊，第一具尸体便砸落在计数桌上。",
-    },
-]
+        "adv-ashes-under-blackbarrow",
+        "adv-the-lantern-road-debt",
+        "adv-the-broken-chapel-bell",
+        "adv-knives-at-lowwater-market",
+    }
+)
+
+_MODULES_PATH = Path(__file__).resolve().parent / "data" / "adventure_modules_2024.json"
+
+_PUBLIC_HOOK_FIELDS = (
+    "adventure_id",
+    "title",
+    "summary",
+    "tone",
+    "difficulty",
+    "opening_scene",
+    "scale",
+    "scale_label",
+    "recommended_levels",
+    "estimated_chapters",
+    "setting",
+    "tags",
+)
+
+_VALID_WORLD_ID = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 
-NON_DND_FOLKLORE_TERMS = [
-    "土地龛",
-    "土地庙",
-    "土地公",
-    "城隍",
-    "庙祝",
-    "祠堂",
-    "废祠",
-    "香灰",
-    "纸钱",
-    "符箓",
-    "道士",
-    "法坛",
-    "义庄",
-    "冥婚",
-    "黄皮子",
-    "狐仙",
-    "灶王",
-    "地府",
-    "阴差",
-    "阎王",
-    "山神",
-    "饿鬼",
-    "饿鬼婆",
-    "黑陶瓮",
-    "陶瓮",
-]
+@lru_cache(maxsize=1)
+def load_adventure_modules() -> Dict[str, Dict[str, Any]]:
+    raw = json.loads(_MODULES_PATH.read_text(encoding="utf-8"))
+    modules: Dict[str, Dict[str, Any]] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        adv_id = str(item.get("adventure_id") or "").strip()
+        if adv_id:
+            modules[adv_id] = item
+    return modules
 
 
-DND_ADVENTURE_ANCHORS = [
-    "d&d",
-    "费伦",
-    "剑湾",
-    "被遗忘国度",
-    "灰鹰",
-    "博德之门",
-    "深水城",
-    "无冬城",
-    "烛堡",
-    "银月城",
-    "科米尔",
-    "安姆",
-    "至高森林",
-    "散塔林",
-    "竖琴手",
-    "领主联盟",
-    "红袍法师",
-    "地城",
-    "神殿",
-    "酒馆",
-    "商队",
-    "行会",
-    "公会",
-    "商会",
-    "矿坑",
-    "废墟",
-    "邪教",
-    "冒险者",
-    "不死生物",
-    "亡灵",
-    "骷髅",
-    "地精",
-    "狗头人",
-    "豺狼人",
-    "兽人",
-    "食人魔",
-    "巨魔",
-    "巫妖",
-    "眼魔",
-    "夺心魔",
-    "巨龙",
-    "恶魔",
-    "魔鬼",
-    "牧师",
-    "圣武士",
-    "法师",
-    "游侠",
-    "游荡者",
-    "吟游诗人",
-    "术士",
-    "德鲁伊",
-    "战士",
-]
+def _module_to_public_hook(module: Dict[str, Any]) -> AdventureHook:
+    public = {field: module[field] for field in _PUBLIC_HOOK_FIELDS if field in module}
+    return AdventureHook(**public)
+
+
+def get_catalog_adventure_hooks() -> List[AdventureHook]:
+    return [_module_to_public_hook(module) for module in load_adventure_modules().values()]
+
+
+def get_catalog_adventure_hook(adventure_id: str) -> Optional[AdventureHook]:
+    module = load_adventure_modules().get(str(adventure_id or "").strip())
+    return _module_to_public_hook(module) if module else None
+
+
+def _party_level_label(characters: Iterable[Character]) -> str:
+    levels = [max(1, int(getattr(c, "level", 1) or 1)) for c in (characters or [])]
+    if not levels:
+        return "自适应队伍"
+    low, high = min(levels), max(levels)
+    return f"{low} 级" if low == high else f"{low}-{high} 级"
+
+
+def ai_generated_adventure_option(characters: Optional[Iterable[Character]] = None) -> AdventureHook:
+    return AdventureHook(
+        adventure_id=AI_GENERATED_ADVENTURE_ID,
+        title="让 DM 即兴开场",
+        summary="根据当前队伍的职业、种族与背景，由主持人现场构思一段全新原创 D&D 2024 战役，并同步生成幕后势力、NPC、秘密与时钟。",
+        tone="由主持人量身定制",
+        difficulty="适配当前队伍",
+        opening_scene="",
+        scale="improv",
+        scale_label="DM 即兴",
+        recommended_levels=_party_level_label(characters or []),
+        estimated_chapters="动态展开",
+        setting="由 DM 现场构思",
+        tags=["原创即兴", "幕后同步筹备"],
+    )
 
 
 def generate_initial_adventures(characters: List[Character]) -> List[AdventureHook]:
-    # Rotate the template list so different parties do not always see the same first option.
-    party_seed = sum(len(character.name) + character.level for character in characters) if characters else 0
-    rotated = ADVENTURE_TEMPLATES[party_seed % len(ADVENTURE_TEMPLATES) :] + ADVENTURE_TEMPLATES[: party_seed % len(ADVENTURE_TEMPLATES)]
-
-    hooks: List[AdventureHook] = []
-    for template in rotated[:3]:
-        hooks.append(AdventureHook(**template))
-    hooks.append(ai_generated_adventure_option())
+    hooks = get_catalog_adventure_hooks()
+    hooks.append(ai_generated_adventure_option(characters))
     return hooks
-
-
-def ai_generated_adventure_option() -> AdventureHook:
-    return AdventureHook(
-        adventure_id=AI_GENERATED_ADVENTURE_ID,
-        title="让 DM 即兴生成",
-        summary="根据当前队伍构成，由主持人现场构思一段全新的冒险背景与开场。",
-        tone="由主持人决定",
-        difficulty="适合当前队伍",
-        opening_scene="",
-    )
 
 
 def is_ai_generated_adventure_id(adventure_id: str) -> bool:
@@ -165,10 +112,163 @@ def is_model_generated_adventure_id(adventure_id: str) -> bool:
 
 
 def ensure_ai_generated_adventure_option(hooks: Iterable[AdventureHook]) -> List[AdventureHook]:
-    normalized = list(hooks or [])
+    normalized = [
+        hook
+        for hook in (hooks or [])
+        if str(getattr(hook, "adventure_id", "") or "").strip() not in LEGACY_PURGED_ADVENTURE_IDS
+    ]
+    non_ai = [hook for hook in normalized if not is_ai_generated_adventure_id(hook.adventure_id)]
+    if not non_ai:
+        normalized = get_catalog_adventure_hooks()
     if any(is_ai_generated_adventure_id(hook.adventure_id) for hook in normalized):
         return normalized
     return [*normalized, ai_generated_adventure_option()]
+
+
+def seed_adventure_world(state: GameState, seed: Optional[Dict[str, Any]]) -> List[str]:
+    """两阶段向 state.world 写入模组或即兴幕后设定：先写入节点，再挂载双向关联并校验图完整性。"""
+    if not isinstance(seed, dict):
+        return []
+    raw_entries = seed.get("world_entries") or []
+    if not isinstance(raw_entries, list) or not raw_entries:
+        return []
+
+    inserted_ids: List[str] = []
+    pending_links: Dict[str, List[str]] = {}
+    turn_num = max(0, int(getattr(state, "turn_number", 0) or 0))
+
+    # Pass 1: insert all valid entries with empty links so mutual references never fail mid-insert.
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            continue
+        entry_id = str(item.get("entry_id") or "").strip().lower()
+        if not _VALID_WORLD_ID.match(entry_id) or entry_id in state.world.entries:
+            continue
+        raw_fact = item.get("fact")
+        if not isinstance(raw_fact, dict):
+            continue
+        fact_copy = dict(raw_fact)
+        raw_links = [
+            str(link).strip().lower()
+            for link in (fact_copy.get("links") or [])
+            if isinstance(link, str) and _VALID_WORLD_ID.match(link.strip().lower())
+        ]
+        fact_copy["links"] = []
+
+        kind = str(fact_copy.get("kind") or "").strip().lower()
+        progress = item.get("progress")
+        if kind == "clock":
+            segments = int(fact_copy.get("segments") or 4)
+            progress = max(0, min(int(progress or 0), segments))
+        else:
+            progress = None
+
+        discovery = None
+        raw_disc = item.get("public_discovery")
+        if isinstance(raw_disc, dict):
+            disc_title = str(raw_disc.get("title") or "").strip()[:100]
+            disc_summary = str(raw_disc.get("summary") or "").strip()[:600]
+            if disc_title and disc_summary:
+                discovery = Discovery(title=disc_title, summary=disc_summary)
+
+        basis = str(item.get("basis") or "模组开局设定").strip()[:600] or "模组开局设定"
+        try:
+            entry = WorldEntry.model_validate(
+                {
+                    "fact": fact_copy,
+                    "basis": basis,
+                    "updated_turn": turn_num,
+                    "progress": progress,
+                    "discovery": discovery,
+                }
+            )
+        except Exception:
+            continue
+
+        state.world.entries[entry_id] = entry
+        inserted_ids.append(entry_id)
+        if raw_links:
+            pending_links[entry_id] = raw_links
+
+    # Pass 2: attach validated distinct links targeting existing world entries.
+    for entry_id, raw_links in pending_links.items():
+        entry = state.world.entries.get(entry_id)
+        if not entry:
+            continue
+        valid_links: List[str] = []
+        for target_id in raw_links:
+            if target_id == entry_id or target_id not in state.world.entries or target_id in valid_links:
+                continue
+            valid_links.append(target_id)
+            if len(valid_links) >= 16:
+                break
+        if valid_links:
+            entry.fact.links = valid_links
+
+    if inserted_ids:
+        state.world.check_links()
+    return inserted_ids
+
+
+def apply_selected_adventure(
+    state: GameState,
+    selected: AdventureHook,
+    *,
+    seed: Optional[Dict[str, Any]] = None,
+    enable_preparation: bool = True,
+    clean_fn: Optional[Callable[[str], str]] = None,
+) -> Dict[str, Any]:
+    """统一推进选定冒险后的战役状态、开局世界图谱与编年史记录。"""
+    module_seed = seed if isinstance(seed, dict) and seed else (load_adventure_modules().get(selected.adventure_id) or {})
+
+    state.campaign.selected_adventure_id = selected.adventure_id
+    if enable_preparation:
+        state.campaign.preparation_enabled = True
+    state.campaign.phase = "exploration"
+    state.campaign.setup_complete = True
+    state.campaign.current_chapter_number = 1
+
+    chapter_subtitle = str(module_seed.get("chapter_one_title") or "").strip()
+    if chapter_subtitle and selected.title not in chapter_subtitle:
+        state.campaign.current_chapter_title = f"第一章：{selected.title} · {chapter_subtitle}"
+    elif chapter_subtitle:
+        state.campaign.current_chapter_title = chapter_subtitle
+    else:
+        state.campaign.current_chapter_title = f"第一章：{selected.title}"
+
+    state.campaign.current_chapter_summary = selected.summary
+    state.scene = "exploration"
+
+    starting_location = str(module_seed.get("starting_location") or "").strip()
+    if starting_location:
+        state.campaign.current_location = starting_location
+
+    raw_objectives = module_seed.get("starting_objectives")
+    if isinstance(raw_objectives, list):
+        objectives = [str(item).strip() for item in raw_objectives if str(item).strip()]
+        if objectives:
+            state.campaign.active_objectives = objectives
+
+    seeded_ids = seed_adventure_world(state, module_seed)
+    state.adventure_log.append(f"选择冒险：{selected.title}")
+
+    if not state.campaign.chronicle_entries:
+        append_chronicle_entry(
+            state,
+            kind="adventure_start",
+            title=f"开启战役：《{selected.title}》",
+            summary=f"{state.campaign.current_location + ' · ' if state.campaign.current_location else ''}{selected.summary}",
+        )
+
+    opening_scene = (selected.opening_scene or selected.summary or "").strip()
+    opening_message = f"你们开始了《{selected.title}》。\n\n{opening_scene}"
+    if callable(clean_fn):
+        opening_message = clean_fn(opening_message)
+
+    return {
+        "opening_message": opening_message,
+        "seeded_entry_ids": seeded_ids,
+    }
 
 
 def build_ai_adventure_prompt(characters: Iterable[Character], existing_hooks: Iterable[AdventureHook]) -> str:
@@ -190,69 +290,111 @@ def build_ai_adventure_prompt(characters: Iterable[Character], existing_hooks: I
     ]
     existing_line = "、".join(existing_titles) if existing_titles else "无"
 
-    return f"""你是中文 D&D 2024 地城主持人。请为当前队伍生成一个新的短冒险开局，必须不同于已有选项。
+    return f"""你是中文 D&D 5e 2024 地城主持人。请为当前队伍现场构思一段全新、扎实可长线推进的原创 D&D 战役开局，必须不同于已有模组。
 
 队伍：
 {chr(10).join(party_lines)}
 
-已有冒险标题：{existing_line}
+已有模组标题（请勿重复）：{existing_line}
 
-D&D 风格限制：
-- 必须是 D&D 西式奇幻跑团语境，优先贴近被遗忘国度、剑湾、灰鹰或同类 D&D 兼容世界。
-- 场景应使用 D&D 常见地点与组织：边境村镇、酒馆、神殿、地城、废墟、矿坑、商队、行会、冒险者公会、地方守卫、竖琴手、散塔林会、领主联盟等。
-- 威胁应来自 D&D 常见怪物、阵营或魔法冲突：地精、狗头人、豺狼人、兽人、不死生物、邪教徒、魔鬼、恶魔、巨龙爪牙、红袍法师、诅咒魔法等。
-- 不要写中式志怪、乡土民俗、武侠、仙侠、东方鬼神或民间传说。禁止土地龛、土地庙、祠堂、庙祝、香灰、纸钱、道士、符箓、城隍、饿鬼、地府、阴差、阎王、山神、黑陶瓮等元素。
-- 可以使用中文叙述，但名词与世界观必须像 D&D 冒险，而不是中国民俗故事。
-
-输出要求：
-- 只输出一个 JSON 对象，不要 Markdown，不要代码块，不要额外解释。
-- 所有字段使用中文。
-- 冒险适合当前队伍等级，保持严肃、可跑团、可继续推进，不要写成宣传文案。
-- 开场要有具体地点、可行动的眼前矛盾、至少一个可调查线索或 NPC 压力点，但不要在正文中列出行动选项。
-- summary 或 opening_scene 至少包含一个清晰的 D&D 锚点，例如“神殿”“地城”“酒馆”“行会”“商队”“地精”“狗头人”“邪教徒”“不死生物”“散塔林会”“竖琴手”等。
+D&D 风格要求：
+- 采用经典 D&D 西式奇幻跑团语境（如被遗忘国度、剑湾、深水城、博德之门或同类西幻设定），避免套话与空洞宣传词。
+- 开场场景必须包含具体可交互的环境细节、立刻可见的眼前矛盾与可接触的 NPC 或线索，严禁在正文中列出编号行动选项。
+- 同步生成 4-5 条幕后世界设定（1 个地点、1 个关键 NPC、1 个幕后秘密、1 个推进时钟、1 个主线任务），让跑团从第一回合起就具备真实的幕后暗线。
 - 不要提及“工具”“系统”“模型”“生成”或开发者视角。
 
-JSON 字段：
+输出要求：
+- 只输出一个合法 JSON 对象，不要 Markdown，不要额外解释。
+- 所有展示文本使用中文，`entry_id` 使用小写英文短横线格式（如 `loc-harbor`）。
+
+JSON 格式：
 {{
-  "title": "2到10个汉字的冒险标题",
-  "summary": "一句话概括冒险背景和核心冲突",
-  "tone": "冒险基调，例如阴郁、诡秘、街头冒险、荒野惊悚",
-  "difficulty": "简单、中等或困难",
-  "opening_scene": "第二人称开场场景，120到220字，以尚未解决的现场压力收束，不列出行动选项"
+  "title": "4到12个汉字的冒险标题",
+  "summary": "1到2句话概括战役背景与核心冲突",
+  "tone": "冒险基调，如 剑湾调查·阴谋暗流",
+  "difficulty": "简单、标准、中等或困难",
+  "setting": "具体地区与舞台，如 剑湾南岸·晨雾港",
+  "tags": ["标签1", "标签2", "标签3"],
+  "starting_location": "开场具体地点名称",
+  "starting_objectives": ["当前眼前目标1", "当前眼前目标2"],
+  "opening_scene": "第二人称开场场景描写，160到240字，落地具体感官细节与尚未解决的现场压力，不列出行动选项",
+  "world_entries": [
+    {{
+      "entry_id": "loc-start",
+      "fact": {{"kind": "location", "title": "起始地点", "summary": "地点结构与局势"}},
+      "basis": "DM即兴开局",
+      "public_discovery": {{"title": "抵达见闻", "summary": "玩家开场已知的公开背景"}}
+    }},
+    {{
+      "entry_id": "npc-patron",
+      "fact": {{"kind": "npc", "title": "关键人物", "summary": "外貌与身份", "motive": "真实动机", "attitude": "态度", "links": ["loc-start"]}},
+      "basis": "DM即兴开局"
+    }},
+    {{
+      "entry_id": "sec-truth",
+      "fact": {{"kind": "secret", "title": "幕后真相", "summary": "不向玩家公开的真实阴谋", "links": ["npc-patron"]}},
+      "basis": "DM即兴开局"
+    }},
+    {{
+      "entry_id": "clk-threat",
+      "fact": {{"kind": "clock", "title": "幕后倒计时", "summary": "反派或危机推进进度", "segments": 4, "trigger": "时钟走满后的后果", "links": ["sec-truth"]}},
+      "basis": "DM即兴开局",
+      "progress": 0
+    }},
+    {{
+      "entry_id": "qst-main",
+      "fact": {{"kind": "quest", "title": "主线委托", "summary": "核心任务目标", "status": "open", "links": ["loc-start", "npc-patron"]}},
+      "basis": "DM即兴开局",
+      "public_discovery": {{"title": "眼前委托", "summary": "玩家已获知的任务线索"}}
+    }}
+  ]
 }}"""
 
 
-def parse_generated_adventure(raw_text: str) -> AdventureHook:
+def parse_generated_adventure_bundle(
+    raw_text: str,
+    characters: Optional[Iterable[Character]] = None,
+) -> Tuple[AdventureHook, Dict[str, Any]]:
     payload = _extract_json_object(raw_text)
     required_fields = ("title", "summary", "tone", "difficulty", "opening_scene")
     missing = [field for field in required_fields if not str(payload.get(field) or "").strip()]
     if missing:
         raise ValueError(f"missing required fields: {', '.join(missing)}")
 
-    cleaned = {field: str(payload[field]).strip() for field in required_fields}
+    cleaned: Dict[str, Any] = {field: str(payload[field]).strip() for field in required_fields}
     cleaned["adventure_id"] = stable_id("adv-ai", cleaned["title"])
     if is_ai_generated_adventure_id(cleaned["adventure_id"]):
         raise ValueError("generated adventure id conflicts with the AI option id")
+
+    cleaned["scale"] = "improv"
+    cleaned["scale_label"] = "DM 即兴"
+    cleaned["recommended_levels"] = str(payload.get("recommended_levels") or _party_level_label(characters or [])).strip()
+    cleaned["estimated_chapters"] = str(payload.get("estimated_chapters") or "动态展开").strip()
+    cleaned["setting"] = str(payload.get("setting") or "剑湾边境").strip()
+    raw_tags = payload.get("tags")
+    if isinstance(raw_tags, list):
+        cleaned["tags"] = [str(tag).strip() for tag in raw_tags if str(tag).strip()][:5]
+    else:
+        cleaned["tags"] = ["DM 即兴"]
+
     hook = AdventureHook(**cleaned)
-    validate_dnd_adventure_theme(hook)
+
+    seed: Dict[str, Any] = {}
+    if str(payload.get("starting_location") or "").strip():
+        seed["starting_location"] = str(payload["starting_location"]).strip()
+    if isinstance(payload.get("starting_objectives"), list):
+        objs = [str(item).strip() for item in payload["starting_objectives"] if str(item).strip()]
+        if objs:
+            seed["starting_objectives"] = objs[:5]
+    if isinstance(payload.get("world_entries"), list):
+        seed["world_entries"] = [item for item in payload["world_entries"] if isinstance(item, dict)][:12]
+
+    return hook, seed
+
+
+def parse_generated_adventure(raw_text: str) -> AdventureHook:
+    hook, _ = parse_generated_adventure_bundle(raw_text)
     return hook
-
-
-def validate_dnd_adventure_theme(hook: AdventureHook) -> None:
-    combined = "\n".join(
-        [
-            hook.title or "",
-            hook.summary or "",
-            hook.tone or "",
-            hook.opening_scene or "",
-        ]
-    ).lower()
-    banned_terms = [term for term in NON_DND_FOLKLORE_TERMS if term.lower() in combined]
-    if banned_terms:
-        raise ValueError(f"non-D&D folklore terms detected: {', '.join(banned_terms[:6])}")
-
-    if not any(anchor.lower() in combined for anchor in DND_ADVENTURE_ANCHORS):
-        raise ValueError("missing D&D adventure anchor such as a D&D location, faction, monster, class, or dungeon element")
 
 
 def _extract_json_object(raw_text: str) -> dict:

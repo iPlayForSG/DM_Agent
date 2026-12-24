@@ -137,13 +137,5 @@ class InventoryCurrencyTests(unittest.TestCase):
             characters.save_character(char)
             self.assertEqual(balance_cp(characters.load_character('legacy')),1960)
 
-    def test_income_cannot_resolve_a_failed_payment(self):
-        from resolution_protocol import update_failures
-        payment={'character_ref':self.hero.character_id,'amount':-100,'denomination':'gp','reason':'房费'}
-        failed=update_failures(self.state,[],'adjust_currency',payment,False,'insufficient')
-        after=update_failures(self.state,failed,'adjust_currency',{**payment,'amount':100},True,'')
-        self.assertEqual(len(after),1)
-        self.assertEqual(update_failures(self.state,after,'adjust_currency',payment,True,''),[])
-
 
 if __name__=='__main__':unittest.main()

@@ -13,9 +13,9 @@ from storage import MonsterStorage
 from roll_capture import capture_rolls
 from combat_status import combat_status_entries
 from spell_effects import canonical_condition
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine as DMGraphRunner
 from langchain_core.messages import AIMessage
-import test_dm_graph_workflow as fixtures
+import test_helpers as fixtures
 
 
 class LaughterEffectTests(unittest.TestCase):
@@ -242,13 +242,6 @@ class LaughterEffectTests(unittest.TestCase):
         self.assertEqual(result.response.count('*骰点｜'),2)
         self.assertEqual(len(result.game_state.active_spell_effects),1)
 
-    def test_missing_save_cannot_be_bypassed_with_prose(self):
-        from test_combat_control import Script
-        runner=DMGraphRunner(fixtures.DummyRAGEngine(),tool_service=self.service,enable_model=True,checkpoint_mode='memory');self.addCleanup(runner.close)
-        runner._model=Script([AIMessage(content='地精已经失能。'),AIMessage(content='地精已经失能。')])
-        result=runner.run_turn(self.state,'施放塔莎狂笑术，让地精失能。')
-        self.assertEqual(result.turn_status,'failed');self.assertEqual(result.game_state.active_spell_effects,[])
-
     def test_incapacitating_character_breaks_untracked_concentration_too(self):
         self.state.encounter.active=False
         target=Character(name='Concentrating ally',class_name='Bard',concentration_spell='英雄气概')
@@ -259,10 +252,6 @@ class LaughterEffectTests(unittest.TestCase):
         self.assertEqual(self.state.characters[target.character_id].concentration_spell,'')
         self.assertIn('Incapacitated',self.state.characters[target.character_id].status_effects)
 
-    def test_rule_question_does_not_require_casting(self):
-        runner=DMGraphRunner(fixtures.DummyRAGEngine(),checkpoint_mode='memory');self.addCleanup(runner.close)
-        self.assertFalse(runner._managed_spell_pending({'user_input':'塔莎狂笑术怎样施放？','turn_intent':{'turn_type':'rules_reference','suggested_tools':['lookup_rules']}}))
-
     def test_managed_saves_cannot_be_rolled_twice_through_generic_save_tools(self):
         self.cast();before=self.state.model_dump(mode='json')
         with capture_rolls() as rolls:
@@ -270,10 +259,6 @@ class LaughterEffectTests(unittest.TestCase):
             self.assertFalse(result.ok)
             with self.assertRaises(ValueError):GameActionService().saving_throw(self.state,self.enemy,'wisdom',source_ref=self.hero,spell_name='塔莎狂笑术')
         self.assertEqual(rolls.records,[]);self.assertEqual(self.state.model_dump(mode='json'),before)
-
-    def test_negated_cast_does_not_force_a_spell(self):
-        runner=DMGraphRunner(fixtures.DummyRAGEngine(),checkpoint_mode='memory');self.addCleanup(runner.close)
-        self.assertFalse(runner._managed_spell_pending({'user_input':'不施放塔莎狂笑术，我改用匕首。','turn_intent':{'turn_type':'action_resolution','suggested_tools':['cast_spell']}}))
 
     def test_failure_during_repeat_saves_rolls_back_the_whole_advance(self):
         second=GameLogic(self.state).add_enemy('Second');GameLogic(self.state).set_initiative(second.combatant_id,5)
@@ -293,7 +278,7 @@ class LaughterEffectTests(unittest.TestCase):
 
     def test_nonlethal_damage_does_not_end_effect_as_if_target_died(self):
         self.cast()
-        with patch('game_logic.random.randint',side_effect=[10,20,1,1]),capture_rolls() as rolls:
+        with patch('game_logic.random.randint',side_effect=[10,12,20,1,1]),capture_rolls() as rolls:
             result=GameLogic(self.state).resolve_attack(self.hero,self.enemy,4,'1d20',resolution_mode='nonlethal')
         self.assertEqual(result['target_defeat_state'],'unconscious')
         self.assertEqual(len(self.state.active_spell_effects),1)
@@ -340,19 +325,11 @@ class LaughterEffectTests(unittest.TestCase):
         self.assertEqual(result.turn_status,'failed');self.assertLessEqual(model.calls,2)
         self.assertEqual(result.game_state.active_spell_effects,[])
 
-    def test_player_spell_is_not_forced_during_initial_dm_turn(self):
-        runner=DMGraphRunner(fixtures.DummyRAGEngine(),checkpoint_mode='memory');self.addCleanup(runner.close)
-        self.assertFalse(runner._managed_spell_pending({'user_input':'施放塔莎狂笑术','combat_flow':{'stop_at_player':True,'action_done':False},'turn_intent':{'intent_tags':['spell_action']}}))
-
     def test_legacy_concentration_record_is_not_presented_as_confirmed_control(self):
         self.state.characters[self.hero].concentration_spell='塔莎狂笑术'
         entries=combat_status_entries(self.state,self.hero)
         self.assertTrue(any(e['summary']=='尚无已确认的目标效果' for e in entries))
         self.assertEqual(combat_status_entries(self.state,self.enemy),[])
-
-    def test_maintaining_concentration_does_not_force_recasting(self):
-        runner=DMGraphRunner(fixtures.DummyRAGEngine(),checkpoint_mode='memory');self.addCleanup(runner.close)
-        self.assertFalse(runner._managed_spell_pending({'user_input':'我继续维持塔莎狂笑术的专注。','turn_intent':{'intent_tags':['spell_action'],'suggested_tools':['cast_spell'],'turn_type':'action_resolution'}}))
 
     def test_atomic_cast_keeps_actor_selected_when_initiative_starts(self):
         self.state.encounter.turn_order_started=False

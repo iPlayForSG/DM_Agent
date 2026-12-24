@@ -119,6 +119,17 @@ export default function CharacterSheetDetail({ character }) {
           <span>先攻加值</span>
           <strong>{formatSigned(character.initiative_bonus)}</strong>
         </div>
+        <div className="vital-cell">
+          <span>生命骰</span>
+          <strong>
+            {character.hit_dice_remaining ?? (character.level || 1)}/{character.level || 1}d
+            {character.hit_die_size || 8}
+          </strong>
+        </div>
+        <div className={`vital-cell ${Number(character.exhaustion_level || 0) > 0 ? "vital-warning" : ""}`}>
+          <span>力竭等级</span>
+          <strong>Lv.{character.exhaustion_level || 0}</strong>
+        </div>
       </section>
 
       <div className="character-sheet-grid">
@@ -165,8 +176,19 @@ export default function CharacterSheetDetail({ character }) {
             </div>
             <div>
               <span>英雄激励</span>
-              <strong>{character.inspiration ? "有" : "无"}</strong>
+              <strong>{character.inspiration ? "已就绪（失败检定可重投）" : "无"}</strong>
             </div>
+            {(Number(character.hp_current || 0) <= 0 ||
+              Number(character.death_save_successes || 0) > 0 ||
+              Number(character.death_save_failures || 0) > 0) && (
+              <div>
+                <span>死亡豁免</span>
+                <strong>
+                  成功 {character.death_save_successes || 0}/3 · 失败 {character.death_save_failures || 0}/3
+                  {character.is_stable ? "（伤势稳定）" : ""}
+                </strong>
+              </div>
+            )}
             <div>
               <span>当前状态</span>
               <strong>{localizeDefeatState(character.defeat_state)}</strong>

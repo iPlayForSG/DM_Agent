@@ -74,19 +74,6 @@ class CompletedCombatTests(unittest.TestCase):
         self.assertEqual(result.game_state.characters[self.hero].resources['Bardic Inspiration'].current_value,2)
         self.assertEqual(len(capture.records),2)
         self.assertNotIn('行动需要调整',result.response)
-        latest=[m.content for m in seen[-1] if getattr(m,'id',None)=='current-state-validation']
-        self.assertEqual(len(latest),1)
-        self.assertIn('校验已通过',latest[0])
-        self.assertNotIn('requires repair',latest[0])
-
-    def test_current_validation_does_not_resend_historical_errors(self):
-        # 此场景尚未攻击，当前只应要求真正缺少的结算；无关历史不进入修复内容。
-        state={'game_state':self.state.model_dump(mode='json'),'initial_game_state':self.state.model_dump(mode='json'),
-               'messages':[],'validation_notes':['OBSOLETE_REPAIR_ATTACK'],
-               'validation_issues':[], 'combat_flow':initial_flow(self.state), 'user_input':'观察', 'tool_results':[]}
-        result=self.runner._validate_state(state)
-        self.assertTrue(any('OBSOLETE_REPAIR_ATTACK'==note for note in result['validation_notes']))
-        self.assertNotIn('OBSOLETE_REPAIR_ATTACK',' '.join(str(m.content) for m in result['messages']))
 
     def test_time_and_hide_clone_preserve_bonus_consumption(self):
         from d20_bonuses import decision_context

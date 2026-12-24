@@ -80,18 +80,18 @@ def _disambiguate_default_titles(specs: List[Dict[str, Any]]) -> None:
         group = duplicate_groups[key]
         max_depth = max(len(Path(str(spec["relative"])).parent.parts) for spec in group)
         for depth in range(1, max_depth + 1):
-            candidates = [
+            titles = [
                 str(spec["title"])
                 if spec["explicit_title"]
                 else _contextual_title(str(spec["relative"]), str(spec["title"]), depth)
                 for spec in group
             ]
-            folded = [candidate.casefold() for candidate in candidates]
-            if len(set(folded)) != len(folded) or any(candidate in occupied for candidate in folded):
+            folded = [title.casefold() for title in titles]
+            if len(set(folded)) != len(folded) or any(title in occupied for title in folded):
                 continue
-            for spec, candidate in zip(group, candidates):
+            for spec, title in zip(group, titles):
                 if not spec["explicit_title"]:
-                    spec["title"] = candidate
+                    spec["title"] = title
             occupied.update(folded)
             break
 

@@ -392,6 +392,309 @@
       "kind": "buff",
       "description": "针对目标的攻击检定减去1d4。",
       "target_self": true
+    },
+    {
+      "id": "bless",
+      "names": [
+        "Bless",
+        "祝福术"
+      ],
+      "duration": 60,
+      "concentration": true,
+      "target_base": 3,
+      "target_per_slot": 1,
+      "slot_base": 1,
+      "effects": [],
+      "modifiers": {
+        "attack_bonus": "1d4",
+        "save_bonus": "1d4"
+      },
+      "kind": "buff",
+      "description": "受祝福的目标每次攻击检定和豁免检定额外加1d4。"
+    },
+    {
+      "id": "bane",
+      "names": [
+        "Bane",
+        "灾祸术"
+      ],
+      "save": "charisma",
+      "duration": 60,
+      "concentration": true,
+      "target_base": 3,
+      "target_per_slot": 1,
+      "slot_base": 1,
+      "effects": [],
+      "modifiers": {
+        "attack_penalty": "1d4",
+        "save_penalty": "1d4"
+      },
+      "kind": "debuff",
+      "description": "魅力豁免失败的目标在攻击检定和豁免检定中减去1d4。"
+    },
+    {
+      "id": "faerie_fire",
+      "names": [
+        "Faerie Fire",
+        "妖火"
+      ],
+      "save": "dexterity",
+      "duration": 60,
+      "concentration": true,
+      "target_base": 6,
+      "effects": [],
+      "modifiers": {
+        "incoming_attack_advantage": true
+      },
+      "kind": "debuff",
+      "description": "敏捷豁免失败的目标被微光勾勒，无法从隐形获益且针对它的攻击检定具有优势。"
+    },
+    {
+      "id": "command",
+      "names": [
+        "Command",
+        "命令术"
+      ],
+      "save": "wisdom",
+      "duration": 6,
+      "concentration": false,
+      "target_base": 1,
+      "target_per_slot": 1,
+      "slot_base": 1,
+      "effects": [
+        {
+          "kind": "narrative"
+        }
+      ],
+      "kind": "debuff",
+      "description": "感知豁免失败的目标必须在下一回合遵从单个词语的命令。"
+    },
+    {
+      "id": "sleep",
+      "names": [
+        "Sleep",
+        "睡眠术"
+      ],
+      "save": "wisdom",
+      "duration": 60,
+      "concentration": true,
+      "target_base": 6,
+      "effects": [
+        {
+          "kind": "conditions",
+          "values": [
+            "Incapacitated"
+          ]
+        }
+      ],
+      "end_events": [
+        "target_damaged"
+      ],
+      "kind": "debuff",
+      "description": "D&D 2024：感知豁免失败的目标陷入失能并昏睡；受伤或被摇醒时结束。"
+    },
+    {
+      "id": "sanctuary",
+      "names": [
+        "Sanctuary",
+        "庇护术"
+      ],
+      "duration": 60,
+      "concentration": false,
+      "target_base": 1,
+      "default_target": "self",
+      "effects": [],
+      "modifiers": {
+        "sanctuary_ward": true
+      },
+      "end_events": [
+        "target_attack_roll",
+        "target_dealt_damage",
+        "target_cast_spell"
+      ],
+      "kind": "buff",
+      "description": "意图攻击受庇护者的生物须先通过感知豁免；受庇护者攻击或施放有害法术时结束。"
+    },
+    {
+      "id": "hunters_mark",
+      "names": [
+        "Hunter's Mark",
+        "猎人印记"
+      ],
+      "duration": 3600,
+      "concentration": true,
+      "target_base": 1,
+      "effects": [],
+      "modifiers": {
+        "extra_damage_dice": "1d6",
+        "extra_damage_type": "force"
+      },
+      "kind": "debuff",
+      "description": "D&D 2024：命中被标记目标时额外造成1d6力场伤害，并获得追踪与察觉优势。"
+    },
+    {
+      "id": "hex",
+      "names": [
+        "Hex",
+        "脆弱诅咒"
+      ],
+      "duration": 3600,
+      "concentration": true,
+      "target_base": 1,
+      "effects": [],
+      "modifiers": {
+        "extra_damage_dice": "1d6",
+        "extra_damage_type": "necrotic"
+      },
+      "kind": "debuff",
+      "description": "命中受诅咒目标时额外造成1d6黯蚀伤害，并使其一项指定属性检定处于劣势。"
+    },
+    {
+      "id": "burning_hands",
+      "names": [
+        "Burning Hands",
+        "燃烧之手"
+      ],
+      "save": "dexterity",
+      "target_base": 6,
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "3d6",
+          "upcast_dice": "1d6",
+          "slot_base": 1,
+          "damage_type": "fire",
+          "save_multiplier": 0.5
+        }
+      ],
+      "description": "15尺锥形火焰；敏捷豁免失败受3d6火焰伤害，成功减半；每升一环加1d6。"
+    },
+    {
+      "id": "thunderwave",
+      "names": [
+        "Thunderwave",
+        "雷鸣波"
+      ],
+      "save": "constitution",
+      "target_base": 6,
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "2d8",
+          "upcast_dice": "1d8",
+          "slot_base": 1,
+          "damage_type": "thunder",
+          "save_multiplier": 0.5
+        }
+      ],
+      "description": "15尺立方冲击波；体质豁免失败受2d8雷鸣伤害并被推离10尺，成功减半。"
+    },
+    {
+      "id": "shatter",
+      "names": [
+        "Shatter",
+        "粉碎音波"
+      ],
+      "save": "constitution",
+      "target_base": 6,
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "3d8",
+          "upcast_dice": "1d8",
+          "slot_base": 2,
+          "damage_type": "thunder",
+          "save_multiplier": 0.5
+        }
+      ],
+      "description": "10尺半径震荡；体质豁免失败受3d8雷鸣伤害，成功减半；每升一环加1d8。"
+    },
+    {
+      "id": "fireball",
+      "names": [
+        "Fireball",
+        "火球术"
+      ],
+      "save": "dexterity",
+      "target_base": 10,
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "8d6",
+          "upcast_dice": "1d6",
+          "slot_base": 3,
+          "damage_type": "fire",
+          "save_multiplier": 0.5
+        }
+      ],
+      "description": "20尺半径火球；敏捷豁免失败受8d6火焰伤害，成功减半；每升一环加1d6。"
+    },
+    {
+      "id": "sacred_flame",
+      "names": [
+        "Sacred Flame",
+        "圣火术"
+      ],
+      "save": "dexterity",
+      "target_base": 1,
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "1d8",
+          "damage_type": "radiant",
+          "save_multiplier": 0
+        }
+      ],
+      "description": "目标忽略掩护进行敏捷豁免，失败受到1d8光耀伤害。"
+    },
+    {
+      "id": "vicious_mockery",
+      "names": [
+        "Vicious Mockery",
+        "恶言相加"
+      ],
+      "save": "wisdom",
+      "target_base": 1,
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "1d6",
+          "damage_type": "psychic",
+          "save_multiplier": 0
+        }
+      ],
+      "description": "D&D 2024：感知豁免失败受到1d6心灵伤害，且下一次攻击检定处于劣势。"
+    },
+    {
+      "id": "lesser_restoration",
+      "names": [
+        "Lesser Restoration",
+        "次级复原术"
+      ],
+      "target_base": 1,
+      "effects": [
+        {
+          "kind": "narrative"
+        }
+      ],
+      "kind": "buff",
+      "description": "解除目标身上的目盲、耳聋、麻痹或中毒状态之一。"
+    },
+    {
+      "id": "haste",
+      "names": [
+        "Haste",
+        "加速术"
+      ],
+      "duration": 60,
+      "concentration": true,
+      "target_base": 1,
+      "effects": [],
+      "modifiers": {
+        "ac_bonus": 2
+      },
+      "kind": "buff",
+      "description": "目标速度翻倍、AC+2、敏捷豁免优势，并获得额外一个受限动作。"
     }
   ]
 }

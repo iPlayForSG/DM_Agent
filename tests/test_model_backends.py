@@ -169,6 +169,124 @@ class CodingAgentCLIChatModelTests(unittest.TestCase):
         self.assertTrue(payload["ready"])
         self.assertEqual(run.call_args.args[0], ["/fake/codex", "--version"])
 
+    def test_gemini_cli_uses_plan_mode_sanitizes_env_and_unwraps_response_envelope(self) -> None:
+        captured = {}
+
+        def fake_run(command, **kwargs):
+            captured["command"] = command
+            captured["env"] = kwargs["env"]
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "response": "```json\n{\"content\":\"规则说明\",\"tool_calls\":[{\"id\":\"g1\",\"name\":\"lookup_rules\",\"args_json\":\"{\\\"query\\\":\\\"exhaustion\\\"}\"}]}\n```",
+                        "stats": {"tokens": 42},
+                    }
+                ),
+                stderr="",
+            )
+
+        model = CodingAgentCLIChatModel(
+            provider="gemini-cli", command="gemini", model_name="gemini-2.5-pro", timeout_s=30
+        )
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "secret-key", "LLM_PROFILES_B64": "secret-b64"}), patch(
+            "model_backends.resolve_cli_command", return_value="/fake/gemini"
+        ), patch("model_backends.subprocess.run", side_effect=fake_run):
+            response = model.invoke([HumanMessage(content="解释2024力竭规则")])
+
+        self.assertEqual(response.content, "规则说明")
+        self.assertEqual(response.tool_calls[0]["name"], "lookup_rules")
+        self.assertEqual(response.tool_calls[0]["args"], {"query": "exhaustion"})
+        self.assertIn("--approval-mode", captured["command"])
+        self.assertIn("plan", captured["command"])
+        self.assertIn("--output-format", captured["command"])
+        self.assertIn("json", captured["command"])
+        self.assertNotIn("OPENAI_API_KEY", captured["env"])
+        self.assertNotIn("LLM_PROFILES_B64", captured["env"])
+
+    def test_opencode_cli_parses_jsonl_text_events(self) -> None:
+        captured = {}
+        jsonl_stdout = "\n".join(
+            [
+                json.dumps({"type": "step_start"}),
+                json.dumps({"type": "text", "part": {"text": '{"content":"'}}),
+                json.dumps({"type": "text", "part": {"text": '继续探索。","tool_calls":[]}'}}),
+                json.dumps({"type": "step_finish"}),
+            ]
+        )
+
+        def fake_run(command, **kwargs):
+            captured["command"] = command
+            return SimpleNamespace(returncode=0, stdout=jsonl_stdout, stderr="")
+
+        model = CodingAgentCLIChatModel(provider="opencode-cli", command="opencode", model_name="openai/gpt-5", timeout_s=30)
+        with patch("model_backends.resolve_cli_command", return_value="/fake/opencode"), patch(
+            "model_backends.subprocess.run", side_effect=fake_run
+        ):
+            response = model.invoke([HumanMessage(content="观察房间")])
+
+        self.assertEqual(response.content, "继续探索。")
+        self.assertEqual(response.tool_calls, [])
+        self.assertEqual(captured["command"][:4], ["/fake/opencode", "run", "--pure", "--format"])
+
+    def test_local_openai_compatible_profile_allows_empty_api_key(self) -> None:
+        from agent import DMAgent
+
+        with patch.dict(os.environ, {"DM_AGENT_SKIP_DOTENV": "1", "RAG_RETRIEVAL_MODE": "lexical"}, clear=False):
+            agent = DMAgent()
+            try:
+                payload = agent.upsert_llm_profile(
+                    profile_label="本地 Ollama",
+                    provider="openai-compatible",
+                    model_name="qwen2.5:32b",
+                    base_url="http://127.0.0.1:11434/v1",
+                    api_key="",
+                    activate=True,
+                    persist=False,
+                )
+                self.assertEqual(payload["provider"], "openai-compatible")
+                self.assertTrue(payload["configured"])
+                self.assertEqual(agent.api_key, "local-no-key")
+            finally:
+                agent.close()
+
+    def test_malformed_cli_args_json_surfaces_parse_error_for_self_healing(self) -> None:
+        from agent_tools import AgentToolService
+        from dm_engine import DMEngine
+        from model_backends import INVALID_TOOL_ARGS_KEY
+        from rules_catalog import RuleCatalog
+        from storage import MonsterStorage
+        from test_helpers import DummyRAGEngine, build_test_state
+
+        bad_payload = {
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-bad-rest",
+                    "name": "take_short_rest",
+                    "args_json": '{"hit_dice_by_character": {"莱拉": 2}',  # missing closing brace
+                }
+            ],
+        }
+        parsed_calls = CodingAgentCLIChatModel._tool_calls(bad_payload)
+        self.assertEqual(len(parsed_calls), 1)
+        self.assertIn(INVALID_TOOL_ARGS_KEY, parsed_calls[0]["args"])
+
+        # Ensure DMEngine rejects the malformed call with an explicit JSON error instead of silently running take_short_rest() with {}
+        state = build_test_state(True)
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+        engine = DMEngine(DummyRAGEngine(), tool_service=service, enable_model=True, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+        exec_res = engine._execute_single_tool(
+            state,
+            "take_short_rest",
+            parsed_calls[0]["args"],
+            ["take_short_rest"],
+        )
+        self.assertFalse(exec_res.ok)
+        self.assertIn("JSON 解析失败", exec_res.error)
+        self.assertEqual(state.rules_time_seconds, 0)
+
     @unittest.skipUnless(
         os.getenv("DM_AGENT_RUN_CODEX_CLI_STREAM_TEST") == "1",
         "set DM_AGENT_RUN_CODEX_CLI_STREAM_TEST=1 to call the installed Codex CLI",

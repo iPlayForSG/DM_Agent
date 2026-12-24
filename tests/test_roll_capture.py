@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 import main as api
 from ability_scores import AbilityScoreService
 from agent_tools import AgentToolService
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine as DMGraphRunner
 from game_logic import DiceRoller, GameLogic
 from models import Character, ChatMessage, GameState, RollRecord, TurnResult
 from player_projection import player_payload
@@ -24,7 +24,7 @@ from rules_catalog import RuleCatalog
 from storage import MonsterStorage
 from test_main_streaming import FakeStorage, patched_runtime, parse_sse_events
 from turn_stream import emit_turn_stream_event
-import test_dm_graph_workflow as fixtures
+import test_helpers as fixtures
 
 
 class RollCaptureTests(unittest.TestCase):

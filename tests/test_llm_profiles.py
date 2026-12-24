@@ -76,7 +76,7 @@ class LLMProfileTests(unittest.TestCase):
             "cli_timeout_s": 120,
         }
         agent.llm_profiles.append(cli_profile)
-        agent._create_dm_graph_runner = lambda: _Runner()
+        agent._create_dm_engine = lambda: _Runner()
         with patch.dict(os.environ, {
             "OPENAI_API_KEY": "must-not-leak",
             "OPENAI_API_BASE": "https://old.test/v1",
@@ -106,7 +106,7 @@ class LLMProfileTests(unittest.TestCase):
             "agent.RuleCatalog"
         ), patch("agent.RAGEngine"), patch("agent.AgentToolService"), patch.object(
             DMAgent,
-            "_create_dm_graph_runner",
+            "_create_dm_engine",
             return_value=_Runner(),
         ):
             agent = DMAgent()

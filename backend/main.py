@@ -15,6 +15,7 @@ from agent import DMAgent
 from action_service import GameActionService
 from ability_scores import AbilityScoreService
 from adventure_service import (
+    apply_selected_adventure,
     ensure_ai_generated_adventure_option,
     generate_initial_adventures,
     is_ai_generated_adventure_id,
@@ -342,27 +343,6 @@ def _turn_detail_event_payloads(result: TurnResult, game_id: str, mode: str) -> 
             )
         )
 
-    issues = trace.validation_issues
-    for index, note in enumerate(trace.validation_notes):
-        issue_payload: Dict[str, Any] = {}
-        if index < len(issues):
-            issue = issues[index]
-            issue_payload = issue.model_dump(mode="json")
-        events.append(
-            (
-                "validation.note",
-                {
-                    **base_payload,
-                    "index": index,
-                    "status": "noted",
-                    "note": str(note),
-                    "validator": issue_payload.get("validator", ""),
-                    "severity": issue_payload.get("severity", "info"),
-                    "action": issue_payload.get("action", "noted"),
-                    "metadata": issue_payload.get("metadata", {}),
-                },
-            )
-        )
 
     return events
 
@@ -467,21 +447,31 @@ async def _execute_turn_and_save(
         },
         prune_from=base_message_index,
     )
-    if result.turn_status == "completed" and any(
-        event.type == "adventure_selected"
-        or (event.type == "chapter_recorded" and event.payload.get("status") == "completed")
-        for event in result.timeline_append
-    ):
-        _schedule_preparation(result.game_state)
+    if result.turn_status == "completed":
+        is_milestone = any(
+            event.type == "adventure_selected"
+            or (event.type == "chapter_recorded" and event.payload.get("status") == "completed")
+            for event in result.timeline_append
+        )
+        is_periodic = (
+            result.game_state.turn_number > 0
+            and result.game_state.turn_number % 6 == 0
+            and result.game_state.campaign.phase in ("exploration", "dialogue", "social", "rest", "downtime")
+        )
+        if is_milestone or is_periodic:
+            _schedule_preparation(result.game_state, milestone=is_milestone)
     return result, mode
 
 
-def _schedule_preparation(committed: GameState) -> None:
+def _schedule_preparation(committed: GameState, *, milestone: bool = True) -> None:
     if not committed.campaign.preparation_enabled:
         return
     schedule = getattr(agent, "schedule_adventure_preparation", None)
     if schedule is not None:
-        schedule(committed)
+        try:
+            schedule(committed, milestone=milestone)
+        except TypeError:
+            schedule(committed)
 
 
 def classes_payload():
@@ -908,6 +898,13 @@ def action_options_payload(state: GameState):
                 "defeat_state": character.defeat_state,
                 "defeat_state_display": library.localize_game_terms(character.defeat_state.title()),
                 "starter_option_id": character.starter_option_id,
+                "hit_die_size": character.hit_die_size,
+                "hit_dice_remaining": character.hit_dice_remaining,
+                "exhaustion_level": character.exhaustion_level,
+                "inspiration": character.inspiration,
+                "death_save_successes": character.death_save_successes,
+                "death_save_failures": character.death_save_failures,
+                "is_stable": character.is_stable,
                 "spells": {
                     "cantrips": library.normalize_spell_names(character.spells.cantrips),
                     "prepared": library.normalize_spell_names(character.spells.prepared),
@@ -1356,10 +1353,18 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
     base_snapshot = _rewind_safe_state(state)
     base_message_index = _visible_message_count(state)
 
+    # 未开局旧档若仍保留已被淘汰的旧引子，先与 GET 视图一致地刷新为最新模组目录。
+    ensure_adventure_generation_option(state)
+
     selected = None
+    improv_seed: Dict[str, Any] = {}
     if is_ai_generated_adventure_id(req.adventure_id):
         try:
-            selected = await asyncio.to_thread(agent.generate_adventure_hook, state)
+            gen_improv = getattr(agent, "generate_improv_adventure", None)
+            if callable(gen_improv):
+                selected, improv_seed = await asyncio.to_thread(gen_improv, state)
+            else:
+                selected = await asyncio.to_thread(agent.generate_adventure_hook, state)
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=f"AI 冒险生成失败：{exc}") from exc
 
@@ -1379,26 +1384,14 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
     if not selected:
         raise HTTPException(status_code=404, detail="Adventure option not found")
 
-    state.campaign.selected_adventure_id = selected.adventure_id
-    if not base_snapshot.campaign.selected_adventure_id:
-        state.campaign.preparation_enabled = True
-    state.campaign.phase = "exploration"
-    state.campaign.setup_complete = True
-    state.campaign.current_chapter_number = 1
-    state.campaign.current_chapter_title = f"第一章：{selected.title}"
-    state.campaign.current_chapter_summary = selected.summary
-    state.scene = "exploration"
-    opening_scene = selected.opening_scene or selected.summary
-    if is_model_generated_adventure_id(selected.adventure_id):
-        opening_message = f"你们选择了《{selected.title}》。\n\n{opening_scene}"
-    else:
-        opening_message = (
-            f"你们选择了《{selected.title}》。\n\n"
-            f"{opening_scene}\n\n"
-            "潮湿的空气贴着斗篷边缘，远处的路标在风里轻轻晃动。现在，轮到你决定第一步。"
-        )
-    opening_message = agent.clean_player_response(opening_message)
-    state.adventure_log.append(f"选择冒险：{selected.title}")
+    applied = apply_selected_adventure(
+        state,
+        selected,
+        seed=improv_seed,
+        enable_preparation=not bool(base_snapshot.campaign.selected_adventure_id),
+        clean_fn=agent.clean_player_response,
+    )
+    opening_message = applied["opening_message"]
     state.chat_history.append(
         ChatMessage(
             role="assistant",

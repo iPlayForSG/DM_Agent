@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 import requests
 
 from agent_tools import AgentToolService
-from dm_graph import DMGraphRunner
+from dm_engine import DMEngine
 from model_backends import (
     CODEX_CLI_PROVIDER,
     CODEX_REASONING_EFFORTS,
@@ -65,6 +65,15 @@ def normalize_openai_base_url(base_url: str) -> str:
     return urllib_parse.urlunparse(normalized).rstrip("/")
 
 
+def is_local_openai_base_url(base_url: str) -> bool:
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib_parse.urlparse(raw)
+    host = (parsed.hostname or "").strip().lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
 class DMAgent:
     """
     Dungeon Master agent powered by LangGraph.
@@ -96,7 +105,8 @@ class DMAgent:
             monster_storage=self.monster_storage,
             rules_catalog=self.rules_catalog,
         )
-        self.dm_graph_runner = self._create_dm_graph_runner()
+        self.dm_engine = self._create_dm_engine()
+        self.dm_graph_runner = self.dm_engine
 
         self._apply_llm_environment()
 
@@ -185,6 +195,8 @@ class DMAgent:
             )
             raw_base_url = self._validate_env_value("OPENAI_API_BASE", profile.get("raw_base_url") or profile.get("base_url", ""))
             api_key = self._validate_env_value("OPENAI_API_KEY", profile.get("api_key", ""))
+            if provider == OPENAI_COMPATIBLE_PROVIDER and not api_key and is_local_openai_base_url(raw_base_url):
+                api_key = "local-no-key"
             cli_command = self._validate_env_value("LLM_CLI_COMMAND", profile.get("cli_command", ""))
             cli_timeout_s = self._parse_cli_timeout(profile.get("cli_timeout_s", 300))
             if not label:
@@ -307,7 +319,9 @@ class DMAgent:
             }
 
         probe_url = f"{self.base_url.rstrip('/')}/models"
-        headers = {"Authorization": f"Bearer {self.api_key}"}
+        headers = {}
+        if self.api_key and not (self.api_key == "local-no-key" and is_local_openai_base_url(self.raw_base_url)):
+            headers["Authorization"] = f"Bearer {self.api_key}"
         try:
             response = requests.get(probe_url, headers=headers, timeout=timeout_s)
             detail = response.text[:240]
@@ -335,16 +349,19 @@ class DMAgent:
             }
 
     def close(self) -> None:
-        self.dm_graph_runner.close()
+        if self.dm_graph_runner is not None:
+            self.dm_graph_runner.close()
+        if hasattr(self, "rag_engine") and hasattr(self.rag_engine, "close"):
+            self.rag_engine.close()
 
-    def _create_dm_graph_runner(self) -> DMGraphRunner:
-        from preparation_queue import PreparationQueue
+    def _create_dm_engine(self) -> DMEngine:
+        from world_prep import WorldPrepQueue
         model_enabled = (
             bool(self.api_key and self.base_url and self.model_name)
             if self.model_provider == OPENAI_COMPATIBLE_PROVIDER
             else self.model_provider in SUPPORTED_MODEL_PROVIDERS
         )
-        runner = DMGraphRunner(
+        return DMEngine(
             rag_engine=self.rag_engine,
             tool_service=self.tool_service,
             model_name=self.model_name,
@@ -355,14 +372,29 @@ class DMAgent:
             cli_command=self.cli_command,
             cli_timeout_s=self.cli_timeout_s,
             enable_model=model_enabled,
+            world_prep=WorldPrepQueue(),
         )
-        runner.preparation = PreparationQueue()
-        return runner
 
-    def schedule_adventure_preparation(self, committed: GameState) -> None:
-        runner = self.dm_graph_runner
-        if runner.enable_model and runner.preparation is not None:
-            runner.preparation.schedule(committed, runner._create_model)
+    def schedule_adventure_preparation(self, committed: GameState, *, milestone: bool = False) -> None:
+        engine = self.dm_engine
+        if not committed.campaign.preparation_enabled:
+            return
+        if not engine.enable_model or engine.world_prep is None:
+            return
+        world_count = len(committed.world.entries)
+        # 章节切入/开局里程碑允许在所有后端（含 CLI）触发幕后筹划；常规轮次则按条目规模节流，兼顾响应与额度。
+        if self.model_provider != OPENAI_COMPATIBLE_PROVIDER:
+            if milestone and world_count >= 28:
+                return
+            if not milestone and (world_count >= 18 or committed.turn_number % 6 != 0):
+                return
+        elif not milestone and world_count >= 10 and committed.turn_number % 6 != 0:
+            return
+        engine.world_prep.schedule(
+            committed,
+            model=engine._create_model(),
+            monster_storage=self.monster_storage,
+        )
 
     def _apply_llm_environment(self) -> None:
         os.environ["LLM_PROVIDER"] = self.model_provider
@@ -480,10 +512,12 @@ class DMAgent:
             profile.get("reasoning_effort", ""),
         )
         if provider == OPENAI_COMPATIBLE_PROVIDER:
-            if not api_key:
-                raise ValueError("API Key is required for the selected model profile.")
             if not raw_base_url:
                 raise ValueError("Base URL is required for the selected model profile.")
+            if not api_key and is_local_openai_base_url(raw_base_url):
+                api_key = "local-no-key"
+            if not api_key:
+                raise ValueError("API Key is required for the selected model profile.")
             if not model_name:
                 raise ValueError("Model name is required for the selected model profile.")
 
@@ -498,7 +532,7 @@ class DMAgent:
         self.cli_command = profile.get("cli_command", "") or default_cli_command(provider)
         self.cli_timeout_s = self._parse_cli_timeout(profile.get("cli_timeout_s", 300))
         self._apply_llm_environment()
-        self.dm_graph_runner = self._create_dm_graph_runner()
+        self.dm_engine = self._create_dm_engine()
         if persist:
             self._persist_current_llm_config()
         return self.llm_runtime_payload()
@@ -548,6 +582,8 @@ class DMAgent:
         existing_profile = self._find_llm_profile(normalized_profile_id)
         existing_api_key = existing_profile.get("api_key", "") if existing_profile else ""
         next_api_key = provided_api_key or existing_api_key
+        if next_provider == OPENAI_COMPATIBLE_PROVIDER and not next_api_key and is_local_openai_base_url(next_raw_base_url):
+            next_api_key = "local-no-key"
         if next_provider == OPENAI_COMPATIBLE_PROVIDER and not next_api_key:
             raise ValueError("API Key is required because this profile has no saved key.")
 
@@ -616,6 +652,9 @@ class DMAgent:
 
     def generate_adventure_hook(self, state: GameState) -> AdventureHook:
         return self.dm_graph_runner.generate_adventure_hook(state)
+
+    def generate_improv_adventure(self, state: GameState) -> tuple[AdventureHook, Dict[str, Any]]:
+        return self.dm_graph_runner.generate_improv_adventure(state)
 
     def clean_player_response(self, response: str) -> str:
         return self.dm_graph_runner.clean_player_response(response)
