@@ -112,6 +112,11 @@ import {
   prepareDmRetryUiRollback,
   preparePlayerRewriteUiRollback,
 } from "./retryUi";
+import {
+  buildThinkingFromInFlightTurn,
+  didSubmittedMessageCommit,
+  projectMessagesWithInFlightTurn,
+} from "./inFlightTurnUi";
 import { mergeRollRecords } from "./rollUi";
 import {
   addEncounterEnemy,
@@ -244,6 +249,9 @@ export default function App() {
   const messagesEndRef = useRef(null);
   const chatInputRef = useRef(null);
   const activeGameIdRef = useRef(null);
+  const currentStateVersionRef = useRef("");
+  const activeStreamAbortRef = useRef(null);
+  const inFlightPollTokenRef = useRef(0);
   const latestTurnNumberRef = useRef(0);
   const gameLifecycleRef = useRef(0);
   const gameSyncRequestRef = useRef(0);
@@ -542,13 +550,17 @@ export default function App() {
   // 只接受同版本的动作选项，避免取消暂停后的新快照被迟到的旧选项继续锁住。
   const localActionsLocked =
     Boolean(gameState?.pending_turn) ||
+    Boolean(gameState?.in_flight_turn) ||
     Boolean(
       gameState &&
         actionOptions.state_version === gameState.state_version &&
         actionOptions.local_actions_allowed === false,
     );
   const localActionBlockMessage =
-    actionOptions.local_actions_block_reason || "请先完成或取消当前剧情选择，再执行本地动作或修改本局设置。";
+    actionOptions.local_actions_block_reason ||
+    (gameState?.in_flight_turn
+      ? "当前回合仍在后台生成中，请等待本轮主持完成后再操作。"
+      : "请先完成或取消当前剧情选择，再执行本地动作或修改本局设置。");
   const charActors = (actionOptions.actors || []).filter((a) => a.type === "character");
   const encounterSummary = actionOptions.encounter || { active: false };
   const currentActorEntry = (actionOptions.actors || []).find((actor) => actor.is_current_actor);
@@ -999,20 +1011,45 @@ export default function App() {
     };
   }
 
-  function applyGameSnapshot(state, options, { preserveRewrite = false } = {}) {
+  function applyGameSnapshot(state, options, { preserveRewrite = false, statusNotice = "" } = {}) {
     latestTurnNumberRef.current = Number(state?.turn_number || 0);
+    currentStateVersionRef.current = String(state?.state_version || "");
     setGameState(state);
-    setMessages(mapMessages(state.chat_history || [], state.timeline || []));
+    const mapped = mapMessages(state.chat_history || [], state.timeline || []);
+    if (state?.in_flight_turn) {
+      setMessages(
+        projectMessagesWithInFlightTurn(mapped, state.in_flight_turn, state.game_id || activeGameIdRef.current),
+      );
+      setDmThinking((current) => buildThinkingFromInFlightTurn(current, state.in_flight_turn, statusNotice));
+      setIsLoading(true);
+    } else {
+      setMessages(mapped);
+    }
     if (options) setActionOptions(options);
     setReplyLengthDraft(replyLengthDraftFromState(state));
     if (!preserveRewrite) setRewriteTarget(null);
   }
 
+  function abortActiveStreamSession(reason = "reset") {
+    const activeStream = activeStreamAbortRef.current;
+    if (!activeStream) return;
+    if (reason === "sync") activeStream.abortedBySync = true;
+    activeStreamAbortRef.current = null;
+    try {
+      activeStream.controller.abort();
+    } catch {
+      // ignore abort errors
+    }
+  }
+
   function beginGameLifecycle(gameId) {
+    abortActiveStreamSession("reset");
+    inFlightPollTokenRef.current += 1;
     const lifecycleToken = gameLifecycleRef.current + 1;
     gameLifecycleRef.current = lifecycleToken;
     gameSyncRequestRef.current += 1;
     activeGameIdRef.current = gameId;
+    currentStateVersionRef.current = "";
     setActiveGameId(gameId);
     setRetryingMessageIndex(null);
     return lifecycleToken;
@@ -1023,9 +1060,12 @@ export default function App() {
   }
 
   function leaveGame() {
+    abortActiveStreamSession("reset");
+    inFlightPollTokenRef.current += 1;
     gameLifecycleRef.current += 1;
     gameSyncRequestRef.current += 1;
     activeGameIdRef.current = null;
+    currentStateVersionRef.current = "";
     latestTurnNumberRef.current = 0;
     setActiveGameId(null);
     setGameState(null);
@@ -1048,13 +1088,102 @@ export default function App() {
     setView("home");
   }
 
+  async function watchInFlightTurn(
+    gameId,
+    initialInFlight,
+    lifecycleToken,
+    { manageLoading = true, statusNotice = "" } = {},
+  ) {
+    const pollToken = ++inFlightPollTokenRef.current;
+    const baseStateVersion = String(initialInFlight?.base_state_version || currentStateVersionRef.current || "");
+    const submittedMessage = String(initialInFlight?.player_message || "").trim();
+    const turnKind = String(initialInFlight?.kind || "turn");
+    if (manageLoading && isCurrentGameLifecycle(gameId, lifecycleToken)) {
+      setIsLoading(true);
+    }
+    try {
+      while (isCurrentGameLifecycle(gameId, lifecycleToken) && inFlightPollTokenRef.current === pollToken) {
+        await new Promise((resolve) => setTimeout(resolve, 1600));
+        if (!isCurrentGameLifecycle(gameId, lifecycleToken) || inFlightPollTokenRef.current !== pollToken) {
+          return { committed: false, cancelled: true };
+        }
+        let latest;
+        try {
+          latest = await loadGame(gameId);
+        } catch {
+          // 短暂网络波动时继续等待下次轮询，避免移动端刚切回前台时误报失败。
+          continue;
+        }
+        if (!isCurrentGameLifecycle(gameId, lifecycleToken) || inFlightPollTokenRef.current !== pollToken) {
+          return { committed: false, cancelled: true };
+        }
+        if (latest?.in_flight_turn) {
+          applyGameSnapshot(latest, undefined, { statusNotice });
+          continue;
+        }
+        await syncGame(gameId, latest, { lifecycleToken, skipInFlightWatch: true });
+        const committed = Boolean(
+          baseStateVersion && latest?.state_version && latest.state_version !== baseStateVersion,
+        );
+        if (committed) {
+          setDmThinking((current) =>
+            current.status === "running"
+              ? {
+                  ...current,
+                  status: latest?.pending_turn ? "waiting" : "completed",
+                  expanded: false,
+                  waitingForModel: false,
+                  retryMessage: "",
+                  errorMessage: "",
+                }
+              : current,
+          );
+          setError("");
+          return { committed: true, state: latest };
+        }
+        const failMessage = "后台主持回合未能完成，原存档进度已完整保留，可重新发送。";
+        setDmThinking((current) => ({
+          ...current,
+          status: "error",
+          expanded: false,
+          waitingForModel: false,
+          retryMessage: "",
+          errorMessage: failMessage,
+        }));
+        setError(failMessage);
+        if (submittedMessage && turnKind !== "retry" && turnKind !== "select_adventure") {
+          setInput((current) => (current.trim() ? current : submittedMessage));
+        }
+        return { committed: false, state: latest };
+      }
+      return { committed: false, cancelled: true };
+    } finally {
+      if (manageLoading && isCurrentGameLifecycle(gameId, lifecycleToken) && inFlightPollTokenRef.current === pollToken) {
+        setIsLoading(false);
+      }
+    }
+  }
+
   async function syncGame(gameId, state, options = {}) {
     const lifecycleToken = options.lifecycleToken ?? gameLifecycleRef.current;
     if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
 
+    if (!state?.in_flight_turn) {
+      inFlightPollTokenRef.current += 1;
+    }
+
     const syncRequestId = gameSyncRequestRef.current + 1;
     gameSyncRequestRef.current = syncRequestId;
-    applyGameSnapshot(state, options.actionOptions, { preserveRewrite: options.preserveRewrite });
+    applyGameSnapshot(state, options.actionOptions, {
+      preserveRewrite: options.preserveRewrite,
+      statusNotice: options.statusNotice || "",
+    });
+    if (state?.in_flight_turn && !options.skipInFlightWatch) {
+      void watchInFlightTurn(gameId, state.in_flight_turn, lifecycleToken, {
+        manageLoading: true,
+        statusNotice: options.statusNotice || "",
+      });
+    }
     const expectedTurnNumber = Number(state?.turn_number || 0);
     void loadActionOptions(gameId)
       .then((nextActionOptions) => {
@@ -1070,6 +1199,52 @@ export default function App() {
         // 权威快照依然可用，附加动作投影加载失败时不中断主视图。
       });
   }
+
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const gameId = activeGameIdRef.current;
+      const lifecycleToken = gameLifecycleRef.current;
+      if (!gameId) return;
+      void loadGame(gameId)
+        .then(async (latest) => {
+          if (!isCurrentGameLifecycle(gameId, lifecycleToken) || !latest) return;
+          const localVersion = currentStateVersionRef.current;
+          if (!latest.in_flight_turn && latest.state_version && latest.state_version !== localVersion) {
+            if (activeStreamAbortRef.current?.gameId === gameId) {
+              abortActiveStreamSession("sync");
+            }
+            await syncGame(gameId, latest, { lifecycleToken });
+            setDmThinking((current) =>
+              current.status === "running"
+                ? {
+                    ...current,
+                    status: latest?.pending_turn ? "waiting" : "completed",
+                    expanded: false,
+                    waitingForModel: false,
+                    retryMessage: "",
+                    errorMessage: "",
+                  }
+                : current,
+            );
+            setError("");
+          } else if (latest.in_flight_turn && !activeStreamAbortRef.current) {
+            await syncGame(gameId, latest, {
+              lifecycleToken,
+              statusNotice: "已切回页面，正在同步后台主持进度…",
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function saveReplyLengthSettings() {
     if (localActionsLocked) {
@@ -1206,16 +1381,21 @@ export default function App() {
     setReplyLengthMessage("");
     setSideTab("party");
     setView("chat");
+    let attachedInFlight = false;
     try {
       const state = await loadGame(gameId);
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
-      await syncGame(gameId, state, { lifecycleToken });
+      attachedInFlight = Boolean(state?.in_flight_turn);
+      await syncGame(gameId, state, {
+        lifecycleToken,
+        statusNotice: attachedInFlight ? "已连接后台进行中的回合，正在同步生成进度…" : "",
+      });
     } catch (err) {
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
       leaveGame();
       setError(err.message || "读取游戏存档失败。");
     } finally {
-      if (isCurrentGameLifecycle(gameId, lifecycleToken)) setIsLoading(false);
+      if (!attachedInFlight && isCurrentGameLifecycle(gameId, lifecycleToken)) setIsLoading(false);
     }
   }
 
@@ -1905,6 +2085,93 @@ export default function App() {
     };
   }
 
+  function createStreamSession(gameId, baseStateVersion) {
+    abortActiveStreamSession("reset");
+    const session = {
+      controller: new AbortController(),
+      gameId,
+      baseStateVersion,
+      abortedBySync: false,
+    };
+    activeStreamAbortRef.current = session;
+    return session;
+  }
+
+  function clearStreamSession(session) {
+    if (activeStreamAbortRef.current === session) {
+      activeStreamAbortRef.current = null;
+    }
+  }
+
+  async function recoverTurnAfterDisconnect({
+    gameId,
+    preTurnStateVersion,
+    submittedMessage = "",
+    err,
+    streamSession,
+    lifecycleToken,
+  }) {
+    if (streamSession?.abortedBySync || err?.abortedExternal) {
+      return { handled: true };
+    }
+    if (err?.turnFailure) {
+      return { handled: false };
+    }
+    let latest;
+    try {
+      latest = await loadGame(gameId);
+    } catch {
+      return { handled: false };
+    }
+    if (!isCurrentGameLifecycle(gameId, lifecycleToken) || !latest) {
+      return { handled: true };
+    }
+    if (latest.in_flight_turn) {
+      setError("");
+      await syncGame(gameId, latest, {
+        lifecycleToken,
+        skipInFlightWatch: true,
+        statusNotice: "流式连接中断，已切换为后台进度同步，请稍候…",
+      });
+      await watchInFlightTurn(gameId, latest.in_flight_turn, lifecycleToken, {
+        manageLoading: false,
+        statusNotice: "流式连接中断，已切换为后台进度同步，请稍候…",
+      });
+      return { handled: true };
+    }
+    if (didSubmittedMessageCommit(latest, preTurnStateVersion, submittedMessage)) {
+      setError("");
+      await syncGame(gameId, latest, { lifecycleToken });
+      setDmThinking((current) => ({
+        ...current,
+        status: latest?.pending_turn ? "waiting" : "completed",
+        expanded: false,
+        waitingForModel: false,
+        retryMessage: "",
+        errorMessage: "",
+      }));
+      return { handled: true };
+    }
+    if (preTurnStateVersion && latest.state_version && latest.state_version !== preTurnStateVersion) {
+      await syncGame(gameId, latest, { lifecycleToken });
+      const syncNotice = "检测到存档已有新剧情，已自动同步最新进度；刚才输入的内容已保留在输入框中。";
+      setDmThinking((current) => ({
+        ...current,
+        status: "idle",
+        expanded: false,
+        waitingForModel: false,
+        retryMessage: "",
+        errorMessage: "",
+      }));
+      setError(syncNotice);
+      if (submittedMessage) {
+        setInput((current) => (current.trim() ? current : submittedMessage));
+      }
+      return { handled: true };
+    }
+    return { handled: false };
+  }
+
   async function submitChatMessage(rawMessage, options = {}) {
     const message = String(rawMessage || "").trim();
     const gameId = activeGameId;
@@ -1912,6 +2179,8 @@ export default function App() {
     if (!message || !gameId || isGameMutationBusy || !isCurrentGameLifecycle(gameId, lifecycleToken)) return;
     if (gameState?.campaign?.phase === "adventure_selection") return setError("请先选择冒险。");
 
+    const preTurnStateVersion = String(gameState?.state_version || "");
+    const streamSession = createStreamSession(gameId, preTurnStateVersion);
     const optimisticMessageId = `${gameId}-${++optimisticMessageIdRef.current}`;
     // 玩家需要在网络回合开始前确认自己的发言已经进入对话；权威快照返回后会替换这条临时消息。
     setMessages((current) => {
@@ -1942,21 +2211,36 @@ export default function App() {
     });
     if (options.clearInput) setInput("");
     try {
-      const result = await streamTurn(gameId, message, createTurnStreamHandlers(gameId, lifecycleToken));
+      const result = await streamTurn(gameId, message, createTurnStreamHandlers(gameId, lifecycleToken), {
+        expectedStateVersion: preTurnStateVersion,
+        signal: streamSession.controller.signal,
+      });
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
       await syncGame(gameId, result.game_state, { lifecycleToken });
     } catch (err) {
+      clearStreamSession(streamSession);
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
-        setDmThinking((current) => interruptedThinking(current, err));
-        setError(err.message || "发送消息失败。");
-        setMessages((current) =>
-          current.map((item) =>
-            item.optimisticMessageId === optimisticMessageId ? { ...item, deliveryState: "failed" } : item,
-          ),
-        );
-        setInput((current) => (current.trim() ? current : message));
+        const recovery = await recoverTurnAfterDisconnect({
+          gameId,
+          preTurnStateVersion,
+          submittedMessage: message,
+          err,
+          streamSession,
+          lifecycleToken,
+        });
+        if (!recovery.handled && isCurrentGameLifecycle(gameId, lifecycleToken)) {
+          setDmThinking((current) => interruptedThinking(current, err));
+          setError(err.message || "发送消息失败。");
+          setMessages((current) =>
+            current.map((item) =>
+              item.optimisticMessageId === optimisticMessageId ? { ...item, deliveryState: "failed" } : item,
+            ),
+          );
+          setInput((current) => (current.trim() ? current : message));
+        }
       }
     } finally {
+      clearStreamSession(streamSession);
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
         setDmThinking((current) =>
           current.status === "running" ? { ...current, status: "completed", expanded: false } : current,
@@ -1990,6 +2274,8 @@ export default function App() {
       return;
     }
 
+    const preTurnStateVersion = String(gameState?.state_version || "");
+    const streamSession = createStreamSession(gameId, preTurnStateVersion);
     const retryUiRollback = prepareDmRetryUiRollback(
       {
         messages,
@@ -2011,20 +2297,36 @@ export default function App() {
         gameId,
         message.index,
         createTurnStreamHandlers(gameId, lifecycleToken),
+        {
+          expectedStateVersion: preTurnStateVersion,
+          signal: streamSession.controller.signal,
+        },
       );
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
       await syncGame(gameId, result.game_state, {
         lifecycleToken,
       });
     } catch (err) {
+      clearStreamSession(streamSession);
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
-        // HTTP/网络层失败表示服务端没有返回新的权威快照；恢复被乐观移除的整组回复投影。
-        setMessages(retryUiSnapshot.messages);
-        setWorkflowEvents(retryUiSnapshot.workflowEvents);
-        setDmThinking((current) => interruptedThinking(current, err));
-        setError(err.message || "重试本回合失败。请稍后再试。");
+        const recovery = await recoverTurnAfterDisconnect({
+          gameId,
+          preTurnStateVersion,
+          submittedMessage: "",
+          err,
+          streamSession,
+          lifecycleToken,
+        });
+        if (!recovery.handled && isCurrentGameLifecycle(gameId, lifecycleToken)) {
+          // HTTP/网络层失败表示服务端没有返回新的权威快照；恢复被乐观移除的整组回复投影。
+          setMessages(retryUiSnapshot.messages);
+          setWorkflowEvents(retryUiSnapshot.workflowEvents);
+          setDmThinking((current) => interruptedThinking(current, err));
+          setError(err.message || "重试本回合失败。请稍后再试。");
+        }
       }
     } finally {
+      clearStreamSession(streamSession);
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
         setIsLoading(false);
         setRetryingMessageIndex(null);
@@ -2081,6 +2383,8 @@ export default function App() {
       return;
     }
 
+    const preTurnStateVersion = String(gameState?.state_version || "");
+    const streamSession = createStreamSession(gameId, preTurnStateVersion);
     const targetMessageIndex = rewriteTarget.index;
     const optimisticMessageId = `${gameId}-rewrite-${++optimisticMessageIdRef.current}`;
     const rewriteUiRollback = preparePlayerRewriteUiRollback(
@@ -2107,19 +2411,35 @@ export default function App() {
         targetMessageIndex,
         message,
         createTurnStreamHandlers(gameId, lifecycleToken),
+        {
+          expectedStateVersion: preTurnStateVersion,
+          signal: streamSession.controller.signal,
+        },
       );
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
       await syncGame(gameId, result.game_state, { lifecycleToken });
     } catch (err) {
+      clearStreamSession(streamSession);
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
-        // 请求失败时没有可采用的新权威快照，恢复提交前的完整对话和临时投影。
-        setMessages(rewriteUiSnapshot.messages);
-        setWorkflowEvents(rewriteUiSnapshot.workflowEvents);
-        setDmThinking((current) => interruptedThinking(current, err));
-        setError(err.message || "重写消息失败。");
-        setInput((current) => (current.trim() ? current : message));
+        const recovery = await recoverTurnAfterDisconnect({
+          gameId,
+          preTurnStateVersion,
+          submittedMessage: message,
+          err,
+          streamSession,
+          lifecycleToken,
+        });
+        if (!recovery.handled && isCurrentGameLifecycle(gameId, lifecycleToken)) {
+          // 请求失败时没有可采用的新权威快照，恢复提交前的完整对话和临时投影。
+          setMessages(rewriteUiSnapshot.messages);
+          setWorkflowEvents(rewriteUiSnapshot.workflowEvents);
+          setDmThinking((current) => interruptedThinking(current, err));
+          setError(err.message || "重写消息失败。");
+          setInput((current) => (current.trim() ? current : message));
+        }
       }
     } finally {
+      clearStreamSession(streamSession);
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) setIsLoading(false);
     }
   }

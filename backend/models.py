@@ -823,8 +823,24 @@ class GameSnapshotFields(BaseModel):
     pending_turn: Optional[PendingTurnState] = None
 
 
+class InFlightTurnSnapshot(BaseModel):
+    turn_id: str
+    kind: Literal["turn", "resume", "rewrite", "retry", "select_adventure"] = "turn"
+    player_message: str = ""
+    target_message_index: Optional[int] = None
+    base_state_version: str = ""
+    started_at_ms: int = 0
+    updated_at_ms: int = 0
+    waiting_for_model: bool = False
+    segment_count: int = 0
+    output_preview: str = ""
+    retry_message: str = ""
+    roll_records: List[RollRecord] = Field(default_factory=list)
+
+
 class PlayerGameSnapshot(GameSnapshotFields):
     known_world: list[Discovery] = Field(default_factory=list)
+    in_flight_turn: Optional[InFlightTurnSnapshot] = None
 
 
 class GameState(GameSnapshotFields):

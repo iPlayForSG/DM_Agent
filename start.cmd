@@ -405,6 +405,38 @@ function Start-BackendProcess {
         -PassThru
 }
 
+function Resolve-NodeExecutable {
+    $preferredNode = "C:\Program Files\nodejs\node.exe"
+    if (Test-Path $preferredNode) {
+        return $preferredNode
+    }
+    $nodeExecutable = Get-ExecutableCommand -Names @("node.exe", "node")
+    if ($nodeExecutable) {
+        return $nodeExecutable
+    }
+    return $null
+}
+
+function Stop-OrphanedLocalVite {
+    param([Parameter(Mandatory = $true)][int]$Port)
+    try {
+        $procs = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue
+        foreach ($proc in $procs) {
+            $cmd = [string]$proc.CommandLine
+            if (
+                $cmd -and
+                $cmd.IndexOf("vite", [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                $cmd.IndexOf($FrontendDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                $cmd -match "--host\s+127\.0\.0\.1" -and
+                $cmd -match "--port\s+$Port\b"
+            ) {
+                Stop-TrackedPid -PidValue $proc.ProcessId
+            }
+        }
+    }
+    catch { }
+}
+
 function Start-FrontendProcess {
     param(
         [Parameter(Mandatory = $true)][string]$NpmCommand,
@@ -415,6 +447,19 @@ function Start-FrontendProcess {
 
     Set-Content -Path $OutLog -Value ""
     Set-Content -Path $ErrLog -Value ""
+
+    $viteScript = Join-Path $FrontendDir "node_modules\vite\bin\vite.js"
+    $nodeExecutable = Resolve-NodeExecutable
+    if ($nodeExecutable -and (Test-Path $viteScript)) {
+        return Start-Process `
+            -FilePath $nodeExecutable `
+            -ArgumentList @($viteScript, "--host", $FrontendHost, "--port", $Port.ToString()) `
+            -WorkingDirectory $FrontendDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $OutLog `
+            -RedirectStandardError $ErrLog `
+            -PassThru
+    }
 
     return Start-Process `
         -FilePath $NpmCommand `
@@ -574,6 +619,10 @@ try {
             Write-Host "Restarting frontend to switch bind host from $($runtimeState.frontendHost) to $FrontendHost..."
             Stop-TrackedPid -PidValue $runtimeState.frontendPid
             Start-Sleep -Milliseconds 500
+        }
+        if ($FrontendHost -eq "0.0.0.0") {
+            Stop-OrphanedLocalVite -Port $DefaultFrontendPort
+            Start-Sleep -Milliseconds 300
         }
         $frontendPort = Get-AvailablePort -BindHost $FrontendHost -PreferredPort $DefaultFrontendPort -Span $PortSearchSpan
         $frontendUrl = "http://${FrontendLocalHost}:$frontendPort"

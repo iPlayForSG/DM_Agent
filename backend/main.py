@@ -1,9 +1,14 @@
 """FastAPI entrypoint exposing builder, campaign, encounter, and local action routes."""
 
 import asyncio
+from dataclasses import dataclass, field as dataclass_field
 import json
+import os
 import re
+import threading
+import time
 from typing import Any, Callable, Dict, List, Literal, Optional
+import weakref
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,12 +38,15 @@ from models import (
     Character,
     ChatMessage,
     GameState,
+    InFlightTurnSnapshot,
     MonsterTemplate,
     PlayerGameSnapshot,
+    RollRecord,
     SessionEvent,
     TokenUsageSummary,
     ToolResult,
     TurnResult,
+    random_id,
     stable_id,
 )
 from rules_catalog import RuleCatalog, proficiency_bonus_for_level
@@ -76,7 +84,9 @@ async def state_conflict_handler(_request, exc):
 
 @app.on_event("shutdown")
 def shutdown_event():
-    agent.close()
+    close_fn = getattr(agent, "close", None)
+    if callable(close_fn):
+        close_fn()
 
 
 # Request payloads stay intentionally thin and map 1:1 to frontend form state.
@@ -87,10 +97,16 @@ class CombatControlRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    expected_state_version: Optional[str] = None
 
 
 class RewriteMessageRequest(BaseModel):
     message: str
+    expected_state_version: Optional[str] = None
+
+
+class RetryMessageRequest(BaseModel):
+    expected_state_version: Optional[str] = None
 
 
 class CreateGameRequest(BaseModel):
@@ -301,8 +317,145 @@ def health_payload():
             "reply_length_settings": True,
             "ability_score_generation": True,
             "token_usage_tracking": True,
+            "in_flight_turn_recovery": True,
         },
     }
+
+
+IN_FLIGHT_TURN_CONFLICT_MESSAGE = "当前回合仍在后台生成中，请等待本轮主持完成后再操作。"
+STALE_STATE_VERSION_MESSAGE = "存档已有较新的剧情进度，已阻止在旧页面上重复提交；请同步最新进度后再操作。"
+
+_IN_FLIGHT_LOCK = threading.Lock()
+_IN_FLIGHT_TURNS: Dict[str, "_InFlightTurnHandle"] = {}
+
+
+def _in_flight_game_key(game_id: str) -> str:
+    get_path = getattr(game_storage, "_get_path", None)
+    if callable(get_path):
+        return os.path.normcase(os.path.abspath(get_path(game_id)))
+    return f"mem:{id(game_storage)}:{str(game_id or '').strip()}"
+
+
+@dataclass
+class _InFlightTurnHandle:
+    key: str
+    turn_id: str
+    kind: Literal["turn", "resume", "rewrite", "retry", "select_adventure"]
+    player_message: str
+    base_state_version: str
+    target_message_index: Optional[int] = None
+    started_at_ms: int = dataclass_field(default_factory=lambda: int(time.time() * 1000))
+    updated_at_ms: int = dataclass_field(default_factory=lambda: int(time.time() * 1000))
+    waiting_for_model: bool = True
+    segment_count: int = 0
+    segment_start: int = 0
+    output_preview: str = ""
+    retry_message: str = ""
+    roll_records: List[RollRecord] = dataclass_field(default_factory=list)
+    task_started: bool = False
+
+    def to_snapshot(self) -> InFlightTurnSnapshot:
+        with _IN_FLIGHT_LOCK:
+            return InFlightTurnSnapshot(
+                turn_id=self.turn_id,
+                kind=self.kind,
+                player_message=self.player_message,
+                target_message_index=self.target_message_index,
+                base_state_version=self.base_state_version,
+                started_at_ms=self.started_at_ms,
+                updated_at_ms=self.updated_at_ms,
+                waiting_for_model=self.waiting_for_model,
+                segment_count=self.segment_count,
+                output_preview=self.output_preview,
+                retry_message=self.retry_message,
+                roll_records=[rec.model_copy(deep=True) for rec in self.roll_records],
+            )
+
+    def record_stream_event(self, event: str, data: Dict[str, Any]) -> None:
+        payload = data or {}
+        with _IN_FLIGHT_LOCK:
+            self.updated_at_ms = int(time.time() * 1000)
+            if event == "agent.output.started":
+                if self.segment_count > 0 and self.output_preview and not self.output_preview.endswith("\n\n"):
+                    self.output_preview += "\n\n"
+                self.segment_start = len(self.output_preview)
+                self.segment_count += 1
+                self.waiting_for_model = True
+            elif event == "agent.output.delta":
+                text = str(payload.get("text") or "")
+                if text:
+                    self.output_preview += text
+                    self.retry_message = ""
+            elif event == "agent.output.completed":
+                self.waiting_for_model = False
+            elif event == "agent.output.retrying":
+                if self.waiting_for_model:
+                    self.output_preview = self.output_preview[:self.segment_start]
+                self.retry_message = str(payload.get("message") or "")
+                self.waiting_for_model = True
+            elif event == "roll.recorded":
+                for raw_rec in payload.get("roll_records") or []:
+                    try:
+                        rec = raw_rec if isinstance(raw_rec, RollRecord) else RollRecord.model_validate(raw_rec)
+                    except Exception:
+                        continue
+                    existing_idx = next(
+                        (i for i, item in enumerate(self.roll_records) if item.record_id == rec.record_id),
+                        None,
+                    )
+                    if existing_idx is None:
+                        self.roll_records.append(rec)
+                    else:
+                        self.roll_records[existing_idx] = rec
+
+    def release(self) -> None:
+        with _IN_FLIGHT_LOCK:
+            if _IN_FLIGHT_TURNS.get(self.key) is self:
+                _IN_FLIGHT_TURNS.pop(self.key, None)
+
+
+def _get_in_flight_turn_snapshot(game_id: str) -> Optional[InFlightTurnSnapshot]:
+    key = _in_flight_game_key(game_id)
+    with _IN_FLIGHT_LOCK:
+        handle = _IN_FLIGHT_TURNS.get(key)
+    return handle.to_snapshot() if handle is not None else None
+
+
+def _assert_no_in_flight_turn(game_id: str) -> None:
+    if _get_in_flight_turn_snapshot(game_id) is not None:
+        raise HTTPException(status_code=409, detail=IN_FLIGHT_TURN_CONFLICT_MESSAGE)
+
+
+def _assert_expected_state_version(state: GameState, expected_state_version: Optional[str]) -> None:
+    expected = str(expected_state_version or "").strip()
+    if expected and state.state_version and state.state_version != expected:
+        raise HTTPException(status_code=409, detail=STALE_STATE_VERSION_MESSAGE)
+
+
+def _reserve_in_flight_turn(
+    game_id: str,
+    *,
+    kind: Literal["turn", "resume", "rewrite", "retry", "select_adventure"],
+    player_message: str,
+    base_state_version: str,
+    target_message_index: Optional[int] = None,
+    initial_rolls: Optional[List[RollRecord]] = None,
+) -> _InFlightTurnHandle:
+    key = _in_flight_game_key(game_id)
+    with _IN_FLIGHT_LOCK:
+        if key in _IN_FLIGHT_TURNS:
+            raise HTTPException(status_code=409, detail=IN_FLIGHT_TURN_CONFLICT_MESSAGE)
+        handle = _InFlightTurnHandle(
+            key=key,
+            turn_id=random_id("turn"),
+            kind=kind,
+            player_message=player_message,
+            base_state_version=base_state_version,
+            target_message_index=target_message_index,
+            roll_records=[rec.model_copy(deep=True) for rec in (initial_rolls or [])],
+        )
+        _IN_FLIGHT_TURNS[key] = handle
+        return handle
 
 
 def _turn_result_payload(result: TurnResult) -> Dict[str, Any]:
@@ -474,41 +627,65 @@ async def _execute_turn_and_save(
     stream_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     expected_version: Optional[str] = None,
     preserve_on_failure: bool = False,
+    in_flight_handle: Optional[_InFlightTurnHandle] = None,
+    kind: Literal["turn", "resume", "rewrite", "retry"] = "turn",
+    target_message_index: Optional[int] = None,
 ) -> tuple[TurnResult, str]:
     base_message_index = _visible_message_count(state)
     expected_version = state.state_version if expected_version is None else expected_version
-    base_snapshot = _rewind_safe_state(state)
-
-    result, mode = await _execute_turn_request(state, message, stream_event=stream_event)
-    if preserve_on_failure and result.turn_status == "failed":
-        # 重写/重试尚未产生有效新分支时，前端恢复旧消息，存储也必须保留同一旧分支。
-        raise TurnNotCommittedError(result)
-
-
-    assistant_message_index = base_message_index + 1
-    game_storage.save_turn(
-        game_id, result.game_state,
-        expected_version=expected_version,
-        snapshots={
-            base_message_index: base_snapshot,
-            assistant_message_index: _state_before_last_assistant_message(result.game_state),
-        },
-        prune_from=base_message_index,
-    )
-    if result.turn_status == "completed":
-        is_milestone = any(
-            event.type == "adventure_selected"
-            or (event.type == "chapter_recorded" and event.payload.get("status") == "completed")
-            for event in result.timeline_append
+    if in_flight_handle is None:
+        resolved_kind: Literal["turn", "resume", "rewrite", "retry"] = (
+            "resume" if (kind == "turn" and state.pending_turn) else kind
         )
-        is_periodic = (
-            result.game_state.turn_number > 0
-            and result.game_state.turn_number % 6 == 0
-            and result.game_state.campaign.phase in ("exploration", "dialogue", "social", "rest", "downtime")
+        initial_rolls = state.pending_turn.roll_records if state.pending_turn else []
+        in_flight_handle = _reserve_in_flight_turn(
+            game_id,
+            kind=resolved_kind,
+            player_message=message,
+            base_state_version=expected_version,
+            target_message_index=target_message_index,
+            initial_rolls=initial_rolls,
         )
-        if is_milestone or is_periodic:
-            _schedule_preparation(result.game_state, milestone=is_milestone)
-    return result, mode
+
+    def combined_stream_event(event: str, data: Dict[str, Any]) -> None:
+        in_flight_handle.record_stream_event(event, data)
+        if stream_event is not None:
+            stream_event(event, data)
+
+    try:
+        base_snapshot = _rewind_safe_state(state)
+
+        result, mode = await _execute_turn_request(state, message, stream_event=combined_stream_event)
+        if preserve_on_failure and result.turn_status == "failed":
+            # 重写/重试尚未产生有效新分支时，前端恢复旧消息，存储也必须保留同一旧分支。
+            raise TurnNotCommittedError(result)
+
+        assistant_message_index = base_message_index + 1
+        game_storage.save_turn(
+            game_id, result.game_state,
+            expected_version=expected_version,
+            snapshots={
+                base_message_index: base_snapshot,
+                assistant_message_index: _state_before_last_assistant_message(result.game_state),
+            },
+            prune_from=base_message_index,
+        )
+        if result.turn_status == "completed":
+            is_milestone = any(
+                event.type == "adventure_selected"
+                or (event.type == "chapter_recorded" and event.payload.get("status") == "completed")
+                for event in result.timeline_append
+            )
+            is_periodic = (
+                result.game_state.turn_number > 0
+                and result.game_state.turn_number % 6 == 0
+                and result.game_state.campaign.phase in ("exploration", "dialogue", "social", "rest", "downtime")
+            )
+            if is_milestone or is_periodic:
+                _schedule_preparation(result.game_state, milestone=is_milestone)
+        return result, mode
+    finally:
+        in_flight_handle.release()
 
 
 def _schedule_preparation(committed: GameState, *, milestone: bool = True) -> None:
@@ -605,9 +782,12 @@ def delete_characters_payload(identifiers: List[str]) -> Dict[str, Any]:
 
 
 def delete_games_payload(game_ids: List[str]) -> Dict[str, Any]:
+    normalized_ids = list(dict.fromkeys(item for item in game_ids if item))
+    for game_id in normalized_ids:
+        _assert_no_in_flight_turn(game_id)
     deleted: List[str] = []
     missing: List[str] = []
-    for game_id in dict.fromkeys(item for item in game_ids if item):
+    for game_id in normalized_ids:
         state = game_storage.load_game(game_id)
         if not state:
             missing.append(game_id)
@@ -1034,11 +1214,19 @@ def action_options_payload(state: GameState):
                 "status_entries": combat_status_entries(state, value.combatant_id), "attacks": [], "items": [], "features": [],
                 "spells": {"cantrips": [], "prepared": [], "slots": {}, "options": []},
                 "skills": list(value.skills), "saves": list(value.saving_throws)})
+    in_flight = _get_in_flight_turn_snapshot(state.game_id) if state.game_id else None
+    if in_flight is not None and state.state_version != in_flight.base_state_version:
+        in_flight = None
+    local_actions_blocked_reason = (
+        IN_FLIGHT_TURN_CONFLICT_MESSAGE
+        if in_flight is not None
+        else (PENDING_TURN_ACTION_MESSAGE if state.pending_turn else "")
+    )
     return {
         "phase": state.campaign.phase,
         "state_version": state.state_version,
-        "local_actions_allowed": state.pending_turn is None,
-        "local_actions_block_reason": PENDING_TURN_ACTION_MESSAGE if state.pending_turn else "",
+        "local_actions_allowed": state.pending_turn is None and in_flight is None,
+        "local_actions_block_reason": local_actions_blocked_reason,
         "encounter": {
             "active": bool(state.encounter and state.encounter.active),
             "round_number": state.encounter.round_number if state.encounter else 0,
@@ -1355,11 +1543,16 @@ async def batch_delete_games(req: BatchDeleteRequest):
 
 @app.get("/api/v1/games/{game_id}")
 async def get_game_state(game_id: str) -> PlayerGameSnapshot:
+    # 先读取内存进行中回合，再读取磁盘存档；若存档版本已越过进行中基线，说明刚完成落盘，直接以新存档为准。
+    in_flight = _get_in_flight_turn_snapshot(game_id)
     state = game_storage.load_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
+    if in_flight is not None and state.state_version != in_flight.base_state_version:
+        in_flight = None
     snapshot = PlayerGameSnapshot.model_validate(player_payload(state.model_dump(mode="json")))
-    if not snapshot.pending_turn:
+    snapshot.in_flight_turn = in_flight
+    if not snapshot.pending_turn and in_flight is None:
         # 旧建局存档的 AI 候选项是界面入口。打开页面只补公开快照，避免 GET 改变存档版本。
         ensure_adventure_generation_option(snapshot)
     return snapshot
@@ -1570,117 +1763,126 @@ async def reset_game_token_usage(game_id: str):
 @app.post("/api/v1/games/{game_id}/select-adventure")
 async def select_adventure(game_id: str, req: SelectAdventureRequest):
     state = _load_mutable_game_or_404(game_id)
-    base_snapshot = _rewind_safe_state(state)
-    base_message_index = _visible_message_count(state)
-
-    # 未开局旧档若仍保留已被淘汰的旧引子，先与 GET 视图一致地刷新为最新模组目录。
-    ensure_adventure_generation_option(state)
-
-    selected = None
-    improv_seed: Dict[str, Any] = {}
-    opening_usage: Optional[TokenUsageSummary] = None
-    if is_custom_opening_adventure_id(req.adventure_id):
-        scene_text = str(req.custom_opening_scene or "").strip()
-        if not scene_text:
-            raise HTTPException(status_code=400, detail="请先填写自定义第一幕开场镜头正文。")
-        title_text = " ".join(str(req.custom_title or "").split()).strip() or "自拟开场战役"
-        location_text = " ".join(str(req.custom_starting_location or "").split()).strip()
-        summary_text = (
-            str(req.custom_summary or "").strip()
-            or (scene_text[:96] + ("…" if len(scene_text) > 96 else ""))
-        )
-        selected = AdventureHook(
-            adventure_id=stable_id("adv-custom", title_text),
-            title=title_text,
-            summary=summary_text,
-            tone="玩家自拟开局",
-            difficulty="自适应队伍",
-            opening_scene=scene_text,
-            scale="improv",
-            scale_label="自拟开场",
-            recommended_levels="当前队伍",
-            estimated_chapters="自由推进",
-            setting=location_text or "自拟舞台",
-            tags=["自拟第一幕", "自由推演"],
-        )
-        if location_text:
-            improv_seed["starting_location"] = location_text
-        state.campaign.available_adventures = [
-            hook
-            for hook in state.campaign.available_adventures
-            if hook.adventure_id != selected.adventure_id
-        ]
-        state.campaign.available_adventures.append(selected)
-    elif is_ai_generated_adventure_id(req.adventure_id):
-        try:
-            gen_improv = getattr(agent, "generate_improv_adventure", None)
-            with capture_token_usage() as usage_capture:
-                if callable(gen_improv):
-                    try:
-                        selected, improv_seed = await asyncio.to_thread(
-                            gen_improv, state, req.opening_prompt
-                        )
-                    except TypeError:
-                        selected, improv_seed = await asyncio.to_thread(gen_improv, state)
-                else:
-                    selected = await asyncio.to_thread(agent.generate_adventure_hook, state)
-            if usage_capture.delta.llm_calls > 0:
-                opening_usage = usage_capture.summary
-                state.token_usage = merge_token_usage(state.token_usage, usage_capture.delta)
-                state.last_turn_token_usage = opening_usage
-        except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=f"AI 冒险生成失败：{exc}") from exc
-
-        state.campaign.available_adventures = [
-            hook
-            for hook in state.campaign.available_adventures
-            if not is_ai_generated_adventure_id(hook.adventure_id)
-            and hook.adventure_id != selected.adventure_id
-        ]
-        state.campaign.available_adventures.append(selected)
-    else:
-        for hook in state.campaign.available_adventures:
-            if hook.adventure_id == req.adventure_id:
-                selected = hook
-                break
-
-    if not selected:
-        raise HTTPException(status_code=404, detail="Adventure option not found")
-
-    applied = apply_selected_adventure(
-        state,
-        selected,
-        seed=improv_seed,
-        enable_preparation=not bool(base_snapshot.campaign.selected_adventure_id),
-        clean_fn=agent.clean_player_response,
-        opening_id=req.opening_id,
-        custom_opening_scene="" if is_custom_opening_adventure_id(req.adventure_id) else req.custom_opening_scene,
-        custom_starting_location="" if is_custom_opening_adventure_id(req.adventure_id) else req.custom_starting_location,
+    in_flight_handle = _reserve_in_flight_turn(
+        game_id,
+        kind="select_adventure",
+        player_message="",
+        base_state_version=state.state_version,
     )
-    opening_message = applied["opening_message"]
-    state.chat_history.append(
-        ChatMessage(
-            role="assistant",
-            content=opening_message,
-            token_usage=opening_usage,
+    try:
+        base_snapshot = _rewind_safe_state(state)
+        base_message_index = _visible_message_count(state)
+
+        # 未开局旧档若仍保留已被淘汰的旧引子，先与 GET 视图一致地刷新为最新模组目录。
+        ensure_adventure_generation_option(state)
+
+        selected = None
+        improv_seed: Dict[str, Any] = {}
+        opening_usage: Optional[TokenUsageSummary] = None
+        if is_custom_opening_adventure_id(req.adventure_id):
+            scene_text = str(req.custom_opening_scene or "").strip()
+            if not scene_text:
+                raise HTTPException(status_code=400, detail="请先填写自定义第一幕开场镜头正文。")
+            title_text = " ".join(str(req.custom_title or "").split()).strip() or "自拟开场战役"
+            location_text = " ".join(str(req.custom_starting_location or "").split()).strip()
+            summary_text = (
+                str(req.custom_summary or "").strip()
+                or (scene_text[:96] + ("…" if len(scene_text) > 96 else ""))
+            )
+            selected = AdventureHook(
+                adventure_id=stable_id("adv-custom", title_text),
+                title=title_text,
+                summary=summary_text,
+                tone="玩家自拟开局",
+                difficulty="自适应队伍",
+                opening_scene=scene_text,
+                scale="improv",
+                scale_label="自拟开场",
+                recommended_levels="当前队伍",
+                estimated_chapters="自由推进",
+                setting=location_text or "自拟舞台",
+                tags=["自拟第一幕", "自由推演"],
+            )
+            if location_text:
+                improv_seed["starting_location"] = location_text
+            state.campaign.available_adventures = [
+                hook
+                for hook in state.campaign.available_adventures
+                if hook.adventure_id != selected.adventure_id
+            ]
+            state.campaign.available_adventures.append(selected)
+        elif is_ai_generated_adventure_id(req.adventure_id):
+            try:
+                gen_improv = getattr(agent, "generate_improv_adventure", None)
+                with capture_token_usage() as usage_capture:
+                    if callable(gen_improv):
+                        try:
+                            selected, improv_seed = await asyncio.to_thread(
+                                gen_improv, state, req.opening_prompt
+                            )
+                        except TypeError:
+                            selected, improv_seed = await asyncio.to_thread(gen_improv, state)
+                    else:
+                        selected = await asyncio.to_thread(agent.generate_adventure_hook, state)
+                if usage_capture.delta.llm_calls > 0:
+                    opening_usage = usage_capture.summary
+                    state.token_usage = merge_token_usage(state.token_usage, usage_capture.delta)
+                    state.last_turn_token_usage = opening_usage
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=f"AI 冒险生成失败：{exc}") from exc
+
+            state.campaign.available_adventures = [
+                hook
+                for hook in state.campaign.available_adventures
+                if not is_ai_generated_adventure_id(hook.adventure_id)
+                and hook.adventure_id != selected.adventure_id
+            ]
+            state.campaign.available_adventures.append(selected)
+        else:
+            for hook in state.campaign.available_adventures:
+                if hook.adventure_id == req.adventure_id:
+                    selected = hook
+                    break
+
+        if not selected:
+            raise HTTPException(status_code=404, detail="Adventure option not found")
+
+        applied = apply_selected_adventure(
+            state,
+            selected,
+            seed=improv_seed,
+            enable_preparation=not bool(base_snapshot.campaign.selected_adventure_id),
+            clean_fn=agent.clean_player_response,
+            opening_id=req.opening_id,
+            custom_opening_scene="" if is_custom_opening_adventure_id(req.adventure_id) else req.custom_opening_scene,
+            custom_starting_location="" if is_custom_opening_adventure_id(req.adventure_id) else req.custom_starting_location,
         )
-    )
-    state.timeline.append(
-        SessionEvent(
-            type="assistant_response",
-            summary="DM response",
-            content=opening_message,
-            payload={"message": opening_message, "adventure_id": selected.adventure_id},
+        opening_message = applied["opening_message"]
+        state.chat_history.append(
+            ChatMessage(
+                role="assistant",
+                content=opening_message,
+                token_usage=opening_usage,
+            )
         )
-    )
-    game_storage.save_turn(game_id, state, expected_version=base_snapshot.state_version,
-                           snapshots={base_message_index: base_snapshot}, prune_from=base_message_index)
-    _schedule_preparation(state)
-    return {
-        "status": "selected",
-        "adventure": selected.model_dump(mode="json"),
-        "game_state": state,
-    }
+        state.timeline.append(
+            SessionEvent(
+                type="assistant_response",
+                summary="DM response",
+                content=opening_message,
+                payload={"message": opening_message, "adventure_id": selected.adventure_id},
+            )
+        )
+        game_storage.save_turn(game_id, state, expected_version=base_snapshot.state_version,
+                               snapshots={base_message_index: base_snapshot}, prune_from=base_message_index)
+        _schedule_preparation(state)
+        return {
+            "status": "selected",
+            "adventure": selected.model_dump(mode="json"),
+            "game_state": state,
+        }
+    finally:
+        in_flight_handle.release()
 
 
 @app.post("/api/v1/games/{game_id}/encounters/start")
@@ -1817,6 +2019,7 @@ async def roll_encounter_initiative(game_id: str, req: RollInitiativeRequest):
 
 @app.post("/api/v1/games/{game_id}/messages/{message_index}/delete")
 async def delete_game_message(game_id: str, message_index: int):
+    _assert_no_in_flight_turn(game_id)
     state = game_storage.load_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
@@ -1849,9 +2052,11 @@ async def rewrite_game_message(game_id: str, message_index: int, req: RewriteMes
     if not message:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
+    _assert_no_in_flight_turn(game_id)
     state = game_storage.load_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
+    _assert_expected_state_version(state, req.expected_state_version)
     visible_messages = _visible_chat_messages(state)
     if message_index < 0 or message_index >= len(visible_messages):
         raise HTTPException(status_code=404, detail="Message not found")
@@ -1867,10 +2072,31 @@ async def rewrite_game_message(game_id: str, message_index: int, req: RewriteMes
 
     snapshot = _rewind_safe_state(snapshot)
     snapshot.token_usage = state.token_usage.model_copy(deep=True)
+    in_flight_handle = _reserve_in_flight_turn(
+        game_id,
+        kind="rewrite",
+        player_message=message,
+        base_state_version=state.state_version,
+        target_message_index=message_index,
+    )
     if stream:
-        return _stream_turn_response(game_id, snapshot, message, expected_version=state.state_version, preserve_on_failure=True)
+        return _stream_turn_response(
+            game_id,
+            snapshot,
+            message,
+            expected_version=state.state_version,
+            preserve_on_failure=True,
+            in_flight_handle=in_flight_handle,
+        )
     try:
-        result, _ = await _execute_turn_and_save(game_id, snapshot, message, expected_version=state.state_version, preserve_on_failure=True)
+        result, _ = await _execute_turn_and_save(
+            game_id,
+            snapshot,
+            message,
+            expected_version=state.state_version,
+            preserve_on_failure=True,
+            in_flight_handle=in_flight_handle,
+        )
     except StateConflictError:
         raise
     except Exception as exc:
@@ -1879,10 +2105,17 @@ async def rewrite_game_message(game_id: str, message_index: int, req: RewriteMes
 
 
 @app.post("/api/v1/games/{game_id}/messages/{message_index}/retry")
-async def retry_game_message(game_id: str, message_index: int, stream: bool = False):
+async def retry_game_message(
+    game_id: str,
+    message_index: int,
+    stream: bool = False,
+    req: Optional[RetryMessageRequest] = None,
+):
+    _assert_no_in_flight_turn(game_id)
     state = game_storage.load_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
+    _assert_expected_state_version(state, req.expected_state_version if req else None)
 
     visible_messages = _visible_chat_messages(state)
     if message_index < 0 or message_index >= len(visible_messages):
@@ -1904,16 +2137,31 @@ async def retry_game_message(game_id: str, message_index: int, stream: bool = Fa
     # retry 是 rewrite 的无编辑快捷入口；服务端解析上一条玩家消息，避免浏览器猜测回滚索引。
     snapshot = _rewind_safe_state(snapshot)
     snapshot.token_usage = state.token_usage.model_copy(deep=True)
+    player_message = visible_messages[player_message_index].content
+    in_flight_handle = _reserve_in_flight_turn(
+        game_id,
+        kind="retry",
+        player_message=player_message,
+        base_state_version=state.state_version,
+        target_message_index=message_index,
+    )
     if stream:
-        return _stream_turn_response(game_id, snapshot, visible_messages[player_message_index].content,
-                                     expected_version=state.state_version, preserve_on_failure=True)
+        return _stream_turn_response(
+            game_id,
+            snapshot,
+            player_message,
+            expected_version=state.state_version,
+            preserve_on_failure=True,
+            in_flight_handle=in_flight_handle,
+        )
     try:
         result, _ = await _execute_turn_and_save(
             game_id,
             snapshot,
-            visible_messages[player_message_index].content,
+            player_message,
             expected_version=state.state_version,
             preserve_on_failure=True,
+            in_flight_handle=in_flight_handle,
         )
     except StateConflictError:
         raise
@@ -1924,12 +2172,28 @@ async def retry_game_message(game_id: str, message_index: int, stream: bool = Fa
 
 @app.post("/api/v1/games/{game_id}/turns")
 async def run_turn(game_id: str, req: ChatRequest):
+    _assert_no_in_flight_turn(game_id)
     state = game_storage.load_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
+    _assert_expected_state_version(state, req.expected_state_version)
 
+    turn_kind: Literal["turn", "resume"] = "resume" if state.pending_turn else "turn"
+    initial_rolls = state.pending_turn.roll_records if state.pending_turn else []
+    in_flight_handle = _reserve_in_flight_turn(
+        game_id,
+        kind=turn_kind,
+        player_message=req.message,
+        base_state_version=state.state_version,
+        initial_rolls=initial_rolls,
+    )
     try:
-        result, _ = await _execute_turn_and_save(game_id, state, req.message)
+        result, _ = await _execute_turn_and_save(
+            game_id,
+            state,
+            req.message,
+            in_flight_handle=in_flight_handle,
+        )
     except StateConflictError:
         raise
     except Exception as exc:
@@ -1940,41 +2204,82 @@ async def run_turn(game_id: str, req: ChatRequest):
 
 @app.post("/api/v1/games/{game_id}/turns/stream")
 async def run_turn_stream(game_id: str, req: ChatRequest):
+    _assert_no_in_flight_turn(game_id)
     state = game_storage.load_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
+    _assert_expected_state_version(state, req.expected_state_version)
 
-    return _stream_turn_response(game_id, state, req.message)
+    turn_kind: Literal["turn", "resume"] = "resume" if state.pending_turn else "turn"
+    initial_rolls = state.pending_turn.roll_records if state.pending_turn else []
+    in_flight_handle = _reserve_in_flight_turn(
+        game_id,
+        kind=turn_kind,
+        player_message=req.message,
+        base_state_version=state.state_version,
+        initial_rolls=initial_rolls,
+    )
+    return _stream_turn_response(game_id, state, req.message, in_flight_handle=in_flight_handle)
 
 
-def _stream_turn_response(game_id: str, state: GameState, message: str, *, expected_version=None, preserve_on_failure=False):
+def _stream_turn_response(
+    game_id: str,
+    state: GameState,
+    message: str,
+    *,
+    expected_version=None,
+    preserve_on_failure=False,
+    in_flight_handle: Optional[_InFlightTurnHandle] = None,
+):
+    if in_flight_handle is None:
+        turn_kind: Literal["turn", "resume"] = "resume" if state.pending_turn else "turn"
+        initial_rolls = state.pending_turn.roll_records if state.pending_turn else []
+        in_flight_handle = _reserve_in_flight_turn(
+            game_id,
+            kind=turn_kind,
+            player_message=message,
+            base_state_version=state.state_version if expected_version is None else expected_version,
+            initial_rolls=initial_rolls,
+        )
+
     async def event_stream():
         initial_mode = "resume" if state.pending_turn else "start"
-        yield _sse_event(
-            "turn.started",
-            {
-                "game_id": game_id,
-                "mode": initial_mode,
-                "checkpoint_backend": agent.checkpoint_backend,
-                "checkpoint_db_path": agent.checkpoint_db_path,
-                "has_pending_turn": bool(state.pending_turn),
-                "roll_records": [record.model_dump(mode="json") for record in (state.pending_turn.roll_records if state.pending_turn else [])],
-            },
-        )
         event_queue: asyncio.Queue[tuple[str, Dict[str, Any]]] = asyncio.Queue()
         event_loop = asyncio.get_running_loop()
 
         def publish_live_event(event: str, data: Dict[str, Any]) -> None:
             event_loop.call_soon_threadsafe(event_queue.put_nowait, (event, data))
 
-        turn_task = asyncio.create_task(
-            _execute_turn_and_save(
-                game_id,
-                state,
-                message,
-                stream_event=publish_live_event,
-                expected_version=expected_version, preserve_on_failure=preserve_on_failure,
+        in_flight_handle.task_started = True
+        try:
+            turn_task = asyncio.create_task(
+                _execute_turn_and_save(
+                    game_id,
+                    state,
+                    message,
+                    stream_event=publish_live_event,
+                    expected_version=expected_version,
+                    preserve_on_failure=preserve_on_failure,
+                    in_flight_handle=in_flight_handle,
+                )
             )
+            # 客户端切后台断连后，后台 turn_task 仍会跑完并落盘；消费未取走的异常引用以避免 asyncio 告警。
+            turn_task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        except BaseException:
+            in_flight_handle.release()
+            raise
+
+        yield _sse_event(
+            "turn.started",
+            {
+                "game_id": game_id,
+                "mode": initial_mode,
+                "turn_id": in_flight_handle.turn_id,
+                "checkpoint_backend": agent.checkpoint_backend,
+                "checkpoint_db_path": agent.checkpoint_db_path,
+                "has_pending_turn": bool(state.pending_turn),
+                "roll_records": [record.model_dump(mode="json") for record in (state.pending_turn.roll_records if state.pending_turn else [])],
+            },
         )
         started_at = event_loop.time()
         last_activity = started_at
@@ -2046,7 +2351,7 @@ def _stream_turn_response(game_id: str, state: GameState, message: str, *, expec
             },
         )
 
-    return StreamingResponse(
+    response = StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
         headers={
@@ -2055,6 +2360,11 @@ def _stream_turn_response(game_id: str, state: GameState, message: str, *, expec
             "X-Accel-Buffering": "no",
         },
     )
+    weakref.finalize(
+        response,
+        lambda handle=in_flight_handle: None if handle.task_started else handle.release(),
+    )
+    return response
 
 
 def _load_game_or_404(game_id: str) -> GameState:
@@ -2065,6 +2375,7 @@ def _load_game_or_404(game_id: str) -> GameState:
 
 
 def _load_mutable_game_or_404(game_id: str) -> GameState:
+    _assert_no_in_flight_turn(game_id)
     state = _load_game_or_404(game_id)
     if state.pending_turn:
         raise HTTPException(status_code=409, detail=PENDING_TURN_ACTION_MESSAGE)

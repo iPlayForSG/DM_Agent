@@ -101,7 +101,17 @@ class PersistenceRegressionTests(unittest.TestCase):
             task = asyncio.create_task(api.run_turn("test", api.ChatRequest(message="wait")))
             try:
                 self.assertTrue(await asyncio.to_thread(started.wait, 3))
-                await api.update_game_reply_length("test", api.ReplyLengthSettingsRequest(min_chars=200, max_chars=400))
+                with self.assertRaises(api.HTTPException) as ctx:
+                    await api.update_game_reply_length(
+                        "test",
+                        api.ReplyLengthSettingsRequest(min_chars=200, max_chars=400),
+                    )
+                self.assertEqual(ctx.exception.status_code, 409)
+                # 跨进程或底层并发落盘改变了 state_version 时，迟到的回合依然必须被存储层乐观锁拦截。
+                concurrent = self.storage.load_game("test")
+                concurrent.campaign.reply_min_chars = 200
+                concurrent.campaign.reply_max_chars = 400
+                self.storage.save_game("test", concurrent)
             finally:
                 release.set()
             with self.assertRaises(StateConflictError):

@@ -33,7 +33,10 @@ async function request(path, options = {}) {
     } catch {
       // ignore JSON parse errors for empty bodies
     }
-    throw new Error(readableHttpError(response, detail));
+    throw Object.assign(new Error(readableHttpError(response, detail)), {
+      status: response.status,
+      detail,
+    });
   }
 
   return response.json();
@@ -210,18 +213,39 @@ export async function deleteGameMessage(gameId, messageIndex) {
   });
 }
 
-export async function rewriteGameMessage(gameId, messageIndex, message, handlers) {
-  if (handlers) return requestTurnStream(`/games/${encodeURIComponent(gameId)}/messages/${messageIndex}/rewrite?stream=true`, { message }, handlers);
+export async function rewriteGameMessage(gameId, messageIndex, message, handlers, options = {}) {
+  const payload = options.expectedStateVersion
+    ? { message, expected_state_version: options.expectedStateVersion }
+    : { message };
+  if (handlers) {
+    return requestTurnStream(
+      `/games/${encodeURIComponent(gameId)}/messages/${messageIndex}/rewrite?stream=true`,
+      payload,
+      handlers,
+      options,
+    );
+  }
   return request(`/games/${encodeURIComponent(gameId)}/messages/${encodeURIComponent(messageIndex)}/rewrite`, {
     method: "POST",
-    body: JSON.stringify({ message }),
+    body: JSON.stringify(payload),
   });
 }
 
-export async function retryGameMessage(gameId, messageIndex, handlers) {
-  if (handlers) return requestTurnStream(`/games/${encodeURIComponent(gameId)}/messages/${messageIndex}/retry?stream=true`, {}, handlers);
+export async function retryGameMessage(gameId, messageIndex, handlers, options = {}) {
+  const payload = options.expectedStateVersion
+    ? { expected_state_version: options.expectedStateVersion }
+    : {};
+  if (handlers) {
+    return requestTurnStream(
+      `/games/${encodeURIComponent(gameId)}/messages/${messageIndex}/retry?stream=true`,
+      payload,
+      handlers,
+      options,
+    );
+  }
   return request(`/games/${encodeURIComponent(gameId)}/messages/${encodeURIComponent(messageIndex)}/retry`, {
     method: "POST",
+    ...(options.expectedStateVersion ? { body: JSON.stringify(payload) } : {}),
   });
 }
 
@@ -314,21 +338,28 @@ export async function rollEncounterInitiative(gameId, combatantRef) {
   });
 }
 
-export async function submitTurn(gameId, message) {
+export async function submitTurn(gameId, message, options = {}) {
+  const payload = options.expectedStateVersion
+    ? { message, expected_state_version: options.expectedStateVersion }
+    : { message };
   return request(`/games/${encodeURIComponent(gameId)}/turns`, {
     method: "POST",
-    body: JSON.stringify({ message }),
+    body: JSON.stringify(payload),
   });
 }
 
-export async function streamTurn(gameId, message, handlers = {}) {
-  return requestTurnStream(`/games/${encodeURIComponent(gameId)}/turns/stream`, { message }, handlers);
+export async function streamTurn(gameId, message, handlers = {}, options = {}) {
+  const payload = options.expectedStateVersion
+    ? { message, expected_state_version: options.expectedStateVersion }
+    : { message };
+  return requestTurnStream(`/games/${encodeURIComponent(gameId)}/turns/stream`, payload, handlers, options);
 }
 
-export async function readStreamChunk(reader, timeoutMs = 45000) {
+export async function readStreamChunk(reader, timeoutMs = 45000, externalSignal = null) {
   let timer;
+  let onExternalAbort;
   try {
-    return await Promise.race([
+    const races = [
       reader.read(),
       new Promise((_, reject) => {
         timer = setTimeout(() => {
@@ -336,16 +367,49 @@ export async function readStreamChunk(reader, timeoutMs = 45000) {
           void reader.cancel().catch(() => {});
         }, timeoutMs);
       }),
-    ]);
+    ];
+    if (externalSignal) {
+      races.push(
+        new Promise((_, reject) => {
+          onExternalAbort = () => {
+            const abortErr = Object.assign(new Error("连接已切至最新存档同步。"), {
+              name: "AbortError",
+              abortedExternal: true,
+            });
+            reject(abortErr);
+            void reader.cancel().catch(() => {});
+          };
+          if (externalSignal.aborted) {
+            onExternalAbort();
+          } else {
+            externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+          }
+        }),
+      );
+    }
+    return await Promise.race(races);
   } finally {
     clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
-async function requestTurnStream(path, body, handlers) {
+async function requestTurnStream(path, body, handlers, requestOptions = {}) {
   let response;
+  const externalSignal = requestOptions?.signal || null;
   const controller = new AbortController();
-  const headerTimeout = setTimeout(() => controller.abort(), 45000);
+  let timedOutHeader = false;
+  const headerTimeout = setTimeout(() => {
+    timedOutHeader = true;
+    controller.abort();
+  }, 45000);
+  const forwardExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener("abort", forwardExternalAbort, { once: true });
+  }
   try {
     response = await fetch(`${API_PREFIX}${path}`, {
       method: "POST",
@@ -354,10 +418,19 @@ async function requestTurnStream(path, body, handlers) {
       signal: controller.signal,
     });
   } catch (error) {
-    if (error?.name === "AbortError") throw new Error("主持连接等待超时，请重新载入存档确认进度；不要重复发送同一行动。");
+    if (externalSignal?.aborted) {
+      throw Object.assign(new Error("连接已切至最新存档同步。"), {
+        name: "AbortError",
+        abortedExternal: true,
+      });
+    }
+    if (error?.name === "AbortError" || timedOutHeader) {
+      throw new Error("主持连接等待超时，请重新载入存档确认进度；不要重复发送同一行动。");
+    }
     throw new Error("无法连接后端服务，请确认启动脚本仍在运行，然后刷新页面重试。");
   } finally {
     clearTimeout(headerTimeout);
+    if (externalSignal) externalSignal.removeEventListener("abort", forwardExternalAbort);
   }
 
   if (!response.ok) {
@@ -368,7 +441,10 @@ async function requestTurnStream(path, body, handlers) {
     } catch {
       // ignore JSON parse errors for empty bodies
     }
-    throw new Error(readableHttpError(response, detail));
+    throw Object.assign(new Error(readableHttpError(response, detail)), {
+      status: response.status,
+      detail,
+    });
   }
 
   if (!response.body) {
@@ -409,7 +485,7 @@ async function requestTurnStream(path, body, handlers) {
 
   try {
     for (;;) {
-      const { done, value } = await readStreamChunk(reader);
+      const { done, value } = await readStreamChunk(reader, 45000, externalSignal);
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
@@ -421,6 +497,7 @@ async function requestTurnStream(path, body, handlers) {
     }
   } catch (error) {
     if (streamError) throw streamError;
+    if (error?.abortedExternal || externalSignal?.aborted) throw error;
     if (error?.message?.includes("长时间没有响应")) throw error;
     throw new Error("与主持服务的连接意外中断，请重新载入存档确认当前进度。");
   } finally {
