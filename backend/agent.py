@@ -662,8 +662,10 @@ class DMAgent:
     def generate_adventure_hook(self, state: GameState) -> AdventureHook:
         return self.dm_graph_runner.generate_adventure_hook(state)
 
-    def generate_improv_adventure(self, state: GameState) -> tuple[AdventureHook, Dict[str, Any]]:
-        return self.dm_graph_runner.generate_improv_adventure(state)
+    def generate_improv_adventure(
+        self, state: GameState, opening_prompt: str = ""
+    ) -> tuple[AdventureHook, Dict[str, Any]]:
+        return self.dm_graph_runner.generate_improv_adventure(state, opening_prompt=opening_prompt)
 
     def clean_player_response(self, response: str) -> str:
         return self.dm_graph_runner.clean_player_response(response)

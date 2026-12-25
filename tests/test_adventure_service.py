@@ -7,9 +7,12 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from adventure_service import (
     AI_GENERATED_ADVENTURE_ID,
+    CUSTOM_OPENING_ADVENTURE_ID,
     apply_selected_adventure,
+    build_ai_adventure_prompt,
     ensure_ai_generated_adventure_option,
     generate_initial_adventures,
+    is_custom_opening_adventure_id,
     is_model_generated_adventure_id,
     parse_generated_adventure,
     parse_generated_adventure_bundle,
@@ -154,6 +157,47 @@ class AdventureServiceTest(unittest.TestCase):
     def test_generated_adventure_rejects_missing_required_fields(self) -> None:
         with self.assertRaises(ValueError):
             parse_generated_adventure('{"title": "只有标题"}')
+
+    def test_catalog_modules_provide_three_alternate_openings_and_support_custom_overrides(self) -> None:
+        hero = Character(
+            name="艾拉",
+            gender="女",
+            appearance="披深蓝星纹披风",
+            personality="温和但刨根问底",
+            backstory="寻找古龙教派遗失星图",
+            class_name="Wizard",
+            species="Elf",
+            level=1,
+        )
+        hooks = generate_initial_adventures([hero])
+        for hook in hooks[:-1]:
+            self.assertEqual(len(hook.alternate_openings), 3, f"{hook.adventure_id} should have 3 openings")
+            second = hook.alternate_openings[1]
+            state = GameState(game_id=f"alt-{hook.adventure_id}", title=hook.title)
+            applied = apply_selected_adventure(state, hook, opening_id=second.opening_id)
+            self.assertIn(second.opening_scene, applied["opening_message"])
+            self.assertEqual(state.campaign.current_location, second.starting_location)
+            self.assertGreaterEqual(len(state.world.entries), 8)
+
+        # Custom opening override on a pre-built module keeps world entries while replacing opening scene
+        first_hook = hooks[0]
+        custom_state = GameState(game_id="custom-mod-open", title="custom-mod-open")
+        applied_custom = apply_selected_adventure(
+            custom_state,
+            first_hook,
+            custom_starting_location="橡树镇铁匠铺门廊",
+            custom_opening_scene="暴雨将你们困在橡树镇铁匠铺门廊下，一名浑身泥水的少年正抱着一枚残破印戒撞进雨幕。",
+        )
+        self.assertEqual(custom_state.campaign.current_location, "橡树镇铁匠铺门廊")
+        self.assertIn("暴雨将你们困在橡树镇铁匠铺门廊下", applied_custom["opening_message"])
+        self.assertGreaterEqual(len(custom_state.world.entries), 8)
+
+        # Improv prompt weaves character persona and player opening directive
+        prompt = build_ai_adventure_prompt([hero], hooks, opening_prompt="暴风雪封山的边陲修道院命案")
+        self.assertIn("披深蓝星纹披风", prompt)
+        self.assertIn("寻找古龙教派遗失星图", prompt)
+        self.assertIn("暴风雪封山的边陲修道院命案", prompt)
+        self.assertTrue(is_custom_opening_adventure_id(CUSTOM_OPENING_ADVENTURE_ID))
 
 
 if __name__ == "__main__":

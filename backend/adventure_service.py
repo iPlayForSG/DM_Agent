@@ -14,6 +14,7 @@ from world_state import Discovery, WorldEntry
 
 
 AI_GENERATED_ADVENTURE_ID = "adv-ai-generated"
+CUSTOM_OPENING_ADVENTURE_ID = "adv-custom-opening"
 
 LEGACY_PURGED_ADVENTURE_IDS = frozenset(
     {
@@ -33,6 +34,7 @@ _PUBLIC_HOOK_FIELDS = (
     "tone",
     "difficulty",
     "opening_scene",
+    "alternate_openings",
     "scale",
     "scale_label",
     "recommended_levels",
@@ -106,6 +108,10 @@ def is_ai_generated_adventure_id(adventure_id: str) -> bool:
     return str(adventure_id or "").strip() == AI_GENERATED_ADVENTURE_ID
 
 
+def is_custom_opening_adventure_id(adventure_id: str) -> bool:
+    return str(adventure_id or "").strip() == CUSTOM_OPENING_ADVENTURE_ID
+
+
 def is_model_generated_adventure_id(adventure_id: str) -> bool:
     normalized = str(adventure_id or "").strip()
     return normalized.startswith("adv-ai-") and normalized != AI_GENERATED_ADVENTURE_ID
@@ -120,9 +126,16 @@ def ensure_ai_generated_adventure_option(hooks: Iterable[AdventureHook]) -> List
     non_ai = [hook for hook in normalized if not is_ai_generated_adventure_id(hook.adventure_id)]
     if not non_ai:
         normalized = get_catalog_adventure_hooks()
-    if any(is_ai_generated_adventure_id(hook.adventure_id) for hook in normalized):
-        return normalized
-    return [*normalized, ai_generated_adventure_option()]
+    hydrated: List[AdventureHook] = []
+    for hook in normalized:
+        if not getattr(hook, "alternate_openings", None):
+            catalog_hook = get_catalog_adventure_hook(hook.adventure_id)
+            if catalog_hook and catalog_hook.alternate_openings:
+                hook = hook.model_copy(update={"alternate_openings": list(catalog_hook.alternate_openings)})
+        hydrated.append(hook)
+    if any(is_ai_generated_adventure_id(hook.adventure_id) for hook in hydrated):
+        return hydrated
+    return [*hydrated, ai_generated_adventure_option()]
 
 
 def seed_adventure_world(state: GameState, seed: Optional[Dict[str, Any]]) -> List[str]:
@@ -217,9 +230,20 @@ def apply_selected_adventure(
     seed: Optional[Dict[str, Any]] = None,
     enable_preparation: bool = True,
     clean_fn: Optional[Callable[[str], str]] = None,
+    opening_id: str = "",
+    custom_opening_scene: str = "",
+    custom_starting_location: str = "",
 ) -> Dict[str, Any]:
     """统一推进选定冒险后的战役状态、开局世界图谱与编年史记录。"""
     module_seed = seed if isinstance(seed, dict) and seed else (load_adventure_modules().get(selected.adventure_id) or {})
+
+    chosen_alt = None
+    clean_opening_id = str(opening_id or "").strip()
+    if clean_opening_id:
+        for option in selected.alternate_openings or []:
+            if option.opening_id == clean_opening_id:
+                chosen_alt = option
+                break
 
     state.campaign.selected_adventure_id = selected.adventure_id
     if enable_preparation:
@@ -239,7 +263,11 @@ def apply_selected_adventure(
     state.campaign.current_chapter_summary = selected.summary
     state.scene = "exploration"
 
-    starting_location = str(module_seed.get("starting_location") or "").strip()
+    starting_location = (
+        str(custom_starting_location or "").strip()
+        or (str(chosen_alt.starting_location or "").strip() if chosen_alt else "")
+        or str(module_seed.get("starting_location") or "").strip()
+    )
     if starting_location:
         state.campaign.current_location = starting_location
 
@@ -260,7 +288,11 @@ def apply_selected_adventure(
             summary=f"{state.campaign.current_location + ' · ' if state.campaign.current_location else ''}{selected.summary}",
         )
 
-    opening_scene = (selected.opening_scene or selected.summary or "").strip()
+    opening_scene = (
+        str(custom_opening_scene or "").strip()
+        or (str(chosen_alt.opening_scene or "").strip() if chosen_alt else "")
+        or (selected.opening_scene or selected.summary or "").strip()
+    )
     opening_message = f"你们开始了《{selected.title}》。\n\n{opening_scene}"
     if callable(clean_fn):
         opening_message = clean_fn(opening_message)
@@ -271,15 +303,29 @@ def apply_selected_adventure(
     }
 
 
-def build_ai_adventure_prompt(characters: Iterable[Character], existing_hooks: Iterable[AdventureHook]) -> str:
+def build_ai_adventure_prompt(
+    characters: Iterable[Character],
+    existing_hooks: Iterable[AdventureHook],
+    opening_prompt: str = "",
+) -> str:
     party_lines = []
     for character in characters or []:
         gender_text = f"{character.gender}，" if character.gender else ""
+        persona_parts = [
+            part
+            for part in (
+                f"外貌：{character.appearance}" if getattr(character, "appearance", "") else "",
+                f"性格：{character.personality}" if getattr(character, "personality", "") else "",
+                f"过往/执念：{character.backstory}" if getattr(character, "backstory", "") else "",
+            )
+            if part
+        ]
+        persona_suffix = f"（{'；'.join(persona_parts)}）" if persona_parts else ""
         party_lines.append(
             "- "
             f"{character.name}，{gender_text}{character.level}级，"
             f"{character.species or character.race}，"
-            f"{character.class_name}，背景：{character.background_name or character.background or '未指定'}。"
+            f"{character.class_name}，背景：{character.background_name or character.background or '未指定'}{persona_suffix}。"
         )
     if not party_lines:
         party_lines.append("- 当前队伍信息不完整，请生成适合1级冒险者的开局。")
@@ -290,6 +336,12 @@ def build_ai_adventure_prompt(characters: Iterable[Character], existing_hooks: I
         if hook.title and not is_ai_generated_adventure_id(hook.adventure_id)
     ]
     existing_line = "、".join(existing_titles) if existing_titles else "无"
+    clean_opening_prompt = str(opening_prompt or "").strip()
+    player_directive_block = (
+        f"\n玩家指定的开局引子与期望开场画面（请以此为核心构思本次战役舞台、幕后暗线与 opening_scene）：\n{clean_opening_prompt}\n"
+        if clean_opening_prompt
+        else ""
+    )
 
     return f"""你是中文 D&D 5e 2024 地城主持人。请为当前队伍现场构思一段全新、扎实可长线推进的原创 D&D 战役开局，必须不同于已有模组。
 
@@ -297,7 +349,7 @@ def build_ai_adventure_prompt(characters: Iterable[Character], existing_hooks: I
 {chr(10).join(party_lines)}
 
 已有模组标题（请勿重复）：{existing_line}
-
+{player_directive_block}
 D&D 风格要求：
 - 采用经典 D&D 西式奇幻跑团语境（如被遗忘国度、剑湾、深水城、博德之门或同类西幻设定），避免套话与空洞宣传词。
 - 开场场景必须包含具体可交互的环境细节、立刻可见的眼前矛盾与可接触的 NPC 或线索，严禁在正文中列出编号行动选项。

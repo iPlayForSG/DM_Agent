@@ -150,6 +150,7 @@ export const SKILL_LABELS = {
 
 export const SIDE_LABELS = { party: "队伍", enemy: "敌方", ally: "友方" };
 export const AI_GENERATED_ADVENTURE_ID = "adv-ai-generated";
+export const CUSTOM_OPENING_ADVENTURE_ID = "adv-custom-opening";
 
 export const CLASS_RESOURCE_NAME_LABELS = {
   "Wild Shape": "野性变身",
@@ -366,6 +367,9 @@ export const EMPTY_CHAR = {
   name: "",
   gender_mode: "",
   gender_custom: "",
+  appearance: "",
+  personality: "",
+  backstory: "",
   species: "Human",
   background_name: "",
   origin_feat: "",

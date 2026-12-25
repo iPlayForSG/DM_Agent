@@ -687,6 +687,29 @@ export function CharacterStatusCard({
             ))}
           </section>
         )}
+        {(character.appearance || character.personality || character.backstory) && (
+          <details className="sheet-section">
+            <summary>人设扮演卷宗</summary>
+            {character.appearance && (
+              <div className="timeline-content">
+                <strong>外貌：</strong>
+                {character.appearance}
+              </div>
+            )}
+            {character.personality && (
+              <div className="timeline-content">
+                <strong>性格与口癖：</strong>
+                {character.personality}
+              </div>
+            )}
+            {character.backstory && (
+              <div className="timeline-content">
+                <strong>过往与执念：</strong>
+                {character.backstory}
+              </div>
+            )}
+          </details>
+        )}
         {classFeatures.length > 0 && (
           <details className="sheet-section">
             <summary>

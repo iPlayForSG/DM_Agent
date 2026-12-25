@@ -128,6 +128,13 @@ export async function loadCharacter(identifier) {
   return request(`/characters/${encodeURIComponent(identifier)}`);
 }
 
+export async function updateCharacterPersona(identifier, payload) {
+  return request(`/characters/${encodeURIComponent(identifier)}/persona`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function deleteCharacter(identifier) {
   return request(`/characters/${encodeURIComponent(identifier)}/delete`, {
     method: "POST",
@@ -238,10 +245,10 @@ export async function selectModelConfig(profileId) {
   });
 }
 
-export async function selectAdventure(gameId, adventureId) {
+export async function selectAdventure(gameId, adventureId, options = {}) {
   return request(`/games/${encodeURIComponent(gameId)}/select-adventure`, {
     method: "POST",
-    body: JSON.stringify({ adventure_id: adventureId }),
+    body: JSON.stringify({ adventure_id: adventureId, ...options }),
   });
 }
 

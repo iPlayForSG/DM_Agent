@@ -4984,3 +4984,188 @@ button[class^="btn-"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   酒馆式人设扮演卷宗（Persona）与多开场 / 自定义第一幕选择器
+   ========================================================================== */
+.persona-creator-card {
+  border: 1px solid var(--border-brass);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  padding: 12px 16px;
+  margin-bottom: 18px;
+}
+
+.persona-creator-card summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 650;
+  color: var(--ink-strong);
+}
+
+.persona-creator-card summary small {
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.persona-creator-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.persona-textarea-compact {
+  min-height: 68px;
+}
+
+.sheet-panel-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.sheet-panel-heading-row h3 {
+  margin: 0;
+}
+
+.persona-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.persona-field span {
+  display: block;
+  font-family: var(--utility-font);
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--accent-brass-strong);
+  margin-bottom: 2px;
+}
+
+.persona-field p {
+  margin: 0;
+  color: var(--ink-body);
+  white-space: pre-wrap;
+  line-height: 1.62;
+}
+
+.persona-edit-form .form-group {
+  margin-bottom: 12px;
+}
+
+.opening-selector-box {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-card);
+  border-left: 3px solid var(--accent-brass);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+
+.opening-selector-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.opening-selector-title {
+  font-family: var(--utility-font);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--accent-brass-strong);
+}
+
+.opening-variant-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.opening-variant-tab {
+  padding: 4px 10px;
+  border: 1px solid var(--border-card);
+  border-radius: 999px;
+  background: var(--surface-card);
+  color: var(--ink-body);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.opening-variant-tab:hover:not(:disabled) {
+  border-color: var(--accent-brass);
+}
+
+.opening-variant-tab.active {
+  border-color: var(--accent-crimson);
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+}
+
+.opening-variant-tab.is-custom-tab.active {
+  border-color: var(--accent-sage);
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-strong);
+}
+
+.opening-scene-preview {
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+}
+
+.opening-location-tag {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-brass-soft);
+  border: 1px solid var(--border-brass);
+  color: var(--accent-brass-strong);
+  font-family: var(--utility-font);
+  font-size: 0.73rem;
+  font-weight: 600;
+}
+
+.opening-scene-preview p {
+  margin: 0;
+  font-size: 0.87rem;
+  line-height: 1.66;
+  color: var(--ink-body);
+  white-space: pre-wrap;
+}
+
+.opening-custom-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.opening-custom-editor label {
+  display: block;
+  margin-bottom: 4px;
+  font-family: var(--utility-font);
+  font-size: 0.76rem;
+  font-weight: 650;
+  color: var(--accent-brass-strong);
+}
+
+.opening-custom-editor input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+}

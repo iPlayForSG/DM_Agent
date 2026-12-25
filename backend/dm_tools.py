@@ -344,6 +344,9 @@ class CreatePartyCharacterArgs(BaseModel):
     ability_increases: Optional[Dict[str, List[str]]] = None
     expertise_skills: Optional[List[str]] = None
     mystic_arcanum: Optional[Dict[str, str]] = None
+    appearance: str = Field(default="")
+    personality: str = Field(default="")
+    backstory: str = Field(default="")
 
 
 class SelectAdventureHookArgs(BaseModel):

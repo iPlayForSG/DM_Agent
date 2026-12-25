@@ -40,6 +40,7 @@ import {
   ABILITY_METHOD_LABELS,
   ADVENTURE_SCALE_FILTERS,
   AI_GENERATED_ADVENTURE_ID,
+  CUSTOM_OPENING_ADVENTURE_ID,
   ANTIGRAVITY_DEFAULT_MODEL,
   ANTIGRAVITY_DEFAULT_REASONING_EFFORT,
   ANTIGRAVITY_MODEL_PRESETS,
@@ -145,6 +146,7 @@ import {
   spawnEncounterTemplate,
   startEncounter,
   streamTurn,
+  updateCharacterPersona,
   updateCombatControl,
   updateModelConfig,
   updateReplyLength,
@@ -223,6 +225,8 @@ export default function App() {
   const [creatorStep, setCreatorStep] = useState(0);
   const [selectedCharacter, setSelectedCharacter] = useState(null);
   const [isCharacterLoading, setIsCharacterLoading] = useState(false);
+  const [isPersonaSaving, setIsPersonaSaving] = useState(false);
+  const [adventureOpeningDrafts, setAdventureOpeningDrafts] = useState({});
   const [rewriteTarget, setRewriteTarget] = useState(null);
   const [retryingMessageIndex, setRetryingMessageIndex] = useState(null);
   const [deleteRequest, setDeleteRequest] = useState(null);
@@ -1033,6 +1037,7 @@ export default function App() {
     setIsReplyLengthSaving(false);
     setIsLoading(false);
     setPendingAdventureId(null);
+    setAdventureOpeningDrafts({});
     setError("");
     setSideTab("party");
     setView("home");
@@ -1568,6 +1573,9 @@ export default function App() {
       await saveCharacter({
         name: charDraft.name.trim(),
         gender: resolvedDraftGender,
+        appearance: String(charDraft.appearance || "").trim(),
+        personality: String(charDraft.personality || "").trim(),
+        backstory: String(charDraft.backstory || "").trim(),
         species: charDraft.species,
         background_name: charDraft.background_name,
         origin_feat: charDraft.origin_feat,
@@ -1678,17 +1686,46 @@ export default function App() {
     }
   }
 
-  async function chooseAdventure(adventureId) {
+  async function handleSaveCharacterPersona(characterId, draft) {
+    if (!characterId || isPersonaSaving) return false;
+    setIsPersonaSaving(true);
+    setError("");
+    try {
+      const result = await updateCharacterPersona(characterId, draft);
+      if (result?.character) {
+        setSelectedCharacter(result.character);
+      }
+      await refreshLobby().catch(() => {});
+      return true;
+    } catch (err) {
+      setError(err.message || "保存角色人设失败。");
+      return false;
+    } finally {
+      setIsPersonaSaving(false);
+    }
+  }
+
+  function updateAdventureOpeningDraft(key, patch) {
+    setAdventureOpeningDrafts((prev) => ({
+      ...prev,
+      [key]: {
+        ...(prev[key] || {}),
+        ...patch,
+      },
+    }));
+  }
+
+  async function chooseAdventure(adventureId, options = {}, pendingKey = adventureId) {
     const gameId = activeGameId;
     const lifecycleToken = gameLifecycleRef.current;
     if (!gameId || isGameMutationBusy || localActionsLocked || !isCurrentGameLifecycle(gameId, lifecycleToken)) {
       return;
     }
     setIsLoading(true);
-    setPendingAdventureId(adventureId);
+    setPendingAdventureId(pendingKey);
     setError("");
     try {
-      const result = await selectAdventure(gameId, adventureId);
+      const result = await selectAdventure(gameId, adventureId, options);
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
       await syncGame(gameId, result.game_state, { lifecycleToken });
     } catch (err) {
@@ -3022,7 +3059,11 @@ export default function App() {
                     <p className="info-text">正在从本地存档载入完整角色信息。</p>
                   </div>
                 ) : (
-                  <CharacterSheetDetail character={selectedCharacter} />
+                  <CharacterSheetDetail
+                    character={selectedCharacter}
+                    onSavePersona={handleSaveCharacterPersona}
+                    isPersonaSaving={isPersonaSaving}
+                  />
                 )}
               </section>
             </div>
@@ -3372,6 +3413,44 @@ export default function App() {
                       )}
                     </div>
                   </div>
+
+                  <details className="persona-creator-card" open>
+                    <summary>
+                      <span>人设扮演卷宗（选填 · 酒馆式人物设定）</span>
+                      <small>补充外貌、口癖与执念后，DM 会在 NPC 互动与即兴剧情中自然呼应</small>
+                    </summary>
+                    <div className="persona-creator-body">
+                      <div className="dual-grid">
+                        <div className="form-group">
+                          <label>外貌与衣着特征</label>
+                          <textarea
+                            className="text-block persona-textarea-compact"
+                            placeholder="例如：银白短发，左眉有一道浅疤，斗篷下总挂着一枚褪色铜铃…"
+                            value={charDraft.appearance || ""}
+                            onChange={(e) => setCharDraft((p) => ({ ...p, appearance: e.target.value }))}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label>性格、举止与说话口癖</label>
+                          <textarea
+                            className="text-block persona-textarea-compact"
+                            placeholder="例如：言辞克制简短，思考时习惯摩挲铜戒；讨厌居高临下的命令口吻…"
+                            value={charDraft.personality || ""}
+                            onChange={(e) => setCharDraft((p) => ({ ...p, personality: e.target.value }))}
+                          />
+                        </div>
+                      </div>
+                      <div className="form-group" style={{ marginBottom: 4 }}>
+                        <label>过往背景、秘密或个人执念</label>
+                        <textarea
+                          className="text-block"
+                          placeholder="例如：曾是海港守夜人的学徒，随身带着失踪兄长留下的半截黑铁钥匙，一直在打听沉船之夜的幸存者…"
+                          value={charDraft.backstory || ""}
+                          onChange={(e) => setCharDraft((p) => ({ ...p, backstory: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                  </details>
                 </>
               )}
 
@@ -4169,6 +4248,15 @@ export default function App() {
                         label={background?.origin_feat_display || localizeOriginFeat(charDraft.origin_feat)}
                       />
                     </div>
+                    {charDraft.appearance?.trim() && (
+                      <div className="timeline-content">外貌：{charDraft.appearance.trim()}</div>
+                    )}
+                    {charDraft.personality?.trim() && (
+                      <div className="timeline-content">性格与口癖：{charDraft.personality.trim()}</div>
+                    )}
+                    {charDraft.backstory?.trim() && (
+                      <div className="timeline-content">过往与执念：{charDraft.backstory.trim()}</div>
+                    )}
                   </div>
                   <div className="builder-preview-card">
                     <h3>职业构筑 · {charDraft.level || 1}级</h3>
@@ -4573,12 +4661,35 @@ export default function App() {
                             const scaleLabel =
                               hook.scale_label ||
                               (isAiGeneratedAdventure
-                                ? "DM 即兴"
+                                ? "DM 即兴 / 自拟开场"
                                 : scale === "large"
                                   ? "长篇战役"
                                   : scale === "medium"
                                     ? "中篇模组"
                                     : "短篇模组");
+                            const altOpenings =
+                              hook.alternate_openings?.length > 0
+                                ? hook.alternate_openings
+                                : hook.opening_scene
+                                  ? [
+                                      {
+                                        opening_id: "open-default",
+                                        label: "默认开场",
+                                        starting_location: hook.setting || "",
+                                        opening_scene: hook.opening_scene,
+                                      },
+                                    ]
+                                  : [];
+                            const hookDraft = adventureOpeningDrafts[hook.adventure_id] || {};
+                            const selectedOpeningId =
+                              hookDraft.opening_id || altOpenings[0]?.opening_id || "";
+                            const activePresetOpening =
+                              altOpenings.find((opt) => opt.opening_id === selectedOpeningId) ||
+                              altOpenings[0] ||
+                              null;
+                            const isCustomModuleOpening = hookDraft.mode === "custom";
+                            const improvMode = hookDraft.improv_mode || "ai";
+
                             return (
                               <div key={hook.adventure_id} className={`timeline-item adventure-hook-card scale-card-${scale}`}>
                                 <div className="adventure-hook-header">
@@ -4602,20 +4713,283 @@ export default function App() {
                                     ))}
                                   </div>
                                 )}
+
+                                {!isAiGeneratedAdventure && altOpenings.length > 0 && (
+                                  <div className="opening-selector-box">
+                                    <div className="opening-selector-header">
+                                      <span className="opening-selector-title">第一幕开场镜头</span>
+                                      <div className="opening-variant-tabs" role="tablist" aria-label={`${hook.title}开场分支`}>
+                                        {altOpenings.map((opt) => (
+                                          <button
+                                            type="button"
+                                            role="tab"
+                                            key={opt.opening_id}
+                                            aria-selected={!isCustomModuleOpening && selectedOpeningId === opt.opening_id}
+                                            className={`opening-variant-tab ${
+                                              !isCustomModuleOpening && selectedOpeningId === opt.opening_id ? "active" : ""
+                                            }`}
+                                            disabled={isGameMutationBusy || localActionsLocked}
+                                            onClick={() =>
+                                              updateAdventureOpeningDraft(hook.adventure_id, {
+                                                mode: "preset",
+                                                opening_id: opt.opening_id,
+                                              })
+                                            }
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        ))}
+                                        <button
+                                          type="button"
+                                          role="tab"
+                                          aria-selected={isCustomModuleOpening}
+                                          className={`opening-variant-tab is-custom-tab ${
+                                            isCustomModuleOpening ? "active" : ""
+                                          }`}
+                                          disabled={isGameMutationBusy || localActionsLocked}
+                                          onClick={() =>
+                                            updateAdventureOpeningDraft(hook.adventure_id, {
+                                              mode: "custom",
+                                              custom_starting_location:
+                                                hookDraft.custom_starting_location ??
+                                                (activePresetOpening?.starting_location || hook.setting || ""),
+                                              custom_opening_scene:
+                                                hookDraft.custom_opening_scene ??
+                                                (activePresetOpening?.opening_scene || hook.opening_scene || ""),
+                                            })
+                                          }
+                                        >
+                                          自定义改写开场
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {isCustomModuleOpening ? (
+                                      <div className="opening-custom-editor">
+                                        <div className="opening-custom-row">
+                                          <label>起始地点</label>
+                                          <input
+                                            value={hookDraft.custom_starting_location ?? ""}
+                                            placeholder="例如：橡树镇酒馆后巷"
+                                            disabled={isGameMutationBusy || localActionsLocked}
+                                            onChange={(e) =>
+                                              updateAdventureOpeningDraft(hook.adventure_id, {
+                                                custom_starting_location: e.target.value,
+                                              })
+                                            }
+                                          />
+                                        </div>
+                                        <div className="opening-custom-row">
+                                          <div className="section-heading-bar" style={{ marginBottom: 4 }}>
+                                            <label style={{ marginBottom: 0 }}>自拟第一幕开场正文（保留本模组幕后世界与人物暗线）</label>
+                                            <button
+                                              type="button"
+                                              className="mini-action"
+                                              onClick={() =>
+                                                updateAdventureOpeningDraft(hook.adventure_id, {
+                                                  custom_opening_scene: "",
+                                                })
+                                              }
+                                            >
+                                              清空重写
+                                            </button>
+                                          </div>
+                                          <textarea
+                                            className="text-block"
+                                            rows={4}
+                                            placeholder="直接写下你想要的第一幕开场画面，或基于原模组开场白微调处境…"
+                                            value={hookDraft.custom_opening_scene ?? ""}
+                                            disabled={isGameMutationBusy || localActionsLocked}
+                                            onChange={(e) =>
+                                              updateAdventureOpeningDraft(hook.adventure_id, {
+                                                custom_opening_scene: e.target.value,
+                                              })
+                                            }
+                                          />
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="opening-scene-preview">
+                                        {activePresetOpening?.starting_location && (
+                                          <div className="opening-location-tag">
+                                            起始镜头：{activePresetOpening.starting_location}
+                                          </div>
+                                        )}
+                                        <p>{activePresetOpening?.opening_scene || hook.opening_scene}</p>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {isAiGeneratedAdventure && (
+                                  <div className="opening-selector-box">
+                                    <div className="opening-selector-header">
+                                      <span className="opening-selector-title">自由开局方式</span>
+                                      <div className="opening-variant-tabs" role="tablist" aria-label="自由开局模式">
+                                        <button
+                                          type="button"
+                                          role="tab"
+                                          aria-selected={improvMode === "ai"}
+                                          className={`opening-variant-tab ${improvMode === "ai" ? "active" : ""}`}
+                                          disabled={isGameMutationBusy || localActionsLocked}
+                                          onClick={() =>
+                                            updateAdventureOpeningDraft(hook.adventure_id, { improv_mode: "ai" })
+                                          }
+                                        >
+                                          DM 即兴构思（可写引子）
+                                        </button>
+                                        <button
+                                          type="button"
+                                          role="tab"
+                                          aria-selected={improvMode === "direct"}
+                                          className={`opening-variant-tab is-custom-tab ${
+                                            improvMode === "direct" ? "active" : ""
+                                          }`}
+                                          disabled={isGameMutationBusy || localActionsLocked}
+                                          onClick={() =>
+                                            updateAdventureOpeningDraft(hook.adventure_id, { improv_mode: "direct" })
+                                          }
+                                        >
+                                          玩家自拟第一幕（直接开演）
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {improvMode === "ai" ? (
+                                      <div className="opening-custom-editor">
+                                        <label>期望的开场情境 / 题材引子（选填 · 留空则由 DM 结合角色人设自由构思）</label>
+                                        <textarea
+                                          className="text-block persona-textarea-compact"
+                                          placeholder="例如：希望从一场大雪封山的边陲修道院晚钟命案开始，偏哥特悬疑调查；或者直接从潜入走私船舱被发现的危机开局…"
+                                          value={hookDraft.opening_prompt || ""}
+                                          disabled={isGameMutationBusy || localActionsLocked}
+                                          onChange={(e) =>
+                                            updateAdventureOpeningDraft(hook.adventure_id, {
+                                              opening_prompt: e.target.value,
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    ) : (
+                                      <div className="opening-custom-editor">
+                                        <div className="dual-grid">
+                                          <div className="opening-custom-row">
+                                            <label>自拟战役标题（选填）</label>
+                                            <input
+                                              placeholder="例如：霜冠山脉的灰烬"
+                                              value={hookDraft.custom_title || ""}
+                                              disabled={isGameMutationBusy || localActionsLocked}
+                                              onChange={(e) =>
+                                                updateAdventureOpeningDraft(hook.adventure_id, {
+                                                  custom_title: e.target.value,
+                                                })
+                                              }
+                                            />
+                                          </div>
+                                          <div className="opening-custom-row">
+                                            <label>起始地点（选填）</label>
+                                            <input
+                                              placeholder="例如：北境灰狼驿站二楼"
+                                              value={hookDraft.custom_starting_location || ""}
+                                              disabled={isGameMutationBusy || localActionsLocked}
+                                              onChange={(e) =>
+                                                updateAdventureOpeningDraft(hook.adventure_id, {
+                                                  custom_starting_location: e.target.value,
+                                                })
+                                              }
+                                            />
+                                          </div>
+                                        </div>
+                                        <div className="opening-custom-row">
+                                          <label>第一幕开场镜头正文（必填 · 将原样作为本局开篇场景，无需等待生成）</label>
+                                          <textarea
+                                            className="text-block"
+                                            rows={4}
+                                            placeholder="写下你想要的开局第一幕描写，开启后即可直接在下一回合行动…"
+                                            value={hookDraft.custom_opening_scene || ""}
+                                            disabled={isGameMutationBusy || localActionsLocked}
+                                            onChange={(e) =>
+                                              updateAdventureOpeningDraft(hook.adventure_id, {
+                                                custom_opening_scene: e.target.value,
+                                              })
+                                            }
+                                          />
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
                                 <div className="btn-row" style={{ marginTop: 12 }}>
-                                  <button
-                                    className="btn-primary"
-                                    onClick={() => chooseAdventure(hook.adventure_id)}
-                                    disabled={isGameMutationBusy || localActionsLocked}
-                                  >
-                                    {isPendingAdventure && isAiGeneratedAdventure
-                                      ? "主持人现场构思中..."
-                                      : isPendingAdventure
-                                        ? "准备战役世界中..."
-                                        : isAiGeneratedAdventure
-                                          ? "让 DM 即兴开场"
-                                          : `开启模组：《${hook.title}》`}
-                                  </button>
+                                  {isAiGeneratedAdventure && improvMode === "direct" ? (
+                                    <button
+                                      className="btn-primary"
+                                      disabled={
+                                        isGameMutationBusy ||
+                                        localActionsLocked ||
+                                        !String(hookDraft.custom_opening_scene || "").trim()
+                                      }
+                                      onClick={() =>
+                                        chooseAdventure(
+                                          CUSTOM_OPENING_ADVENTURE_ID,
+                                          {
+                                            custom_title: String(hookDraft.custom_title || "").trim(),
+                                            custom_starting_location: String(
+                                              hookDraft.custom_starting_location || "",
+                                            ).trim(),
+                                            custom_opening_scene: String(
+                                              hookDraft.custom_opening_scene || "",
+                                            ).trim(),
+                                          },
+                                          CUSTOM_OPENING_ADVENTURE_ID,
+                                        )
+                                      }
+                                    >
+                                      {pendingAdventureId === CUSTOM_OPENING_ADVENTURE_ID
+                                        ? "开启自拟第一幕中..."
+                                        : "以自拟第一幕直接开演"}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      className="btn-primary"
+                                      disabled={
+                                        isGameMutationBusy ||
+                                        localActionsLocked ||
+                                        (!isAiGeneratedAdventure &&
+                                          isCustomModuleOpening &&
+                                          !String(hookDraft.custom_opening_scene || "").trim())
+                                      }
+                                      onClick={() =>
+                                        chooseAdventure(
+                                          hook.adventure_id,
+                                          isAiGeneratedAdventure
+                                            ? {
+                                                opening_prompt: String(hookDraft.opening_prompt || "").trim(),
+                                              }
+                                            : isCustomModuleOpening
+                                              ? {
+                                                  custom_starting_location: String(
+                                                    hookDraft.custom_starting_location || "",
+                                                  ).trim(),
+                                                  custom_opening_scene: String(
+                                                    hookDraft.custom_opening_scene || "",
+                                                  ).trim(),
+                                                }
+                                              : {
+                                                  opening_id: selectedOpeningId,
+                                                },
+                                        )
+                                      }
+                                    >
+                                      {isPendingAdventure && isAiGeneratedAdventure
+                                        ? "主持人现场构思中..."
+                                        : isPendingAdventure
+                                          ? "准备战役世界中..."
+                                          : isAiGeneratedAdventure
+                                            ? "让 DM 即兴开场"
+                                            : `以此开场进入：《${hook.title}》`}
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );

@@ -219,6 +219,9 @@ class Character(BaseModel):
 
     background: str = ""
     alignment: str = "Neutral"
+    appearance: str = ""
+    personality: str = ""
+    backstory: str = ""
 
     @model_validator(mode="before")
     @classmethod
@@ -231,6 +234,9 @@ class Character(BaseModel):
             data["name"] = data["display_name"]
         if "gender" in data:
             data["gender"] = " ".join(str(data.get("gender") or "").split()).strip()
+        for persona_field in ("appearance", "personality", "backstory"):
+            if persona_field in data:
+                data[persona_field] = str(data.get(persona_field) or "").strip()
         if "species" not in data and "race" in data:
             data["species"] = data["race"]
         if "hp" in data and "hp_current" not in data:
@@ -383,6 +389,22 @@ class MonsterTemplate(BaseModel):
         )
 
 
+class AdventureOpeningOption(BaseModel):
+    opening_id: str = ""
+    label: str
+    starting_location: str = ""
+    opening_scene: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        data["opening_id"] = data.get("opening_id") or stable_id("open", data.get("label", "opening"))
+        return data
+
+
 class AdventureHook(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -392,6 +414,7 @@ class AdventureHook(BaseModel):
     tone: str = "剑湾奇幻"
     difficulty: str = "中等"
     opening_scene: str = ""
+    alternate_openings: List[AdventureOpeningOption] = Field(default_factory=list)
     scale: Literal["small", "medium", "large", "improv"] = "small"
     scale_label: str = "短篇模组"
     recommended_levels: str = "1-2 级"

@@ -1429,19 +1429,27 @@ class DMEngine:
             self._delete_checkpoint_thread(thread_id, turn_number=result.game_state.turn_number)
         return result
 
-    def generate_improv_adventure(self, state: GameState) -> tuple[AdventureHook, Dict[str, Any]]:
+    def generate_improv_adventure(
+        self, state: GameState, opening_prompt: str = ""
+    ) -> tuple[AdventureHook, Dict[str, Any]]:
         from adventure_service import build_ai_adventure_prompt, parse_generated_adventure_bundle
 
+        clean_prompt = str(opening_prompt or "").strip()
         characters = list(state.characters.values())
         if not self.enable_model and self._model is None:
             party = "、".join(f"{c.name}（{c.class_name} {c.level}级）" for c in characters) or "新组建的冒险小队"
+            default_opening = (
+                f"{clean_prompt}\n\n夜雨正顺着雾港老码头的石檐滴落，守夜人老巴伦提着风灯迎上前，将半块暗红蜡封残片递到你们手中，远处沉没钟楼在雾中闷响了一声。"
+                if clean_prompt
+                else "细雨敲打着雾港老石砌码头的木栈桥，潮水刚漫过第三级生满藤壶的石阶。守夜人老巴伦提着昏黄的风灯快步迎上来，把半块沾满海藻与暗红封蜡的羊皮残片塞进你们手里——那是昨夜失踪的渡船人托他转交的求救信。远处防波堤外，那座沉没半截的旧钟楼在无风的夜雾里闷响了一声，码头仓库阴影中随即响起沉重而急促的靴声。"
+            )
             hook = AdventureHook(
                 adventure_id="adv-ai-mistport-ledger",
                 title="雾港黑钟与沉船契约",
                 summary=f"为 {party} 量身构思的剑湾海港调查冒险：沉没旧码头的海底古钟在涨潮夜自行鸣响，失踪渡船人留下的蜡封账本牵出商会与水下教团的暗约。",
                 tone="剑湾悬疑·海岸调查",
                 difficulty="中等",
-                opening_scene="细雨敲打着雾港老石砌码头的木栈桥，潮水刚漫过第三级生满藤壶的石阶。守夜人老巴伦提着昏黄的风灯快步迎上来，把半块沾满海藻与暗红封蜡的羊皮残片塞进你们手里——那是昨夜失踪的渡船人托他转交的求救信。远处防波堤外，那座沉没半截的旧钟楼在无风的夜雾里闷响了一声，码头仓库阴影中随即响起沉重而急促的靴声。",
+                opening_scene=default_opening,
                 scale="improv",
                 scale_label="DM 即兴",
                 recommended_levels=f"{min((c.level for c in characters), default=1)} 级",
@@ -1524,7 +1532,11 @@ class DMEngine:
             return hook, seed
 
         model = self._create_model()
-        prompt = build_ai_adventure_prompt(characters, state.campaign.available_adventures)
+        prompt = build_ai_adventure_prompt(
+            characters,
+            state.campaign.available_adventures,
+            opening_prompt=clean_prompt,
+        )
         resp = model.invoke([HumanMessage(content=prompt)])
         raw = _extract_text(getattr(resp, "content", resp)).strip()
         return parse_generated_adventure_bundle(raw, characters=characters)

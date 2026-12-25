@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import DescriptionTooltip from "../DescriptionTooltip";
 import { IconAdventurer, IconTome } from "./Icons";
 import {
@@ -64,7 +64,19 @@ export function SpellNames({ names, options = [] }) {
   });
 }
 
-export default function CharacterSheetDetail({ character }) {
+export default function CharacterSheetDetail({
+  character,
+  onSavePersona,
+  isPersonaSaving = false,
+}) {
+  const [editingCharacterId, setEditingCharacterId] = useState(null);
+  const [personaDraft, setPersonaDraft] = useState({
+    gender: "",
+    appearance: "",
+    personality: "",
+    backstory: "",
+  });
+
   if (!character) {
     return (
       <div className="character-sheet-empty">
@@ -527,6 +539,117 @@ export default function CharacterSheetDetail({ character }) {
           )}
           {character.custom_pending_item?.name && (
             <p className="timeline-content">待定装备：{character.custom_pending_item.name}</p>
+          )}
+        </section>
+
+        <section className="sheet-panel persona-panel">
+          <div className="sheet-panel-heading-row">
+            <h3>人设扮演卷宗</h3>
+            {onSavePersona && editingCharacterId !== character.character_id && (
+              <button
+                type="button"
+                className="mini-action"
+                onClick={() => {
+                  setPersonaDraft({
+                    gender: character.gender || "",
+                    appearance: character.appearance || "",
+                    personality: character.personality || "",
+                    backstory: character.backstory || "",
+                  });
+                  setEditingCharacterId(character.character_id);
+                }}
+              >
+                {character.appearance || character.personality || character.backstory ? "编辑人设" : "补充人设"}
+              </button>
+            )}
+          </div>
+          {editingCharacterId === character.character_id ? (
+            <form
+              className="persona-edit-form"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (!onSavePersona) return;
+                const ok = await onSavePersona(character.character_id, personaDraft);
+                if (ok !== false) setEditingCharacterId(null);
+              }}
+            >
+              <div className="form-group">
+                <label>性别</label>
+                <input
+                  maxLength={24}
+                  placeholder="例如：男 / 女 / 无性别"
+                  value={personaDraft.gender}
+                  onChange={(e) => setPersonaDraft((prev) => ({ ...prev, gender: e.target.value }))}
+                />
+              </div>
+              <div className="form-group">
+                <label>外貌与衣着特征</label>
+                <textarea
+                  className="text-block persona-textarea-compact"
+                  placeholder="例如：银灰短发，左眉有一道浅疤，披着打过补丁的深青旅人斗篷…"
+                  value={personaDraft.appearance}
+                  onChange={(e) => setPersonaDraft((prev) => ({ ...prev, appearance: e.target.value }))}
+                />
+              </div>
+              <div className="form-group">
+                <label>性格、举止与说话口癖</label>
+                <textarea
+                  className="text-block persona-textarea-compact"
+                  placeholder="例如：说话干脆简短，紧张时会摩挲铜戒；讨厌盛气凌人的贵族腔…"
+                  value={personaDraft.personality}
+                  onChange={(e) => setPersonaDraft((prev) => ({ ...prev, personality: e.target.value }))}
+                />
+              </div>
+              <div className="form-group">
+                <label>过往背景、秘密或执念</label>
+                <textarea
+                  className="text-block"
+                  placeholder="例如：曾是雾港巡夜学徒，随身带着失踪导师留下的半枚断钥…"
+                  value={personaDraft.backstory}
+                  onChange={(e) => setPersonaDraft((prev) => ({ ...prev, backstory: e.target.value }))}
+                />
+              </div>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn-text"
+                  disabled={isPersonaSaving}
+                  onClick={() => {
+                    setEditingCharacterId(null);
+                  }}
+                >
+                  取消
+                </button>
+                <button type="submit" className="btn-primary" disabled={isPersonaSaving}>
+                  {isPersonaSaving ? "保存中…" : "保存人设"}
+                </button>
+              </div>
+            </form>
+          ) : !character.appearance && !character.personality && !character.backstory ? (
+            <p className="empty-text">
+              尚未记录人设细节。补充外貌、性格口癖或过往执念后，DM 会在 NPC 初见反应与剧情推进中自然呼应。
+            </p>
+          ) : (
+            <div className="persona-readout">
+              {character.appearance && (
+                <div className="persona-field">
+                  <span>外貌特征</span>
+                  <p>{character.appearance}</p>
+                </div>
+              )}
+              {character.personality && (
+                <div className="persona-field">
+                  <span>性格与口癖</span>
+                  <p>{character.personality}</p>
+                </div>
+              )}
+              {character.backstory && (
+                <div className="persona-field">
+                  <span>过往与执念</span>
+                  <p>{character.backstory}</p>
+                </div>
+              )}
+            </div>
           )}
         </section>
 

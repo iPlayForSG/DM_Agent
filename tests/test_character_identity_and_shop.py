@@ -94,7 +94,13 @@ class CharacterIdentityAndShopTests(unittest.TestCase):
             with patch.object(storage_mod, "CHAR_DIR", tmp_dir):
                 temp_char_storage = storage_mod.CharacterStorage()
                 with patch.object(api, "char_storage", temp_char_storage), TestClient(api.app) as client:
-                    p1 = {**_sample_character_payload("沐瑞安", "Fighter"), "gender": "女"}
+                    p1 = {
+                        **_sample_character_payload("沐瑞安", "Fighter"),
+                        "gender": "女",
+                        "appearance": "银灰短发，左眉有一道浅剑痕",
+                        "personality": "言辞干脆，思考时摩挲铜戒",
+                        "backstory": "一直在追查雾港沉船之夜失踪的导师",
+                    }
                     resp1 = client.post("/api/v1/characters", json=p1)
                     self.assertEqual(resp1.status_code, 200, resp1.text)
                     id1 = resp1.json()["character"]["character_id"]
@@ -123,12 +129,27 @@ class CharacterIdentityAndShopTests(unittest.TestCase):
                     fighter_detail = client.get(f"/api/v1/characters/{id1}").json()
                     self.assertEqual(fighter_detail["class_name"], "Fighter")
                     self.assertEqual(fighter_detail["gender"], "女")
+                    self.assertIn("银灰短发", fighter_detail["appearance"])
+                    self.assertIn("摩挲铜戒", fighter_detail["personality"])
+                    self.assertIn("雾港沉船", fighter_detail["backstory"])
                     self.assertTrue(any(item.get("description") for item in fighter_detail["inventory"]))
 
-                    # State summary naturally exposes gender on the character sheet line
-                    char_obj = Character.model_validate(fighter_detail)
+                    # Inline persona edit updates saved card without rebuilding mechanics
+                    patch_resp = client.post(
+                        f"/api/v1/characters/{id1}/persona",
+                        json={"personality": "冷静沉稳，从不轻易许诺"},
+                    )
+                    self.assertEqual(patch_resp.status_code, 200, patch_resp.text)
+                    self.assertEqual(patch_resp.json()["character"]["personality"], "冷静沉稳，从不轻易许诺")
+                    self.assertIn("银灰短发", patch_resp.json()["character"]["appearance"])
+
+                    # State summary naturally exposes gender and persona on the character sheet snapshot
+                    char_obj = Character.model_validate(patch_resp.json()["character"])
                     summary_text = GameLogic(GameState(characters={char_obj.character_id: char_obj})).get_state_summary()
                     self.assertIn("性别 女", summary_text)
+                    self.assertIn("银灰短发", summary_text)
+                    self.assertIn("冷静沉稳", summary_text)
+                    self.assertIn("雾港沉船", summary_text)
 
                     # Deleting one card keeps the other same-named card intact
                     del_resp = client.delete(f"/api/v1/characters/{id1}")

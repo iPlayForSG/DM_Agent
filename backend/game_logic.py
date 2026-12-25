@@ -2338,6 +2338,17 @@ class GameLogic:
                         f"Status: {statuses} | Concentration: {self._library.normalize_spell_name(character.concentration_spell) if character.concentration_spell else 'none'} | Prepared Spells: {prepared_spells}"
                     )
                 )
+                persona_bits = [
+                    label_val
+                    for label_val in (
+                        f"外貌: {character.appearance}" if character.appearance else "",
+                        f"性格/口癖: {character.personality}" if character.personality else "",
+                        f"背景/执念: {character.backstory}" if character.backstory else "",
+                    )
+                    if label_val
+                ]
+                if persona_bits:
+                    lines.append(f"  Persona ({character.name}): {' | '.join(persona_bits)}")
 
         for character in self.state.characters.values():
             if character.class_features:

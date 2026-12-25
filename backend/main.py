@@ -19,6 +19,7 @@ from adventure_service import (
     ensure_ai_generated_adventure_option,
     generate_initial_adventures,
     is_ai_generated_adventure_id,
+    is_custom_opening_adventure_id,
     is_model_generated_adventure_id,
 )
 from combat_status import combat_status_entries
@@ -27,7 +28,17 @@ from resource_rule_text import tooltip_fields as resource_tooltip_fields
 from game_logic import GameLogic
 from library import Library
 from model_backends import DEFAULT_MODEL_PROVIDER
-from models import Character, ChatMessage, GameState, MonsterTemplate, PlayerGameSnapshot, SessionEvent, TurnResult
+from models import (
+    AdventureHook,
+    Character,
+    ChatMessage,
+    GameState,
+    MonsterTemplate,
+    PlayerGameSnapshot,
+    SessionEvent,
+    TurnResult,
+    stable_id,
+)
 from rules_catalog import RuleCatalog, proficiency_bonus_for_level
 from starter_shop import get_shop_item_by_name
 from storage import CharacterStorage, GameStorage, MonsterStorage, StateConflictError, PENDING_TURN_ACTION_MESSAGE
@@ -92,6 +103,19 @@ class BatchDeleteRequest(BaseModel):
 
 class SelectAdventureRequest(BaseModel):
     adventure_id: str
+    opening_id: str = ""
+    opening_prompt: str = ""
+    custom_title: str = ""
+    custom_summary: str = ""
+    custom_starting_location: str = ""
+    custom_opening_scene: str = ""
+
+
+class CharacterPersonaUpdateRequest(BaseModel):
+    gender: Optional[str] = None
+    appearance: Optional[str] = None
+    personality: Optional[str] = None
+    backstory: Optional[str] = None
 
 
 class AttackActionRequest(BaseModel):
@@ -1198,6 +1222,27 @@ async def get_character(identifier: str):
     return payload
 
 
+@app.patch("/api/v1/characters/{identifier}/persona")
+@app.post("/api/v1/characters/{identifier}/persona")
+async def update_character_persona(identifier: str, req: CharacterPersonaUpdateRequest):
+    char = char_storage.load_character(identifier)
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found")
+    if req.gender is not None:
+        char.gender = " ".join(str(req.gender).split()).strip()[:24]
+    if req.appearance is not None:
+        char.appearance = str(req.appearance).strip()[:1000]
+    if req.personality is not None:
+        char.personality = str(req.personality).strip()[:1000]
+    if req.backstory is not None:
+        char.backstory = str(req.backstory).strip()[:2000]
+    char_storage.save_character(char)
+    payload = _add_display_fields(char.model_dump(mode="json"))
+    payload["spells"] = {**payload.get("spells", {}), "options": _build_spell_options(char)}
+    payload["inventory"] = _build_item_options(char)
+    return {"status": "updated", "character": payload, "summary": char.to_summary().model_dump(mode="json")}
+
+
 @app.post("/api/v1/characters/{identifier}/delete")
 async def post_delete_character(identifier: str):
     payload = delete_characters_payload([identifier])
@@ -1381,11 +1426,48 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
 
     selected = None
     improv_seed: Dict[str, Any] = {}
-    if is_ai_generated_adventure_id(req.adventure_id):
+    if is_custom_opening_adventure_id(req.adventure_id):
+        scene_text = str(req.custom_opening_scene or "").strip()
+        if not scene_text:
+            raise HTTPException(status_code=400, detail="请先填写自定义第一幕开场镜头正文。")
+        title_text = " ".join(str(req.custom_title or "").split()).strip() or "自拟开场战役"
+        location_text = " ".join(str(req.custom_starting_location or "").split()).strip()
+        summary_text = (
+            str(req.custom_summary or "").strip()
+            or (scene_text[:96] + ("…" if len(scene_text) > 96 else ""))
+        )
+        selected = AdventureHook(
+            adventure_id=stable_id("adv-custom", title_text),
+            title=title_text,
+            summary=summary_text,
+            tone="玩家自拟开局",
+            difficulty="自适应队伍",
+            opening_scene=scene_text,
+            scale="improv",
+            scale_label="自拟开场",
+            recommended_levels="当前队伍",
+            estimated_chapters="自由推进",
+            setting=location_text or "自拟舞台",
+            tags=["自拟第一幕", "自由推演"],
+        )
+        if location_text:
+            improv_seed["starting_location"] = location_text
+        state.campaign.available_adventures = [
+            hook
+            for hook in state.campaign.available_adventures
+            if hook.adventure_id != selected.adventure_id
+        ]
+        state.campaign.available_adventures.append(selected)
+    elif is_ai_generated_adventure_id(req.adventure_id):
         try:
             gen_improv = getattr(agent, "generate_improv_adventure", None)
             if callable(gen_improv):
-                selected, improv_seed = await asyncio.to_thread(gen_improv, state)
+                try:
+                    selected, improv_seed = await asyncio.to_thread(
+                        gen_improv, state, req.opening_prompt
+                    )
+                except TypeError:
+                    selected, improv_seed = await asyncio.to_thread(gen_improv, state)
             else:
                 selected = await asyncio.to_thread(agent.generate_adventure_hook, state)
         except RuntimeError as exc:
@@ -1413,6 +1495,9 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
         seed=improv_seed,
         enable_preparation=not bool(base_snapshot.campaign.selected_adventure_id),
         clean_fn=agent.clean_player_response,
+        opening_id=req.opening_id,
+        custom_opening_scene="" if is_custom_opening_adventure_id(req.adventure_id) else req.custom_opening_scene,
+        custom_starting_location="" if is_custom_opening_adventure_id(req.adventure_id) else req.custom_starting_location,
     )
     opening_message = applied["opening_message"]
     state.chat_history.append(

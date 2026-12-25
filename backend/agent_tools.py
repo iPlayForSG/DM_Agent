@@ -1751,6 +1751,9 @@ class AgentToolService:
         expertise_skills: Optional[List[str]] = None,
         mystic_arcanum: Optional[Dict[str, str]] = None,
         gender: str = "",
+        appearance: str = "",
+        personality: str = "",
+        backstory: str = "",
     ) -> AgentToolExecution:
         if state.campaign.setup_complete:
             return self._error("Party setup is already complete; use level_up or downtime tools instead.")
@@ -1769,6 +1772,9 @@ class AgentToolService:
             return self._error("角色等级必须为1到20的整数")
         draft = Character(
             name=clean_name, gender=" ".join(str(gender or "").split()).strip(),
+            appearance=str(appearance or "").strip(),
+            personality=str(personality or "").strip(),
+            backstory=str(backstory or "").strip(),
             level=level, subclass_id=subclass_id,
             subclass_spell_variant=subclass_spell_variant, bonus_spells=bonus_spells or [],
             ability_increases=ability_increases or {}, expertise_skills=expertise_skills or [],
