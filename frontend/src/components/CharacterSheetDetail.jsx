@@ -29,6 +29,7 @@ import {
   computeSkillModifier,
   getAbilityTooltip,
   getClassTooltip,
+  getFeatTooltip,
   getOriginFeatTooltip,
   getSkillTooltip,
   getSpeciesTooltip,
@@ -262,6 +263,27 @@ export default function CharacterSheetDetail({
                 )}
               </strong>
             </div>
+            {(character.feats || []).length > 0 && (
+              <div>
+                <span>升级专长</span>
+                <strong>
+                  {(character.feats || []).map((featName, idx) => {
+                    const info = getFeatTooltip(featName);
+                    const displayLabel = character.feats_display?.[idx] || info.label || localizeOriginFeat(featName);
+                    return (
+                      <React.Fragment key={featName}>
+                        {idx > 0 && "、"}
+                        <DescriptionTooltip
+                          label={displayLabel}
+                          metadata={info.metadata}
+                          description={info.description}
+                        />
+                      </React.Fragment>
+                    );
+                  })}
+                </strong>
+              </div>
+            )}
             <div>
               <span>经验值</span>
               <strong>{character.experience_points || 0}</strong>

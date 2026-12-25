@@ -245,6 +245,16 @@ def options(rules, character):
         if key not in {str(n) for n in asi_levels}:
             errors.append(f"{key}级没有本次属性提升选择")
     for unlock in asi_levels:
+        feat_spec = (getattr(character, "feat_choices", None) or {}).get(str(unlock))
+        if isinstance(feat_spec, dict) and feat_spec.get("feat_id"):
+            feat_ability = str(feat_spec.get("ability") or "").strip().lower()
+            cap = 30 if unlock >= 19 else 20
+            if feat_ability in ABILITIES:
+                if scores[feat_ability] + 1 > cap:
+                    errors.append(f"专长属性提升不能将属性提高到{cap}以上")
+                else:
+                    scores[feat_ability] += 1
+            continue
         choices = character.ability_increases.get(str(unlock), [])
         if len(choices) != 2 or any(choice not in ABILITIES for choice in choices):
             errors.append(f"请完成{unlock}级的两点属性提升")

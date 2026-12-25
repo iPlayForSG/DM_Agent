@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import DescriptionTooltip from "./DescriptionTooltip";
 import LevelBuildChoices from "./LevelBuildChoices";
 import CharacterSheetDetail, { SpellNames } from "./components/CharacterSheetDetail";
+import LevelUpModal from "./components/LevelUpModal";
 import {
   IconAdventurer,
   IconCompass,
@@ -230,6 +231,8 @@ export default function App() {
   const [rewriteTarget, setRewriteTarget] = useState(null);
   const [retryingMessageIndex, setRetryingMessageIndex] = useState(null);
   const [deleteRequest, setDeleteRequest] = useState(null);
+  const [levelUpCharacterId, setLevelUpCharacterId] = useState("");
+  const [levelUpNotice, setLevelUpNotice] = useState(null);
   const [gameDeleteMode, setGameDeleteMode] = useState(false);
   const [selectedGameDeleteIds, setSelectedGameDeleteIds] = useState([]);
   const [characterDeleteMode, setCharacterDeleteMode] = useState(false);
@@ -1195,6 +1198,8 @@ export default function App() {
     setDmThinking(createEmptyDmThinking());
     setActionOptions({ actors: [] });
     setRewriteTarget(null);
+    setLevelUpCharacterId("");
+    setLevelUpNotice(null);
     setInput("");
     setReplyLengthMessage("");
     setSideTab("party");
@@ -2117,6 +2122,24 @@ export default function App() {
     await submitChatMessage(input, { clearInput: true });
   }
 
+  async function handleLevelUpSuccess(result) {
+    const gameId = activeGameId;
+    const lifecycleToken = gameLifecycleRef.current;
+    setLevelUpCharacterId("");
+    if (result?.summary) {
+      setLevelUpNotice({
+        summary: result.summary,
+        rollRecords: result.roll_records || [],
+      });
+    }
+    if (gameId && result?.game_state) {
+      await syncGame(gameId, result.game_state, {
+        lifecycleToken,
+        actionOptions: result.action_options,
+      });
+    }
+  }
+
   async function toggleCombatControl(characterId, controller) {
     const gameId = activeGameId;
     const lifecycleToken = gameLifecycleRef.current;
@@ -2357,6 +2380,17 @@ export default function App() {
           <div className="list-item error-banner" role="alert">
             {error}
           </div>
+        )}
+
+        {levelUpCharacterId && gameState?.characters?.[levelUpCharacterId] && (
+          <LevelUpModal
+            key={`${levelUpCharacterId}-${gameState.characters[levelUpCharacterId].level}`}
+            gameId={activeGameId}
+            character={gameState.characters[levelUpCharacterId]}
+            stateVersion={gameState.state_version || ""}
+            onClose={() => setLevelUpCharacterId("")}
+            onSuccess={handleLevelUpSuccess}
+          />
         )}
 
         {deleteRequest && (
@@ -5187,6 +5221,22 @@ export default function App() {
                 </div>
 
                 <div className="chat-composer-dock">
+                  {levelUpNotice && (
+                    <div className="level-up-notice-banner" role="status">
+                      <div className="level-up-notice-text">
+                        <IconSpark size={14} />
+                        <span>{levelUpNotice.summary}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-text"
+                        onClick={() => setLevelUpNotice(null)}
+                        aria-label="关闭升级提示"
+                      >
+                        知道了
+                      </button>
+                    </div>
+                  )}
                   {encounter?.active && !playerDecisionAvailable && !localActionsLocked && (
                     <div className="combat-continue-bar">
                       <span>当前轮到非玩家控制单位行动</span>
@@ -5918,6 +5968,11 @@ export default function App() {
                               primary={character.character_id === activeCharacterId}
                               onToggleControl={toggleCombatControl}
                               controlDisabled={isGameMutationBusy || localActionsLocked}
+                              onOpenLevelUp={(charId) => {
+                                setError("");
+                                setLevelUpCharacterId(charId);
+                              }}
+                              levelUpDisabled={isGameMutationBusy || localActionsLocked}
                               statusReady={statusProjectionCurrent}
                             />
                           ))}

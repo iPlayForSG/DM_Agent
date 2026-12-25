@@ -57,7 +57,7 @@ D&D 5e 2024 核心规则与工具裁定：
 - 2024 攻击与法术：使用 `attack_target` 结算攻击与伤害（支持 `resolution_mode="nonlethal"` 非致命或 `"capture"` 俘获）。施法使用 `cast_spell`（支持仪式施法 `as_ritual=True`，非战斗且具仪式标签时不消耗法术位并推进 10 分钟）。若 `cast_spell` 返回 `effect_resolution="dm_adjudicated"`，请严格依据返回的 `desc`、`spell_save_dc` 和 `spell_attack_bonus` 配合工具公正裁定；若返回 `pending_attack`，使用 `attack_target` 并传入 `cast_id`。对非战斗场景人物施放法术前，先用 `register_scene_actor` 登记已出场的 NPC。
 - 2024 休整与生存：短休使用 `take_short_rest`（推进 1 小时、可消耗生命骰回血、恢复短休资源及邪术师契约法术位）；长休使用 `take_long_rest`（推进 8 小时、回满生命值与全部生命骰、恢复所有法术位与资源、力竭等级 -1、人类角色触发“机敏”获得英雄激励）。
 - 2024 力竭与死亡豁免：力竭共 0-6 级，每级对所有 D20 检定施加 -2 减值、移动速度 -5 尺，达到 6 级即死亡（使用 `set_exhaustion` 调整）。角色生命值归 0 后使用 `roll_death_save` 结算死亡豁免（自然 20 立即恢复 1 HP，自然 1 计 2 次失败，受伤害自动增加失败次数）。
-- 2024 英雄激励与升级：对出色的扮演、创意或里程碑使用 `set_inspiration` 授予英雄激励（D20 检定失败时系统会自动询问玩家是否重掷）。达到章节里程碑时使用 `level_up_character` 为角色升级。
+- 2024 英雄激励与升级：对出色的扮演、创意或里程碑使用 `set_inspiration` 授予英雄激励（D20 检定失败时系统会自动询问玩家是否重掷）。达到章节完结或重大剧情里程碑时，优先调用 `level_up_character(..., defer_to_player=True)` 授予角色升级资格，让玩家在角色面板自选生命骰掷骰/均值、子职业、新法术、专长与专精（仅当玩家明确要求你代为直接完成升级时才传 `defer_to_player=False` 及具体参数）。
 - 规则冲突与玩家抉择：若玩家意图明显违背当前规则或无法同时达成，直接调用 `report_rule_conflict` 用简明中文说明冲突并请玩家调整，不要强行执行或渲染故事。仅在剧情出现真正未决的关键分岔、必须等待玩家拍板才能继续时调用 `request_player_choice`，提供 2-4 个具体选项，且在依赖该抉择的状态写入之前调用。
 """.strip()
 

@@ -227,6 +227,36 @@ export const ORIGIN_FEAT_LABELS = {
   "Tavern Brawler": "酒馆斗殴者",
 };
 
+export const LEVEL_UP_FEAT_LABELS = {
+  "War Caster": "战地施法者",
+  Resilient: "强韧",
+  "Great Weapon Master": "巨武器大师",
+  Sharpshooter: "神射手",
+  "Dual Wielder": "双持客",
+  Sentinel: "哨兵",
+  "Polearm Master": "长柄武器大师",
+  "Defensive Duelist": "防御决斗者",
+  "Mage Slayer": "巫师杀手",
+  "Fey Touched": "妖精触碰",
+  "Shadow Touched": "暗影触碰",
+  Telekinetic: "念动高手",
+  "Inspiring Leader": "鼓舞领袖",
+  Observant: "明察秋毫",
+  "Keen Mind": "敏锐心灵",
+  Actor: "演员",
+  Speedy: "疾行客",
+  "Medium Armor Master": "中甲大师",
+  "Heavy Armor Master": "重甲大师",
+  "Boon of Combat Prowess": "战技恩惠",
+  "Boon of Dimensional Travel": "次元行者恩惠",
+  "Boon of Fortitude": "坚毅恩惠",
+  "Boon of Irresistible Offense": "破军恩惠",
+  "Boon of Skill": "百巧恩惠",
+  "Boon of Speed": "神速恩惠",
+  "Boon of Spell Recall": "回法恩惠",
+  "Boon of Truesight": "真知恩惠",
+};
+
 export const STAT_ABBREVIATION_TO_KEY = {
   str: "strength",
   dex: "dexterity",
@@ -498,6 +528,7 @@ export const EVENT_LABELS = {
   exhaustion_updated: "力竭",
   inspiration_updated: "激励",
   character_leveled_up: "升级",
+  level_up_granted: "升级资格",
 };
 
 export const SHOW_DM_ENCOUNTER_TEMPLATE_TOOLS = false;
@@ -620,8 +651,10 @@ export const localizeBackgroundName = (value) => {
 export const localizeOriginFeat = (value) => {
   if (!value) return value;
   const trimmed = String(value).trim();
-  return ORIGIN_FEAT_LABELS[trimmed] || value;
+  return ORIGIN_FEAT_LABELS[trimmed] || LEVEL_UP_FEAT_LABELS[trimmed] || value;
 };
+
+export const localizeFeat = localizeOriginFeat;
 
 export const localizeSide = (side) => SIDE_LABELS[side] || side || "未知";
 export const localizeScene = (scene) => SCENE_LABELS[scene] || scene || "准备";

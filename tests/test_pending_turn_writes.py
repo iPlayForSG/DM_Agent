@@ -89,6 +89,7 @@ class PendingTurnWriteTests(unittest.TestCase):
             ("actions/cast-spell", {"caster_ref": self.hero, "spell_name": "Fire Bolt"}),
             ("actions/use-item", {"user_ref": self.hero, "item_name": "Test token"}),
             ("actions/use-feature", {"actor_ref": self.hero, "feature_name": "Second Wind"}),
+            (f"characters/{self.hero}/level-up", {"hp_method": "average"}),
         ]
         path = Path(self.storage._get_path(self.game_id))
         before = path.read_bytes()
@@ -116,6 +117,10 @@ class PendingTurnWriteTests(unittest.TestCase):
         self.assertFalse(options["local_actions_allowed"])
         self.assertIn("剧情选择", options["local_actions_block_reason"])
         self.assertEqual(self.client.get(self.prefix + "/traces").status_code, 200)
+        self.assertEqual(
+            self.client.post(self.prefix + f"/characters/{self.hero}/level-up-options", json={}).status_code,
+            200,
+        )
         self.assertEqual(path.read_bytes(), before)
 
     def test_resume_commits_staged_changes_then_local_actions_work(self):

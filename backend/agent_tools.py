@@ -2270,10 +2270,18 @@ class AgentToolService:
         subclass_id: str = "",
         ability_increases: Optional[List[str]] = None,
         reason: str = "",
+        defer_to_player: bool = False,
+        subclass_spell_variant: str = "",
+        feat_id: str = "",
+        feat_ability: str = "",
+        expertise_skills: Optional[List[str]] = None,
+        cantrips: Optional[List[str]] = None,
+        prepared_spells: Optional[List[str]] = None,
+        bonus_spells: Optional[List[str]] = None,
+        mystic_arcanum: Optional[Dict[str, str]] = None,
     ) -> AgentToolExecution:
-        from level_creation import options as level_options
-        from rest_rules import class_hit_die
         from chronicle import append_chronicle_entry
+        from level_up_engine import apply_character_level_up
 
         logic = GameLogic(state)
         character = logic.get_character(character_ref)
@@ -2282,119 +2290,65 @@ class AgentToolService:
         if character.level >= 20:
             return self._error(f"{character.name} 已达到最高等级 20 级。")
 
-        old_level = character.level
-        new_level = old_level + 1
-        old_hp_max = character.hp_max
-        old_con_mod = (character.stats.constitution - 10) // 2
+        if defer_to_player:
+            current_pending = int(character.pending_level_ups or 0)
+            if character.level + current_pending >= 20:
+                return self._error(f"{character.name} 已拥有足够的待领取升级资格（最高 20 级）。")
+            character.pending_level_ups = current_pending + 1
+            target_level = character.level + character.pending_level_ups
+            summary = f"{character.name} 获得里程碑升级资格（可在角色面板自定义升至 {target_level} 级）"
+            if reason:
+                summary += f" | {self.library.localize_game_terms(reason)}"
+            append_chronicle_entry(state, "milestone", f"{character.name} 获得升级资格", summary)
+            payload = {
+                "character_id": character.character_id,
+                "character_name": character.name,
+                "current_level": character.level,
+                "target_level": target_level,
+                "pending_level_ups": character.pending_level_ups,
+                "deferred_to_player": True,
+                "reason": reason,
+            }
+            return self._success(
+                tool_name="character.level_up",
+                summary=summary,
+                payload=payload,
+                event_type="level_up_granted",
+                content=reason,
+                state_patch={
+                    "characters": {character.character_id: {"pending_level_ups": character.pending_level_ups}},
+                    "campaign": {"chronicle_entries": list(state.campaign.chronicle_entries)},
+                },
+            )
 
-        preview = character.model_copy(deep=True)
-        preview.level = new_level
-        if subclass_id:
-            preview.subclass_id = subclass_id
-        if ability_increases:
-            preview.ability_increases[str(new_level)] = list(ability_increases)
+        try:
+            result = apply_character_level_up(
+                self.rules_catalog,
+                state,
+                character,
+                hp_method=hp_method,
+                subclass_id=subclass_id,
+                subclass_spell_variant=subclass_spell_variant,
+                advancement_mode="feat" if feat_id else "asi",
+                ability_increases=ability_increases,
+                feat_id=feat_id,
+                feat_ability=feat_ability,
+                expertise_skills=expertise_skills,
+                cantrips=cantrips,
+                prepared_spells=prepared_spells,
+                bonus_spells=bonus_spells,
+                mystic_arcanum=mystic_arcanum,
+                strict_choices=False,
+                consume_pending_token=True,
+                reason=reason,
+            )
+        except ValueError as exc:
+            return self._error(str(exc))
 
-        profile = None
-        if self.rules_catalog is not None:
-            try:
-                profile = level_options(self.rules_catalog, preview)
-            except ValueError:
-                profile = None
-
-        hit_die = int(profile["hit_die"]) if profile else (character.hit_die_size or class_hit_die(character.class_name))
-        new_con_mod = (int(profile["stats"]["constitution"]) - 10) // 2 if profile else old_con_mod
-        retro_con_hp = max(0, (new_con_mod - old_con_mod) * old_level)
-
-        if hp_method == "roll":
-            with dice_context(kind="healing", actor=character.name, label="升级生命骰", reason=f"升至 {new_level} 级"):
-                roll_val, detail = DiceRoller.roll(f"1d{hit_die}")
-            hp_gain = max(1, roll_val + new_con_mod) + retro_con_hp
-        else:
-            detail = f"固定均值 {hit_die // 2 + 1} + 体质修正 {new_con_mod:+d}"
-            hp_gain = max(1, (hit_die // 2 + 1) + new_con_mod) + retro_con_hp
-            if profile and int(profile["hp_max"]) > old_hp_max and (int(profile["hp_max"]) - old_hp_max) <= (hit_die + max(0, new_con_mod) + retro_con_hp + 2):
-                hp_gain = max(1, int(profile["hp_max"]) - old_hp_max)
-
-        character.level = new_level
-        character.hit_die_size = hit_die
-        character.hp_max = old_hp_max + hp_gain
-        character.hp_current = min(character.hp_max, character.hp_current + hp_gain)
-        prev_hd = old_level if character.hit_dice_remaining is None else int(character.hit_dice_remaining)
-        character.hit_dice_remaining = min(new_level, prev_hd + 1)
-
-        new_feature_names: List[str] = []
-        if profile:
-            character.stats = Stats(**profile["stats"])
-            character.subclass_id = preview.subclass_id
-            if profile.get("subclass_name"):
-                character.subclass_name = profile["subclass_name"]
-            if ability_increases:
-                character.ability_increases[str(new_level)] = list(ability_increases)
-            character.experience_points = max(character.experience_points, int(profile.get("experience_points") or 0))
-
-            # Update spell slots preserving spent counts
-            new_slots: Dict[str, SpellSlot] = {}
-            for lvl_key, total_val in (profile["class_config"].get("starting_spell_slots") or {}).items():
-                key = str(lvl_key)
-                prev_slot = character.spells.slots.get(key)
-                prev_used = int(prev_slot.used) if prev_slot else 0
-                new_slots[key] = SpellSlot(total=int(total_val), used=min(int(total_val), prev_used))
-            if new_slots:
-                character.spells.slots = new_slots
-            if profile.get("forced_cantrips"):
-                character.spells.cantrips = list(dict.fromkeys([*character.spells.cantrips, *profile["forced_cantrips"]]))
-            if profile.get("forced_spells"):
-                character.spells.prepared = list(dict.fromkeys([*character.spells.prepared, *profile["forced_spells"]]))
-
-            # Update class resources preserving spent amounts
-            for res_name, spec in (profile["class_config"].get("resources") or {}).items():
-                new_max = int(spec.get("max_value", 0))
-                if res_name in character.resources:
-                    existing = character.resources[res_name]
-                    spent = max(0, int(existing.max_value) - int(existing.current_value))
-                    existing.max_value = new_max
-                    existing.current_value = max(0, new_max - spent)
-                    if "short_rest_recovery" in spec:
-                        existing.short_rest_recovery = int(spec["short_rest_recovery"])
-                else:
-                    character.resources[res_name] = ResourcePool(**spec)
-
-            character.class_features = list(profile.get("features") or [])
-            new_feature_names = [
-                str(f.get("name_display") or f.get("name") or "")
-                for f in character.class_features
-                if int(f.get("level") or 0) == new_level
-            ]
-
-        logic._sync_combatant_from_character(character)
-        summary = (
-            f"{character.name} 升至 {new_level} 级（{character.class_name}）："
-            f"HP +{hp_gain}（{old_hp_max} -> {character.hp_max}），生命骰 {character.hit_dice_remaining}/{new_level}d{hit_die}"
-        )
-        if new_feature_names:
-            summary += f"，解锁特性：{', '.join(new_feature_names)}"
-        if reason:
-            summary += f" | {self.library.localize_game_terms(reason)}"
-        append_chronicle_entry(state, "milestone", f"{character.name} 升至 {new_level} 级", summary)
-
-        payload = {
-            "character_id": character.character_id,
-            "character_name": character.name,
-            "old_level": old_level,
-            "new_level": new_level,
-            "hp_gain": hp_gain,
-            "hp_detail": detail,
-            "hp_max": character.hp_max,
-            "hp_current": character.hp_current,
-            "hit_die_size": character.hit_die_size,
-            "hit_dice_remaining": character.hit_dice_remaining,
-            "new_features": new_feature_names,
-            "reason": reason,
-        }
         return self._success(
             tool_name="character.level_up",
-            summary=summary,
-            payload=payload,
+            summary=result["summary"],
+            payload=result,
             event_type="character_leveled_up",
             content=reason,
             state_patch={

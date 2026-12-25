@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import DescriptionTooltip from "../DescriptionTooltip";
 import { rollOutcomeLabel, rollSettlementLabel } from "../rollUi";
 import { SpellNames } from "./CharacterSheetDetail";
-import { IconD20, IconSwords } from "./Icons";
+import { IconD20, IconSpark, IconSwords } from "./Icons";
 import MarkdownBlock from "./MarkdownBlock";
 import {
   SHOW_DM_CONTROLS_IN_PLAYER_SESSION,
@@ -24,6 +24,7 @@ import {
   localizeDefeatState,
   localizeEquipmentType,
   localizeName,
+  localizeOriginFeat,
   localizeSide,
   localizeSkill,
   localizeStat,
@@ -33,6 +34,7 @@ import {
   SKILL_GLOSSARY,
   computeSkillModifier,
   getAbilityTooltip,
+  getFeatTooltip,
   getSkillTooltip,
   getTermTooltip,
   resolveSkillKey,
@@ -485,6 +487,8 @@ export function CharacterStatusCard({
   primary = false,
   onToggleControl,
   controlDisabled,
+  onOpenLevelUp,
+  levelUpDisabled = false,
   statusReady = true,
 }) {
   const [isOpen, setIsOpen] = useState(primary);
@@ -496,6 +500,10 @@ export function CharacterStatusCard({
   const cantrips = spells.cantrips || [];
   const prepared = spells.prepared || [];
   const slots = Object.entries(spells.slots || {}).filter(([, slot]) => Number(slot?.total ?? slot ?? 0) > 0);
+  const pendingLevelUps = Number(actor?.pending_level_ups ?? character?.pending_level_ups ?? 0);
+  const earnedFeats = actor?.feats?.length ? actor.feats : character?.feats || [];
+  const canLevelUpLevel = Number(character?.level || 1) < 20;
+  const inCombat = Boolean(encounter?.active);
   const skills = (
     actor?.skills ||
     Object.entries(character?.skill_proficiencies || {})
@@ -537,6 +545,21 @@ export function CharacterStatusCard({
             {character.class_name_display || localizeClassName(character.class_name)} · {character.level}级
           </span>
         </span>
+        {onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
+          <button
+            type="button"
+            className="party-level-up-badge"
+            disabled={levelUpDisabled || inCombat}
+            title={inCombat ? "战斗结束后可领取里程碑升级" : `领取升级并升至 ${Number(character.level || 1) + 1} 级`}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenLevelUp(character.character_id);
+            }}
+          >
+            <IconSpark size={12} /> 升级 → {Number(character.level || 1) + 1}级
+          </button>
+        )}
         {!primary && (
           <button
             type="button"
@@ -580,6 +603,28 @@ export function CharacterStatusCard({
             <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} /> {formatSigned(character.initiative_bonus)}
           </span>
         </div>
+        {onOpenLevelUp && canLevelUpLevel && (
+          <div className={`party-level-up-strip ${pendingLevelUps > 0 ? "has-token" : ""}`}>
+            <span className="party-level-up-copy">
+              {pendingLevelUps > 0
+                ? `拥有 ${pendingLevelUps} 次里程碑升级资格`
+                : `当前 ${character.level} 级 · 可手动执行升级`}
+            </span>
+            <button
+              type="button"
+              className={pendingLevelUps > 0 ? "btn-primary party-level-up-btn" : "mini-action party-level-up-btn"}
+              disabled={levelUpDisabled || inCombat}
+              title={inCombat ? "战斗进行中无法升级" : `打开 ${character.name} 的升级卷宗`}
+              onClick={() => onOpenLevelUp(character.character_id)}
+            >
+              {inCombat
+                ? "战后可升级"
+                : pendingLevelUps > 0
+                  ? `领取升至 ${Number(character.level || 1) + 1} 级`
+                  : `升至 ${Number(character.level || 1) + 1} 级`}
+            </button>
+          </div>
+        )}
         <div className="stats-hex compact">
           {STATS.map((stat) => {
             const score = stats[stat] ?? 10;
@@ -709,6 +754,26 @@ export function CharacterStatusCard({
               </div>
             )}
           </details>
+        )}
+        {(character.origin_feat || earnedFeats.length > 0) && (
+          <section className="sheet-section">
+            <h4>专长</h4>
+            <div className="timeline-content">
+              {[...(character.origin_feat ? [character.origin_feat] : []), ...earnedFeats].map((featName, idx) => {
+                const info = getFeatTooltip(featName);
+                return (
+                  <React.Fragment key={`${featName}-${idx}`}>
+                    {idx > 0 && "、"}
+                    <DescriptionTooltip
+                      label={info.label || localizeOriginFeat(featName)}
+                      metadata={info.metadata}
+                      description={info.description}
+                    />
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          </section>
         )}
         {classFeatures.length > 0 && (
           <details className="sheet-section">

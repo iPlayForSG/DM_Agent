@@ -2321,6 +2321,12 @@ class GameLogic:
                     extra_bits.append(f"Exhaustion Lv.{character.exhaustion_level} (-{2 * character.exhaustion_level} D20)")
                 if character.inspiration:
                     extra_bits.append("Heroic Inspiration: Available")
+                if int(character.pending_level_ups or 0) > 0:
+                    extra_bits.append(f"Pending Level-Ups: {character.pending_level_ups}")
+                if character.feats:
+                    extra_bits.append(
+                        "Feats: " + ", ".join(self._library.localize_game_terms(f) for f in character.feats)
+                    )
                 if character.defeat_state == "unconscious" and character.hp_current <= 0:
                     if character.is_stable:
                         extra_bits.append("Death Saves: Stable")

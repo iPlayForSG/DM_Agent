@@ -36,6 +36,7 @@ from models import (
     MonsterTemplate,
     PlayerGameSnapshot,
     SessionEvent,
+    ToolResult,
     TurnResult,
     stable_id,
 )
@@ -255,6 +256,26 @@ class LLMProfileSelectRequest(BaseModel):
 class ReplyLengthSettingsRequest(BaseModel):
     min_chars: int = 0
     max_chars: int = 0
+
+
+class LevelUpPreviewRequest(BaseModel):
+    subclass_id: str = ""
+    subclass_spell_variant: str = ""
+    advancement_mode: Literal["asi", "feat"] = "asi"
+    ability_increases: Optional[List[str]] = None
+    feat_id: str = ""
+    feat_ability: str = ""
+    expertise_skills: Optional[List[str]] = None
+    bonus_spells: Optional[List[str]] = None
+    mystic_arcanum: Optional[Dict[str, str]] = None
+
+
+class LevelUpCommitRequest(LevelUpPreviewRequest):
+    hp_method: Literal["average", "roll"] = "average"
+    cantrips: Optional[List[str]] = None
+    prepared_spells: Optional[List[str]] = None
+    reason: str = ""
+    state_version: str = ""
 
 
 # Small payload builders keep the route handlers mostly orchestration-only.
@@ -741,7 +762,7 @@ def _add_display_fields(value):
         display = spell.get("name", raw) if spell else library.localize_game_terms(raw)
         if display != raw:
             localized[f"{key}_display"] = display
-    for key in ("properties", "tags", "traits", "status_effects", "cantrips", "prepared"):
+    for key in ("properties", "tags", "traits", "status_effects", "cantrips", "prepared", "feats", "expertise_skills"):
         raw_values = value.get(key)
         if not isinstance(raw_values, list):
             continue
@@ -930,6 +951,10 @@ def action_options_payload(state: GameState):
                 "hit_dice_remaining": character.hit_dice_remaining,
                 "exhaustion_level": character.exhaustion_level,
                 "inspiration": character.inspiration,
+                "pending_level_ups": character.pending_level_ups,
+                "feats": list(character.feats or []),
+                "feats_display": [library.localize_game_terms(f) for f in (character.feats or [])],
+                "expertise_skills": list(character.expertise_skills or []),
                 "death_save_successes": character.death_save_successes,
                 "death_save_failures": character.death_save_failures,
                 "is_stable": character.is_stable,
@@ -1392,6 +1417,114 @@ async def update_combat_control(game_id: str, character_id: str, req: CombatCont
     state.combat_controllers[character_id] = req.controller
     game_storage.save_game(game_id, state)
     return {"game_state": state, "action_options": action_options_payload(state)}
+
+
+@app.post("/api/v1/games/{game_id}/characters/{character_id}/level-up-options")
+async def preview_character_level_up(
+    game_id: str,
+    character_id: str,
+    req: Optional[LevelUpPreviewRequest] = None,
+):
+    from level_up_engine import build_level_up_preview
+
+    state = _load_game_or_404(game_id)
+    character = state.characters.get(character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在。")
+    payload_req = req or LevelUpPreviewRequest()
+    try:
+        preview = build_level_up_preview(
+            rule_catalog,
+            character,
+            subclass_id=payload_req.subclass_id,
+            subclass_spell_variant=payload_req.subclass_spell_variant,
+            advancement_mode=payload_req.advancement_mode,
+            ability_increases=payload_req.ability_increases,
+            feat_id=payload_req.feat_id,
+            feat_ability=payload_req.feat_ability,
+            expertise_skills=payload_req.expertise_skills,
+            bonus_spells=payload_req.bonus_spells,
+            mystic_arcanum=payload_req.mystic_arcanum,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _add_display_fields(preview)
+
+
+@app.post("/api/v1/games/{game_id}/characters/{character_id}/level-up")
+async def commit_character_level_up(
+    game_id: str,
+    character_id: str,
+    req: LevelUpCommitRequest,
+):
+    from level_up_engine import apply_character_level_up
+
+    state = _load_mutable_game_or_404(game_id)
+    character = state.characters.get(character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在。")
+    if state.encounter and state.encounter.active:
+        raise HTTPException(status_code=400, detail="战斗进行中无法升级，请待脱离战斗后再完成角色升级。")
+    if req.state_version and req.state_version != state.state_version:
+        raise HTTPException(status_code=409, detail="游戏状态已变化，请刷新后重试。")
+
+    try:
+        with capture_rolls() as capture:
+            result = apply_character_level_up(
+                rule_catalog,
+                state,
+                character,
+                hp_method=req.hp_method,
+                subclass_id=req.subclass_id,
+                subclass_spell_variant=req.subclass_spell_variant,
+                advancement_mode=req.advancement_mode,
+                ability_increases=req.ability_increases,
+                feat_id=req.feat_id,
+                feat_ability=req.feat_ability,
+                expertise_skills=req.expertise_skills,
+                cantrips=req.cantrips,
+                prepared_spells=req.prepared_spells,
+                bonus_spells=req.bonus_spells,
+                mystic_arcanum=req.mystic_arcanum,
+                strict_choices=True,
+                consume_pending_token=True,
+                reason=req.reason,
+            )
+            settled_rolls = settle_rolls(capture.records, "completed")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    event = SessionEvent(
+        type="character_leveled_up",
+        summary=result["summary"],
+        content=req.reason,
+        payload=result,
+    )
+    tool_result = ToolResult(
+        tool_name="character.level_up",
+        summary=result["summary"],
+        payload=result,
+    )
+    state.timeline.append(event)
+    state.latest_tool_results.append(tool_result)
+    state.chat_history.append(
+        ChatMessage(
+            role="system",
+            content=result["summary"],
+            kind="tool_result",
+            roll_records=settled_rolls,
+            roll_records_recorded=bool(settled_rolls),
+        )
+    )
+    game_storage.save_game(game_id, state)
+    return {
+        "status": "leveled_up",
+        "summary": result["summary"],
+        "level_up": result,
+        "roll_records": [record.model_dump(mode="json") for record in settled_rolls],
+        "game_state": state,
+        "action_options": action_options_payload(state),
+    }
 
 
 @app.post("/api/v1/games/{game_id}/reply-length")

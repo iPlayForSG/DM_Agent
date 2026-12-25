@@ -930,13 +930,19 @@ export function getAbilityTooltip(rawStat, { score = null, proficientSave = fals
 export function getOriginFeatTooltip(rawFeat) {
   if (!rawFeat) return { label: "", description: "", metadata: [] };
   const trimmed = String(rawFeat).trim();
-  const entry = _ORIGIN_FEAT_BY_LOOKUP[trimmed] || _ORIGIN_FEAT_BY_LOOKUP[normalizeLookupKey(trimmed)];
+  const entry =
+    _ORIGIN_FEAT_BY_LOOKUP[trimmed] ||
+    _ORIGIN_FEAT_BY_LOOKUP[normalizeLookupKey(trimmed)] ||
+    _LEVEL_UP_FEAT_BY_LOOKUP[trimmed] ||
+    _LEVEL_UP_FEAT_BY_LOOKUP[normalizeLookupKey(trimmed)];
   return {
     label: entry?.label || localizeOriginFeat(trimmed),
-    metadata: entry ? ["D&D 2024 起源专长"] : [],
+    metadata: entry ? [entry.categoryLabel || "D&D 2024 起源专长"] : [],
     description: entry?.description || "",
   };
 }
+
+export const getFeatTooltip = getOriginFeatTooltip;
 
 export function getSpeciesTooltip(rawSpecies, catalogSpecies = null) {
   if (!rawSpecies) return { label: "", description: "", metadata: [] };
@@ -1061,11 +1067,13 @@ export function getTermTooltip(term, customLabel = "") {
     _TERM_BY_LOOKUP[normalizeLookupKey(trimmed)] ||
     _WEAPON_PROP_BY_LOOKUP[trimmed] ||
     _SPECIES_TRAIT_BY_LOOKUP[trimmed] ||
-    _ORIGIN_FEAT_BY_LOOKUP[trimmed];
+    _ORIGIN_FEAT_BY_LOOKUP[trimmed] ||
+    _LEVEL_UP_FEAT_BY_LOOKUP[trimmed] ||
+    _LEVEL_UP_FEAT_BY_LOOKUP[normalizeLookupKey(trimmed)];
   if (entry) {
     return {
       label: customLabel || entry.label || trimmed,
-      metadata: ["D&D 2024 规则术语"],
+      metadata: [entry.categoryLabel || "D&D 2024 规则术语"],
       description: entry.description || "",
     };
   }
@@ -1076,5 +1084,178 @@ export function getTermTooltip(term, customLabel = "") {
   }
   return { label: customLabel || trimmed, metadata: [], description: "" };
 }
+
+export const LEVEL_UP_FEAT_GLOSSARY = {
+  "War Caster": {
+    label: "战地施法者",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 战地施法者（4级+，需施法能力）**\n\n- **属性提升**：智力、感知或魅力 +1（上限20）。\n- **专注大师**：因受伤害而进行维持法术**专注**的体质豁免时具有**优势**。\n- **持盾施法**：双手持握武器或盾牌时仍可执行法术的姿势成分。\n- **反应施法**：敌人离开你的触及触发借机攻击时，你可用**反应**改为对其施展一道施法时间为1动作且仅以该生物为目标的法术。",
+  },
+  Resilient: {
+    label: "强韧",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 强韧（4级+）**\n\n- **属性提升**：选择一项你尚未具备豁免熟练的属性，该属性 +1（上限20）。\n- **豁免熟练**：你立即获得该属性的**豁免检定**熟练。",
+  },
+  "Great Weapon Master": {
+    label: "巨武器大师",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 巨武器大师（4级+）**\n\n- **属性提升**：力量 +1（上限20）。\n- **重武精通**：在自己回合执行攻击动作并以具有**重型**词条的武器命中时，额外造成等同你**熟练加值**的伤害。\n- **顺势斩**：当你用近战武器打出**重击**或将生物降至0生命值时，可立即用**附赠动作**再发动一次近战武器攻击。",
+  },
+  Sharpshooter: {
+    label: "神射手",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 神射手（4级+）**\n\n- **属性提升**：敏捷 +1（上限20）。\n- **无视掩护**：你的远程武器攻击无视**半掩护**与**四分之三掩护**。\n- **近身与超距射击**：在未失能敌人5尺内进行远程攻击不承受劣势，且攻击常规射程以外、最大射程以内的目标也不承受劣势。",
+  },
+  "Dual Wielder": {
+    label: "双持客",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 双持客（4级+）**\n\n- **属性提升**：力量或敏捷 +1（上限20）。\n- **强化双持**：当你持**轻型**武器发动攻击后，可用**附赠动作**以另一手任意不具双手词条的近战武器发动一次额外攻击（不加正属性调整值至伤害，除非为负）。\n- **疾速拔剑**：每次原本只能拔出或收起一把武器时，你可同时拔出或收起两把非双手武器。",
+  },
+  Sentinel: {
+    label: "哨兵",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 哨兵（4级+）**\n\n- **属性提升**：力量或敏捷 +1（上限20）。\n- **寸步难行**：你的借机攻击命中生物时，该生物在本回合余下时间内移动速度变为 0。\n- **护卫反击**：5尺内生物执行**撤离**动作，或攻击除你以外的目标时，你可用**反应**对其发动一次近战攻击。",
+  },
+  "Polearm Master": {
+    label: "长柄武器大师",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 长柄武器大师（4级+）**\n\n- **属性提升**：力量或敏捷 +1（上限20）。\n- **柄端追击**：使用长棍、长矛、长柄刃、斩马刀或长枪执行攻击动作后，可用**附赠动作**以武器柄端发动近战攻击（1d4 钝击伤害）。\n- **迎击刺杀**：当敌人进入你所持上述长柄武器的触及范围时，你可用**反应**对其发动一次近战攻击。",
+  },
+  "Defensive Duelist": {
+    label: "防御决斗者",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 防御决斗者（4级+）**\n\n- **属性提升**：敏捷 +1（上限20）。\n- **招架卸力**：当你持握**灵巧**近战武器并被近战攻击命中时，可用**反应**将你的**熟练加值**加入对抗近战攻击的护甲等级（AC），持续至你的下回合开始（有可能令本次攻击改为失手）。",
+  },
+  "Mage Slayer": {
+    label: "巫师杀手",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 巫师杀手（4级+）**\n\n- **属性提升**：力量或敏捷 +1（上限20）。\n- **破法者**：当你对正在维持法术**专注**的生物造成伤害时，该生物因此进行的体质豁免承受**劣势**。\n- **心智壁垒**：当你在智力、感知或魅力豁免中失败时，可选择改为直接成功（每次短休或长休后恢复1次使用机会）。",
+  },
+  "Fey Touched": {
+    label: "妖精触碰",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 妖精触碰（4级+）**\n\n- **属性提升**：智力、感知或魅力 +1（上限20）。\n- **妖精秘法**：立即习得并始终准备二环法术《**迷踪步**》（并可在冒险中与 DM 协定一道一环预言或惑控法术）；每次长休可不消耗法术位免费施展一次，也可用法术位正常施展。",
+  },
+  "Shadow Touched": {
+    label: "暗影触碰",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 暗影触碰（4级+）**\n\n- **属性提升**：智力、感知或魅力 +1（上限20）。\n- **暗影秘法**：立即习得并始终准备二环法术《**隐形术**》（并可在冒险中与 DM 协定一道一环幻术或死灵法术）；每次长休可不消耗法术位免费施展一次，也可用法术位正常施展。",
+  },
+  Telekinetic: {
+    label: "念动高手",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 念动高手（4级+）**\n\n- **属性提升**：智力、感知或魅力 +1（上限20）。\n- **无形之手**：自动习得戏法《**法师之手**》（无需言语与姿势成分且手掌隐形，若原本已会则距离增加30尺）。\n- **念力推拉**：可用**附赠动作**迫使30尺内一名可见生物进行力量豁免，失败则被你沿直线推开或拉近5尺。",
+  },
+  "Inspiring Leader": {
+    label: "鼓舞领袖",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 鼓舞领袖（4级+）**\n\n- **属性提升**：感知或魅力 +1（上限20）。\n- **战前激励**：每次完成**短休**或**长休**时，你可发表演说或奏乐鼓舞至多6名盟友（含你自己），每人获得等同“你的角色等级 + 所选属性调整值”点**临时生命值**。",
+  },
+  Observant: {
+    label: "明察秋毫",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 明察秋毫（4级+）**\n\n- **属性提升**：智力或感知 +1（上限20）。\n- **敏锐洞察**：自动强化你的**察觉**（或**洞悉**）——若未熟练则获得熟练，若已熟练则升级为**专精**。\n- **快速搜索**：你可以用**附赠动作**执行**搜索**动作。",
+  },
+  "Keen Mind": {
+    label: "敏锐心灵",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 敏锐心灵（4级+）**\n\n- **属性提升**：智力 +1（上限20）。\n- **渊博学识**：自动强化一项学识调查技能（调查、奥秘、历史、自然或宗教）——若已熟练则升级为**专精**，否则获得熟练。\n- **快速研究**：你可以用**附赠动作**执行**研究**动作。",
+  },
+  Actor: {
+    label: "演员",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 演员（4级+）**\n\n- **属性提升**：魅力 +1（上限20）。\n- **千面伪装**：假扮他人身份时进行的魅力（**欺瞒**与**表演**）检定具有**优势**。\n- **拟声**：能够惟妙惟肖地模仿听过的他人嗓音或野兽声响。",
+  },
+  Speedy: {
+    label: "疾行客",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 疾行客（4级+）**\n\n- **属性提升**：敏捷或体质 +1（上限20）。\n- **健步如飞**：你的移动速度永久提升 **10 尺**。\n- **灵巧穿行**：执行疾走动作时穿过困难地形不消耗额外移动力，且针对你的借机攻击检定具有**劣势**。",
+  },
+  "Medium Armor Master": {
+    label: "中甲大师",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 中甲大师（4级+）**\n\n- **属性提升**：力量或敏捷 +1（上限20）。\n- **灵巧披甲**：穿戴中型护甲且敏捷达到16或更高时，中甲计算护甲等级（AC）的敏捷调整值上限从 +2 提升为 **+3**。",
+  },
+  "Heavy Armor Master": {
+    label: "重甲大师",
+    categoryLabel: "D&D 2024 通用专长",
+    description:
+      "**通用专长 · 重甲大师（4级+）**\n\n- **属性提升**：力量或体质 +1（上限20）。\n- **钢铁壁垒**：穿戴重型护甲被攻击命中时，你受到的任何钝击、穿刺与挥砍伤害减免等同你**熟练加值**的数值。",
+  },
+  "Boon of Combat Prowess": {
+    label: "战技恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 战技恩惠（19级+）**\n\n- **属性突破**：任选一项属性 +1（上限突破至 **30**）。\n- **必中之击**：当你发动攻击检定失手时，可选择将其直接改为命中（一旦使用，在你的下个回合开始时自动恢复）。",
+  },
+  "Boon of Dimensional Travel": {
+    label: "次元行者恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 次元行者恩惠（19级+）**\n\n- **属性突破**：任选一项属性 +1（上限突破至 **30**）。\n- **瞬步闪现**：每当你执行**攻击**动作或**魔法**动作后，可立即传送至多 30 尺至你可见的一处未占据空间。",
+  },
+  "Boon of Fortitude": {
+    label: "坚毅恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 坚毅恩惠（19级+）**\n\n- **属性突破**：任选一项属性 +1（上限突破至 **30**）。\n- **不朽体魄**：你的生命值上限立即额外增加 **40 点**；且每回合你首次恢复生命值时，额外多恢复等同你体质调整值的生命值。",
+  },
+  "Boon of Irresistible Offense": {
+    label: "破军恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 破军恩惠（19级+）**\n\n- **属性突破**：力量或敏捷 +1（上限突破至 **30**）。\n- **无视抗性**：你造成的钝击、穿刺与挥砍伤害无视目标的伤害抗性；且攻击检定投出自然20时，额外造成等同所选属性分值的伤害。",
+  },
+  "Boon of Skill": {
+    label: "百巧恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 百巧恩惠（19级+）**\n\n- **属性突破**：任选一项属性 +1（上限突破至 **30**）。\n- **全知全能**：你立即获得全部 **18 项技能**的熟练，并将其中一项技能升级为**专精**。",
+  },
+  "Boon of Speed": {
+    label: "神速恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 神速恩惠（19级+）**\n\n- **属性突破**：任选一项属性 +1（上限突破至 **30**）。\n- **疾风步**：你的移动速度永久提升 **30 尺**，且可用**附赠动作**执行撤离并同时解除自身的受擒或束缚状态。",
+  },
+  "Boon of Spell Recall": {
+    label: "回法恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 回法恩惠（19级+，需施法能力）**\n\n- **属性突破**：智力、感知或魅力 +1（上限突破至 **30**）。\n- **法术回响**：当你用 1 至 4 环法术位施展法术时投 1d4，若掷出数值等于所耗法术位的环阶，该法术位不会被消耗。",
+  },
+  "Boon of Truesight": {
+    label: "真知恩惠",
+    categoryLabel: "D&D 2024 传奇恩惠专长",
+    description:
+      "**传奇恩惠专长 · 真知恩惠（19级+）**\n\n- **属性突破**：任选一项属性 +1（上限突破至 **30**）。\n- **真实视觉**：你获得 60 尺范围的**真实视觉**，可看穿魔法黑暗、隐形生物、视觉幻象与变形生物的原形。",
+  },
+};
+
+const _LEVEL_UP_FEAT_BY_LOOKUP = Object.fromEntries(
+  Object.entries(LEVEL_UP_FEAT_GLOSSARY).flatMap(([en, entry]) => [
+    [en, entry],
+    [normalizeLookupKey(en), entry],
+    [entry.label, entry],
+  ]),
+);
 
 export { SKILL_LABELS };

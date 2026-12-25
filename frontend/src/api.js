@@ -173,6 +173,20 @@ export async function updateCombatControl(gameId, characterId, controller, state
   });
 }
 
+export async function previewCharacterLevelUp(gameId, characterId, payload = {}) {
+  return request(`/games/${encodeURIComponent(gameId)}/characters/${encodeURIComponent(characterId)}/level-up-options`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function commitCharacterLevelUp(gameId, characterId, payload = {}) {
+  return request(`/games/${encodeURIComponent(gameId)}/characters/${encodeURIComponent(characterId)}/level-up`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function loadGame(gameId) {
   return request(`/games/${encodeURIComponent(gameId)}`);
 }

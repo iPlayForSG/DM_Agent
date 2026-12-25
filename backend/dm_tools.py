@@ -400,9 +400,21 @@ class SetInspirationArgs(BaseModel):
 
 class LevelUpCharacterArgs(BaseModel):
     character_ref: str
+    defer_to_player: bool = Field(
+        default=False,
+        description="True 时授予角色 1 次待领取升级资格（pending_level_ups+1），让玩家在升级向导弹窗中自选生命骰、子职、法术与专长；False 时由 DM 直接按参数结算升级。",
+    )
     hp_method: Literal["average", "roll"] = Field(default="average", description="average 取均值，roll 掷生命骰。")
     subclass_id: str = Field(default="")
+    subclass_spell_variant: str = Field(default="")
     ability_increases: Optional[List[str]] = None
+    feat_id: str = Field(default="", description="ASI 等级可选通用专长或 19 级传奇恩惠 ID（与 ability_increases 二选一）。")
+    feat_ability: str = Field(default="", description="所选专长附带 +1 的属性英文名。")
+    expertise_skills: Optional[List[str]] = None
+    cantrips: Optional[List[str]] = None
+    prepared_spells: Optional[List[str]] = None
+    bonus_spells: Optional[List[str]] = None
+    mystic_arcanum: Optional[Dict[str, str]] = None
     reason: str = Field(default="")
 
 
@@ -471,7 +483,11 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     "roll_death_save": ToolSpec("roll_death_save", "为 0 HP 角色结算 2024 死亡豁免。", RollDeathSaveArgs),
     "set_exhaustion": ToolSpec("set_exhaustion", "设置或调整目标的 2024 力竭等级（0-6）。", SetExhaustionArgs),
     "set_inspiration": ToolSpec("set_inspiration", "授予或移除角色的 2024 英雄激励。", SetInspirationArgs),
-    "level_up_character": ToolSpec("level_up_character", "在里程碑节点为角色提升 1 级并更新生命、生命骰、法术位、资源与职业特性。", LevelUpCharacterArgs),
+    "level_up_character": ToolSpec(
+        "level_up_character",
+        "在里程碑节点授予角色待领取升级资格（defer_to_player=True，推荐）或直接为角色提升 1 级并更新生命、子职、专长、法术位、资源与特性。",
+        LevelUpCharacterArgs,
+    ),
 }
 
 
