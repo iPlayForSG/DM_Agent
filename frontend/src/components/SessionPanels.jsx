@@ -58,7 +58,16 @@ export function RollLedger({ records = [], recorded = true }) {
           <IconD20 size={14} />
           <span>本轮骰点</span>
         </span>
-        <small>{recorded ? `${records.length} 次${hidden ? ` · 含 ${hidden} 次暗骰` : ""}` : "未记录"}</small>
+        {recorded ? (
+          <>
+            <small className="roll-ledger-collapsed-hint">展开查看</small>
+            <small className="roll-ledger-open-count">
+              {`${records.length} 次${hidden ? ` · 含 ${hidden} 次暗骰` : ""}`}
+            </small>
+          </>
+        ) : (
+          <small>未记录</small>
+        )}
       </summary>
       {records.length === 0 ? (
         <p className="roll-empty">{recorded ? "本轮没有执行掷骰。" : "此回合没有保存逐次骰点记录。"}</p>

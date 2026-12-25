@@ -2649,6 +2649,14 @@ button[class^="btn-"] {
   font-weight: 500;
 }
 
+.turn-roll-ledger:not([open]) > summary .roll-ledger-open-count {
+  display: none;
+}
+
+.turn-roll-ledger[open] > summary .roll-ledger-collapsed-hint {
+  display: none;
+}
+
 .roll-record-list {
   margin: 0;
   padding: 0 14px 10px 30px;
