@@ -273,6 +273,7 @@
       "id": "inflict_wounds",
       "names": [
         "Inflict Wounds",
+        "致伤术",
         "造成伤口"
       ],
       "save": "constitution",

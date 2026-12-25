@@ -902,7 +902,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
         "id": "priests_pack",
         "name": "Priest's Pack",
         "type": "pack",
-        "cost_gp": 19,
+        "cost_gp": 33,
         "description": "祭司套组包含：背包、毯子1条、圣水1瓶、油灯1盏、口粮7天份、法袍1件与火绒盒1个。",
     },
     {

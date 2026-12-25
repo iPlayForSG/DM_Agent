@@ -227,6 +227,217 @@ LEVEL_UP_FEATS: List[Dict[str, Any]] = [
         "description": "力量或体质 +1（上限20）。穿戴重型护甲被攻击命中时，你受到的任何钝击、穿刺与挥砍伤害减免等同你熟练加值的数值。",
     },
     {
+        "id": "Athlete",
+        "name": "Athlete",
+        "name_display": "运动精英",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。获得等同移动速度的攀爬速度；倒地时仅需消耗5尺移动力即可起身；助跑仅需移动5尺即可起跳。",
+    },
+    {
+        "id": "Charger",
+        "name": "Charger",
+        "name_display": "冲锋手",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。执行疾走动作时额外获得10尺移动；直线向目标移动至少10尺后立即近战命中时，可选择额外造成1d8伤害或将目标推离10尺（每回合一次）。",
+    },
+    {
+        "id": "Chef",
+        "name": "Chef",
+        "name_display": "大厨",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["constitution", "wisdom"],
+        "description": "体质或感知 +1（上限20）。获得厨师工具熟练；短休烹调餐食令消耗生命骰回血的伙伴额外恢复1d8生命；长休或1小时可制作等同熟练加值份零嘴（附赠动作食用获得等同熟练加值点临时生命）。",
+    },
+    {
+        "id": "Crossbow Expert",
+        "name": "Crossbow Expert",
+        "name_display": "强弩专家",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["dexterity"],
+        "description": "敏捷 +1（上限20）。你持用弩时无视装填词条且无需空手也能装填弹药；在未失能敌人5尺内以弩射击不承受劣势；双持轻型弩发动副手额外攻击时可将正敏捷调整值加入伤害。",
+    },
+    {
+        "id": "Crusher",
+        "name": "Crusher",
+        "name_display": "粉碎者",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "constitution"],
+        "description": "力量或体质 +1（上限20）。每回合一次造成钝击伤害时可将体型不超过自身大一级的目标推向5尺内未占据空间；你对生物打出钝击重击后，直至你下回合开始前针对该生物的攻击检定均具优势。",
+    },
+    {
+        "id": "Durable",
+        "name": "Durable",
+        "name_display": "耐性",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["constitution"],
+        "description": "体质 +1（上限20）。你进行的死亡豁免检定具有优势；且你可以用附赠动作消耗1枚生命骰立即掷骰恢复相应生命值。",
+    },
+    {
+        "id": "Elemental Adept",
+        "name": "Elemental Adept",
+        "name_display": "元素掌控",
+        "category": "general",
+        "min_level": 4,
+        "requires_spellcasting": True,
+        "ability_options": ["intelligence", "wisdom", "charisma"],
+        "description": "智力、感知或魅力 +1（上限20）。从强酸、寒冷、火焰、闪电或雷鸣中选择一种伤害类型：你施展的法术无视该类型的伤害抗性，且投掷该类型法术伤害骰掷出1时均视作2。",
+    },
+    {
+        "id": "Grappler",
+        "name": "Grappler",
+        "name_display": "擒抱者",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。每回合一次在攻击动作中以徒手打击命中体型不超过大一级的目标时，可同时造成徒手伤害并尝试擒抱；你对被你擒抱的目标攻击具有优势，且拖拽体型不大于你的受擒目标时不消耗额外移动力。",
+    },
+    {
+        "id": "Heavily Armored",
+        "name": "Heavily Armored",
+        "name_display": "重甲运用",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "constitution"],
+        "description": "力量或体质 +1（上限20）。你获得重型护甲受训（需先具备中型护甲受训）。",
+    },
+    {
+        "id": "Lightly Armored",
+        "name": "Lightly Armored",
+        "name_display": "轻甲运用",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。你获得轻型护甲与盾牌受训。",
+    },
+    {
+        "id": "Moderately Armored",
+        "name": "Moderately Armored",
+        "name_display": "中甲运用",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。你获得中型护甲受训（需先具备轻型护甲受训）。",
+    },
+    {
+        "id": "Martial Weapon Training",
+        "name": "Martial Weapon Training",
+        "name_display": "军用武器训练",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。你获得全部军用武器的熟练。",
+    },
+    {
+        "id": "Mounted Combatant",
+        "name": "Mounted Combatant",
+        "name_display": "骑乘战斗",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity", "wisdom"],
+        "description": "力量、敏捷或感知 +1（上限20）。骑乘时对体型小于坐骑且未骑乘的目标近战攻击具有优势；坐骑面对减半敏捷豁免时成功无伤、失败减半；你可用反应代替坐骑承受针对坐骑的攻击。",
+    },
+    {
+        "id": "Piercer",
+        "name": "Piercer",
+        "name_display": "穿刺者",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。每回合一次以攻击造成穿刺伤害时可重掷其中一枚伤害骰；你对生物打出穿刺重击时可额外多掷一枚该伤害骰计入总伤害。",
+    },
+    {
+        "id": "Poisoner",
+        "name": "Poisoner",
+        "name_display": "毒师",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["dexterity", "intelligence"],
+        "description": "敏捷或智力 +1（上限20）。获得毒药工具熟练，你造成的毒素伤害无视毒素抗性；耗时1小时与50金币材料可调配等同熟练加值剂强效毒药（附赠动作涂抹，命中迫使体质豁免否则受2d8毒素伤害并中毒）。",
+    },
+    {
+        "id": "Ritual Caster",
+        "name": "Ritual Caster",
+        "name_display": "仪式施法者",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["intelligence", "wisdom", "charisma"],
+        "description": "智力、感知或魅力 +1（上限20）。自动准备数量等于你熟练加值的一环仪式法术（随熟练加值成长可增选）；每次长休一次，你可以法术原本施法时间而非额外10分钟快速施展其中一道仪式法术。",
+    },
+    {
+        "id": "Shield Master",
+        "name": "Shield Master",
+        "name_display": "盾牌大师",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength"],
+        "description": "力量 +1（上限20）。持盾在攻击动作中近战命中5尺内生物后可立即顺势盾击（力量豁免失败则被推离5尺或倒地）；面对成功减半的敏捷豁免成功时可用反应举盾免受全部伤害。",
+    },
+    {
+        "id": "Skill Expert",
+        "name": "Skill Expert",
+        "name_display": "技艺专家",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": list(ABILITIES),
+        "upgrade_one_skill": list(ALL_18_SKILLS),
+        "description": "任选一项属性 +1（上限20）。自动强化你的技能造诣（优先将一项已熟练技能升级为专精，或获得一项新技能熟练）。",
+    },
+    {
+        "id": "Skulker",
+        "name": "Skulker",
+        "name_display": "隐伏者",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["dexterity"],
+        "description": "敏捷 +1（上限20）。获得10尺盲视；在战斗中执行躲藏动作时的隐匿检定具有优势；且你处于躲藏状态发动攻击检定若失手，不会暴露自身位置。",
+    },
+    {
+        "id": "Slasher",
+        "name": "Slasher",
+        "name_display": "劈砍者",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。每回合一次以攻击对生物造成挥砍伤害时令其速度减少10尺至你下回合开始；你对生物打出挥砍重击后，直至你下回合开始前该生物的所有攻击检定承受劣势。",
+    },
+    {
+        "id": "Spell Sniper",
+        "name": "Spell Sniper",
+        "name_display": "法术射手",
+        "category": "general",
+        "min_level": 4,
+        "requires_spellcasting": True,
+        "ability_options": ["intelligence", "wisdom", "charisma"],
+        "description": "智力、感知或魅力 +1（上限20）。你的法术攻击无视半掩护与四分之三掩护；紧邻未失能敌人5尺内进行远程法术攻击不承受劣势；且距离至少10尺并需攻击检定的法术施法距离增加60尺。",
+    },
+    {
+        "id": "Telepathic",
+        "name": "Telepathic",
+        "name_display": "心灵感应",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["intelligence", "wisdom", "charisma"],
+        "bonus_spells_granted": ["Detect Thoughts"],
+        "description": "智力、感知或魅力 +1（上限20）。可向60尺内可见且通晓至少一门语言的生物进行心灵传音；自动习得并始终准备《侦测思想》（无需法术成分，每长休可不耗法术位免费施展一次）。",
+    },
+    {
+        "id": "Weapon Master",
+        "name": "Weapon Master",
+        "name_display": "武器大师",
+        "category": "general",
+        "min_level": 4,
+        "ability_options": ["strength", "dexterity"],
+        "description": "力量或敏捷 +1（上限20）。选择一种你已具备熟练的简易或军用武器解锁其武器精通词条；每次完成长休时可更换所选武器种类。",
+    },
+    {
         "id": "Tough",
         "name": "Tough",
         "name_display": "坚韧",
@@ -321,6 +532,42 @@ LEVEL_UP_FEATS: List[Dict[str, Any]] = [
         "ability_options": list(ABILITIES),
         "description": "传奇恩惠 · 任选一项属性 +1（上限30）。你获得 60 尺范围的真实视觉。",
     },
+    {
+        "id": "Boon of Energy Resistance",
+        "name": "Boon of Energy Resistance",
+        "name_display": "能量抗性恩惠",
+        "category": "epic_boon",
+        "min_level": 19,
+        "ability_options": list(ABILITIES),
+        "description": "传奇恩惠 · 任选一项属性 +1（上限30）。自选两种元素/能量伤害获得抗性（长休可更换）；受到所选类型伤害时可用反应将2d12+体质调整值的同类型伤害重导给60尺内另一可见生物（敏捷豁免）。",
+    },
+    {
+        "id": "Boon of Fate",
+        "name": "Boon of Fate",
+        "name_display": "扭曲命运恩惠",
+        "category": "epic_boon",
+        "min_level": 19,
+        "ability_options": list(ABILITIES),
+        "description": "传奇恩惠 · 任选一项属性 +1（上限30）。当你或60尺内另一生物进行D20检定后，可投掷2d4将结果作为加值或减值附加于该检定（掷先攻、短休或长休后恢复）。",
+    },
+    {
+        "id": "Boon of Recovery",
+        "name": "Boon of Recovery",
+        "name_display": "强力恢复恩惠",
+        "category": "epic_boon",
+        "min_level": 19,
+        "ability_options": list(ABILITIES),
+        "description": "传奇恩惠 · 任选一项属性 +1（上限30）。生命值将降至0时可改为锁1血并立即恢复生命上限一半（每长休一次）；此外获得10枚d10治疗池，可用附赠动作消耗任意枚恢复生命（长休全恢复）。",
+    },
+    {
+        "id": "Boon of the Night Spirit",
+        "name": "Boon of the Night Spirit",
+        "name_display": "暗夜精魂恩惠",
+        "category": "epic_boon",
+        "min_level": 19,
+        "ability_options": list(ABILITIES),
+        "description": "传奇恩惠 · 任选一项属性 +1（上限30）。身处微光或黑暗中时，你具有除心灵与光耀外一切伤害的抗性，且可用附赠动作进入隐形状态（执行动作、附赠动作或反应后结束）。",
+    },
 ]
 
 _FEAT_BY_ID = {
@@ -328,6 +575,10 @@ _FEAT_BY_ID = {
     for entry in LEVEL_UP_FEATS
 }
 _FEAT_BY_ID.update({entry["name_display"]: entry for entry in LEVEL_UP_FEATS})
+if "fey touched" in _FEAT_BY_ID:
+    _FEAT_BY_ID["fey-touched"] = _FEAT_BY_ID["fey touched"]
+if "shadow touched" in _FEAT_BY_ID:
+    _FEAT_BY_ID["shadow-touched"] = _FEAT_BY_ID["shadow touched"]
 
 
 def lookup_level_up_feat(feat_id: str) -> Optional[Dict[str, Any]]:
@@ -358,24 +609,37 @@ def _canonical_skill_map(skill_proficiencies: Dict[str, int]) -> Dict[str, int]:
 
 
 def _compute_formula_ac(rules, character: Character) -> int:
+    from starter_shop import get_shop_item_by_name
     ac = rules._calculate_starting_ac(character)
-    wearing_armor = any(i.is_equipped and i.type == "armor" for i in character.inventory)
+    wearing_body_armor = False
+    wielding_shield = False
+    shield_bonus = 0
+    for item in character.inventory:
+        if not (item.is_equipped and item.type == "armor"):
+            continue
+        cat = get_shop_item_by_name(item.name) or {}
+        kind = cat.get("armor_kind", "")
+        if kind == "shield" or item.name.strip().casefold() in {"shield", "盾牌"}:
+            wielding_shield = True
+            shield_bonus += int(item.armor_class_bonus or cat.get("armor_class_bonus", 2) or 2)
+        else:
+            wearing_body_armor = True
     dex_mod = rules.get_ability_modifier(character, "dexterity")
     if _character_has_feat(character, "Medium Armor Master") and dex_mod >= 3:
         for item in character.inventory:
             if item.type == "armor" and item.is_equipped:
-                from starter_shop import get_shop_item_by_name
                 cat = get_shop_item_by_name(item.name) or {}
                 if cat.get("armor_kind") == "medium":
                     ac += 1
                     break
-    if not wearing_armor:
+    if not wearing_body_armor:
         if character.class_name == "Barbarian":
-            ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "constitution"))
-        elif character.class_name == "Monk":
-            ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "wisdom"))
-        if character.subclass_id in {"draconic-sorcery", "college-of-dance"}:
-            ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "charisma"))
+            ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "constitution") + shield_bonus)
+        elif not wielding_shield:
+            if character.class_name == "Monk":
+                ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "wisdom"))
+            if character.subclass_id in {"draconic-sorcery", "college-of-dance"}:
+                ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "charisma"))
     return ac
 
 

@@ -4,14 +4,14 @@ import json
 from pathlib import Path
 
 VERSION = 1
-LABELS = {'Bardic Inspiration':'吟游激励','Second Wind':'回气','Action Surge':'动作如潮','Indomitable':'不屈',
+LABELS = {'Rage':'狂暴','Bardic Inspiration':'吟游激励','Second Wind':'回气','Action Surge':'动作如潮','Indomitable':'不屈',
  'Channel Divinity':'引导神力','Wild Shape':'荒野形态','Focus Points':'专注点','Lay on Hands':'圣疗',
  'Favored Enemy':'宿敌（猎人印记）','Sorcery Points':'术法点','Innate Sorcery':'先天术法',
  'Arcane Recovery':'奥术回想','Uncanny Metabolism':'异能代谢','Sorcerous Restoration':'术法复苏',
  'Magical Cunning':'秘法回流','Contact Patron':'联系宗主','Divine Intervention':'神圣干预',
  'Divine Smite':'至圣斩（免费施法）','Find Steed':'寻获坐骑（免费施法）','Tireless':'不倦',
  "Nature's Veil":'自然面纱','Stroke of Luck':'幸运一击','Superiority Dice':'卓越骰','Psionic Energy Dice':'灵能骰'}
-FIXED_ACTIONS = {'Bardic Inspiration':'bonus_action','Innate Sorcery':'bonus_action','Tireless':'action',
+FIXED_ACTIONS = {'Rage':'bonus_action','Bardic Inspiration':'bonus_action','Innate Sorcery':'bonus_action','Tireless':'action',
  "Nature's Veil":'bonus_action','Uncanny Metabolism':'free','Magical Cunning':'free','Sorcerous Restoration':'free',
  'Arcane Recovery':'free','Contact Patron':'free','Stroke of Luck':'free','Indomitable':'free'}
 
@@ -32,6 +32,11 @@ def resource_profile(name, level, scores, subclass_id='', arcanum=None):
             result[key]={'current_value':int(total),'max_value':int(total),'recovery':recovery,
                 'short_rest_recovery':short,'description':description,'display_name':display or LABELS.get(key,key)}
     wisdom=max(1,(scores['wisdom']-10)//2)
+    if name=='Barbarian':
+        rages=metrics.get('Rages',0)
+        rage_dmg=metrics.get('Rage Damage','')
+        if str(rages).isdigit() and int(rages)>0:
+            add('Rage',int(rages),'long_rest',f'狂暴伤害{rage_dmg}。附赠动作进入狂暴；短休恢复1次已消耗次数，长休恢复全部。',1)
     if name=='Bard':
         add('Bardic Inspiration',max(1,(scores['charisma']-10)//2),'short_rest' if level>=5 else 'long_rest',
             f"激励骰{metrics['Bardic Die']}。附赠动作给予60尺内另一名能看见或听见你的生物；不能给自己。1小时内一次D20检定失败后可消耗该骰；同一生物至多持有一枚。")

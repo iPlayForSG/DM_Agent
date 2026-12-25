@@ -37,6 +37,7 @@ FEATURE_LABELS = {
     "Body and Mind": "身心合一", "Rage": "狂暴", "Danger Sense": "危险感知",
     "Primal Knowledge": "原初学识", "Reckless Attack": "鲁莽攻击", "Fast Movement": "快速移动",
     "Feral Instinct": "野性直觉", "Instinctive Pounce": "本能猛扑", "Brutal Strike": "凶蛮打击",
+    "Improved Brutal Strike": "强化凶蛮打击",
     "Relentless Rage": "不灭狂暴", "Persistent Rage": "持久狂暴", "Indomitable Might": "不屈伟力",
     "Primal Champion": "原初斗士", "Lay on Hands": "圣疗之手", "Paladin's Smite": "圣武士斩击",
     "Divine Smite": "神圣斩", "Faithful Steed": "忠实坐骑", "Aura of Protection": "守护灵光",
@@ -184,6 +185,7 @@ def enrich_feature_entries(features, library=None):
         enriched.append(feature)
     return enriched
 SUBCLASS_LABELS = {
+    "Path of the Berserker": "狂战士道途", "Path of the Wild Heart": "兽心道途", "Path of the World Tree": "世界树道途", "Path of the Zealot": "狂热者道途",
     "College of Dance": "舞蹈学院", "College of Glamour": "魅惑学院", "College of Lore": "逸闻学院", "College of Valor": "勇气学院",
     "Life Domain": "生命领域", "Light Domain": "光明领域", "Trickery Domain": "诡术领域", "War Domain": "战争领域",
     "Circle of the Land": "大地结社", "Circle of the Moon": "月亮结社", "Circle of the Sea": "海洋结社", "Circle of the Stars": "星辰结社",

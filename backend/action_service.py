@@ -408,8 +408,12 @@ class GameActionService:
 
 
     def use_item(self, state: GameState, user_ref: str, item_name: str, quantity: int = 1) -> Dict[str, Any]:
+        from item_effects import item_action_cost
         logic = GameLogic(state)
-        logic.require_turn_action_available("use_item")
+        user_preview = logic.get_character(user_ref)
+        item_preview = next((entry for entry in (user_preview.inventory if user_preview else []) if entry.name == item_name.strip()), None)
+        action_cost = item_action_cost(item_preview, item_name)
+        logic.require_turn_slot_available(action_cost, "use_item")
         result = logic.use_inventory_item(
             user_ref=user_ref,
             item_name=item_name,
@@ -417,6 +421,7 @@ class GameActionService:
         )
         user = result["character"]
         item = result["item"]
+        action_cost = item_action_cost(item, item.name)
         payload = {
             "user_id": user.character_id,
             "user_name": user.name,
@@ -424,9 +429,10 @@ class GameActionService:
             "item_name_display": self.library.localize_game_terms(item.name),
             "quantity_used": result["quantity"],
             "quantity_remaining": item.quantity,
+            "action_cost": action_cost,
         }
         summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}"
-        action_patch = logic.mark_current_action_used("use_item")
+        action_patch = logic.mark_current_turn_slot_used(action_cost, "use_item")
         return self._append_result(
             state,
             summary=summary,

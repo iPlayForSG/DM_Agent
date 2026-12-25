@@ -1317,9 +1317,13 @@ class AgentToolService:
         quantity: int = 1,
         reason: str = "",
     ) -> AgentToolExecution:
+        from item_effects import item_action_cost
         logic = GameLogic(state)
+        user_preview = logic.get_character(user_ref)
+        item_preview = next((entry for entry in (user_preview.inventory if user_preview else []) if entry.name == item_name.strip()), None)
+        action_cost = item_action_cost(item_preview, item_name)
         try:
-            logic.require_turn_action_available("use_item")
+            logic.require_turn_slot_available(action_cost, "use_item")
             result = logic.use_inventory_item(
                 user_ref=user_ref,
                 item_name=item_name,
@@ -1330,6 +1334,7 @@ class AgentToolService:
 
         user = result["character"]
         item = result["item"]
+        action_cost = item_action_cost(item, item.name)
         payload = {
             "user_id": user.character_id,
             "user_name": user.name,
@@ -1337,13 +1342,14 @@ class AgentToolService:
             "item_name_display": self.library.localize_game_terms(item.name),
             "quantity_used": result["quantity"],
             "quantity_remaining": item.quantity,
+            "action_cost": action_cost,
             "reason": reason,
         }
         summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}"
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         try:
-            action_patch = logic.mark_current_action_used("use_item")
+            action_patch = logic.mark_current_turn_slot_used(action_cost, "use_item")
         except ValueError as exc:
             return self._error(str(exc))
         return self._success(
@@ -1625,8 +1631,12 @@ class AgentToolService:
                     "name": item.get("name", ""),
                     "level": item.get("level", 0),
                     "school": item.get("school", ""),
-                    "casting_time": item.get("casting_time", ""),
+                    "casting_time": item.get("castingTime") or item.get("casting_time", ""),
+                    "range": item.get("range", ""),
+                    "duration": item.get("duration", ""),
+                    "components": item.get("components", ""),
                     "concentration": bool(item.get("concentration", False)),
+                    "ritual": bool(item.get("ritual", False)),
                 }
                 for item in spells
             ],

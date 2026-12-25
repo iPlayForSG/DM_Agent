@@ -954,12 +954,41 @@ class RuleCatalog:
 
         if class_def:
             character.ac = self._calculate_starting_ac(character)
-            if level_profile and character.class_name == "Monk" and not any(i.is_equipped and i.type == "armor" for i in character.inventory):
+            wearing_body_armor = False
+            wearing_heavy_armor = False
+            wielding_shield = False
+            shield_bonus = 0
+            for item in character.inventory:
+                if not (item.is_equipped and item.type == "armor"):
+                    continue
+                catalog_item = get_shop_item_by_name(item.name) or {}
+                armor_kind = catalog_item.get("armor_kind", "")
+                if armor_kind == "shield" or item.name.strip().casefold() in {"shield", "盾牌"}:
+                    wielding_shield = True
+                    shield_bonus += int(item.armor_class_bonus or catalog_item.get("armor_class_bonus", 2) or 2)
+                else:
+                    wearing_body_armor = True
+                    if armor_kind == "heavy":
+                        wearing_heavy_armor = True
+            if character.class_name == "Barbarian":
+                if not wearing_body_armor:
+                    character.ac = max(
+                        character.ac,
+                        10
+                        + self.get_ability_modifier(character, "dexterity")
+                        + self.get_ability_modifier(character, "constitution")
+                        + shield_bonus,
+                    )
+                if character.level >= 5 and not wearing_heavy_armor:
+                    base_speed = int((self.get_species(character.species) or {}).get("speed") or character.speed or 30)
+                    character.speed = max(character.speed, base_speed + 10)
+            elif level_profile and character.class_name == "Monk" and not wearing_body_armor and not wielding_shield:
                 character.ac = max(character.ac, 10 + self.get_ability_modifier(character, "dexterity") + self.get_ability_modifier(character, "wisdom"))
                 character.speed = 30 + int(level_profile["metrics"].get("Unarmored Movement", 0) or 0)
 
         if character.level > 1:
-            if character.subclass_id in {"draconic-sorcery", "college-of-dance"} and not any(i.is_equipped and i.type == "armor" for i in character.inventory):
+            wearing_any_armor_or_shield = any(i.is_equipped and i.type == "armor" for i in character.inventory)
+            if character.subclass_id in {"draconic-sorcery", "college-of-dance"} and not wearing_any_armor_or_shield:
                 character.ac = max(character.ac, 10 + self.get_ability_modifier(character, "dexterity") + self.get_ability_modifier(character, "charisma"))
             for skill in character.expertise_skills:
                 if character.skill_proficiencies.get(skill):

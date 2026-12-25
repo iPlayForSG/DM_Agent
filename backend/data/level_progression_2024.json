@@ -1,6 +1,704 @@
 {
   "source": "5e.tools XPHB (2024), numeric progression and feature references",
   "classes": {
+    "Barbarian": {
+      "name": "Barbarian",
+      "source": "XPHB",
+      "spellcasting_ability": "",
+      "caster_progression": "",
+      "cantrips": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "prepared": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "slots": [],
+      "metrics": [
+        {
+          "Rages": "2",
+          "Rage Damage": 2,
+          "Weapon Mastery": "2"
+        },
+        {
+          "Rages": "2",
+          "Rage Damage": 2,
+          "Weapon Mastery": "2"
+        },
+        {
+          "Rages": "3",
+          "Rage Damage": 2,
+          "Weapon Mastery": "2"
+        },
+        {
+          "Rages": "3",
+          "Rage Damage": 2,
+          "Weapon Mastery": "3"
+        },
+        {
+          "Rages": "3",
+          "Rage Damage": 2,
+          "Weapon Mastery": "3"
+        },
+        {
+          "Rages": "4",
+          "Rage Damage": 2,
+          "Weapon Mastery": "3"
+        },
+        {
+          "Rages": "4",
+          "Rage Damage": 2,
+          "Weapon Mastery": "3"
+        },
+        {
+          "Rages": "4",
+          "Rage Damage": 2,
+          "Weapon Mastery": "3"
+        },
+        {
+          "Rages": "4",
+          "Rage Damage": 3,
+          "Weapon Mastery": "3"
+        },
+        {
+          "Rages": "4",
+          "Rage Damage": 3,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "4",
+          "Rage Damage": 3,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "5",
+          "Rage Damage": 3,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "5",
+          "Rage Damage": 3,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "5",
+          "Rage Damage": 3,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "5",
+          "Rage Damage": 3,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "5",
+          "Rage Damage": 4,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "6",
+          "Rage Damage": 4,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "6",
+          "Rage Damage": 4,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "6",
+          "Rage Damage": 4,
+          "Weapon Mastery": "4"
+        },
+        {
+          "Rages": "6",
+          "Rage Damage": 4,
+          "Weapon Mastery": "4"
+        }
+      ],
+      "features": [
+        {
+          "name": "Rage",
+          "level": 1,
+          "source": "XPHB"
+        },
+        {
+          "name": "Unarmored Defense",
+          "level": 1,
+          "source": "XPHB"
+        },
+        {
+          "name": "Weapon Mastery",
+          "level": 1,
+          "source": "XPHB"
+        },
+        {
+          "name": "Danger Sense",
+          "level": 2,
+          "source": "XPHB"
+        },
+        {
+          "name": "Reckless Attack",
+          "level": 2,
+          "source": "XPHB"
+        },
+        {
+          "name": "Barbarian Subclass",
+          "level": 3,
+          "source": "XPHB"
+        },
+        {
+          "name": "Primal Knowledge",
+          "level": 3,
+          "source": "XPHB"
+        },
+        {
+          "name": "Ability Score Improvement",
+          "level": 4,
+          "source": "XPHB"
+        },
+        {
+          "name": "Extra Attack",
+          "level": 5,
+          "source": "XPHB"
+        },
+        {
+          "name": "Fast Movement",
+          "level": 5,
+          "source": "XPHB"
+        },
+        {
+          "name": "Subclass Feature",
+          "level": 6,
+          "source": "XPHB"
+        },
+        {
+          "name": "Feral Instinct",
+          "level": 7,
+          "source": "XPHB"
+        },
+        {
+          "name": "Instinctive Pounce",
+          "level": 7,
+          "source": "XPHB"
+        },
+        {
+          "name": "Ability Score Improvement",
+          "level": 8,
+          "source": "XPHB"
+        },
+        {
+          "name": "Brutal Strike",
+          "level": 9,
+          "source": "XPHB"
+        },
+        {
+          "name": "Subclass Feature",
+          "level": 10,
+          "source": "XPHB"
+        },
+        {
+          "name": "Relentless Rage",
+          "level": 11,
+          "source": "XPHB"
+        },
+        {
+          "name": "Ability Score Improvement",
+          "level": 12,
+          "source": "XPHB"
+        },
+        {
+          "name": "Improved Brutal Strike",
+          "level": 13,
+          "source": "XPHB"
+        },
+        {
+          "name": "Subclass Feature",
+          "level": 14,
+          "source": "XPHB"
+        },
+        {
+          "name": "Persistent Rage",
+          "level": 15,
+          "source": "XPHB"
+        },
+        {
+          "name": "Ability Score Improvement",
+          "level": 16,
+          "source": "XPHB"
+        },
+        {
+          "name": "Improved Brutal Strike",
+          "level": 17,
+          "source": "XPHB"
+        },
+        {
+          "name": "Indomitable Might",
+          "level": 18,
+          "source": "XPHB"
+        },
+        {
+          "name": "Epic Boon",
+          "level": 19,
+          "source": "XPHB"
+        },
+        {
+          "name": "Primal Champion",
+          "level": 20,
+          "source": "XPHB"
+        }
+      ],
+      "additional_spells": [],
+      "arcanum": {},
+      "hit_die": 12,
+      "subclasses": [
+        {
+          "name": "Path of the Berserker",
+          "source": "XPHB",
+          "spellcasting_ability": "",
+          "caster_progression": "",
+          "cantrips": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "prepared": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slots": [],
+          "metrics": [
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {}
+          ],
+          "features": [
+            {
+              "name": "Path of the Berserker",
+              "level": 3,
+              "source": "XPHB"
+            },
+            {
+              "name": "Mindless Rage",
+              "level": 6,
+              "source": "XPHB"
+            },
+            {
+              "name": "Retaliation",
+              "level": 10,
+              "source": "XPHB"
+            },
+            {
+              "name": "Intimidating Presence",
+              "level": 14,
+              "source": "XPHB"
+            }
+          ],
+          "additional_spells": [],
+          "arcanum": {},
+          "id": "path-of-the-berserker"
+        },
+        {
+          "name": "Path of the Wild Heart",
+          "source": "XPHB",
+          "spellcasting_ability": "",
+          "caster_progression": "",
+          "cantrips": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "prepared": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slots": [],
+          "metrics": [
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {}
+          ],
+          "features": [
+            {
+              "name": "Path of the Wild Heart",
+              "level": 3,
+              "source": "XPHB"
+            },
+            {
+              "name": "Aspect of the Wilds",
+              "level": 6,
+              "source": "XPHB"
+            },
+            {
+              "name": "Nature Speaker",
+              "level": 10,
+              "source": "XPHB"
+            },
+            {
+              "name": "Power of the Wilds",
+              "level": 14,
+              "source": "XPHB"
+            }
+          ],
+          "additional_spells": [
+            {
+              "innate": {
+                "3": {
+                  "ritual": [
+                    "beast sense|xphb",
+                    "speak with animals|xphb"
+                  ]
+                },
+                "10": {
+                  "ritual": [
+                    "commune with nature|xphb"
+                  ]
+                }
+              }
+            }
+          ],
+          "arcanum": {},
+          "id": "path-of-the-wild-heart"
+        },
+        {
+          "name": "Path of the World Tree",
+          "source": "XPHB",
+          "spellcasting_ability": "",
+          "caster_progression": "",
+          "cantrips": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "prepared": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slots": [],
+          "metrics": [
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {}
+          ],
+          "features": [
+            {
+              "name": "Path of the World Tree",
+              "level": 3,
+              "source": "XPHB"
+            },
+            {
+              "name": "Branches of the Tree",
+              "level": 6,
+              "source": "XPHB"
+            },
+            {
+              "name": "Battering Roots",
+              "level": 10,
+              "source": "XPHB"
+            },
+            {
+              "name": "Travel Along the Tree",
+              "level": 14,
+              "source": "XPHB"
+            }
+          ],
+          "additional_spells": [],
+          "arcanum": {},
+          "id": "path-of-the-world-tree"
+        },
+        {
+          "name": "Path of the Zealot",
+          "source": "XPHB",
+          "spellcasting_ability": "",
+          "caster_progression": "",
+          "cantrips": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "prepared": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slots": [],
+          "metrics": [
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {}
+          ],
+          "features": [
+            {
+              "name": "Path of the Zealot",
+              "level": 3,
+              "source": "XPHB"
+            },
+            {
+              "name": "Fanatical Focus",
+              "level": 6,
+              "source": "XPHB"
+            },
+            {
+              "name": "Zealous Presence",
+              "level": 10,
+              "source": "XPHB"
+            },
+            {
+              "name": "Rage of the Gods",
+              "level": 14,
+              "source": "XPHB"
+            }
+          ],
+          "additional_spells": [],
+          "arcanum": {},
+          "id": "path-of-the-zealot"
+        }
+      ]
+    },
     "Bard": {
       "name": "Bard",
       "source": "XPHB",

@@ -55,7 +55,7 @@ def source_entries(directory):
                 raise ValueError(f'{name}缺少学派/职业资料')
             values['school'] = next((v for v in ['防护','咒法','预言','惑控','塑能','幻术','死灵','变化'] if v in school[1]), '')
             classes = re.search(r'[（(]([^）)]+)[）)]',school[1])
-            values['classList'] = classes[1].split('、') if classes else []
+            values['classList'] = [c.strip() for c in classes[1].split('、') if c.strip()] if classes else []
             values['concentration'] = '专注' in values['duration']
             values['ritual'] = '仪式' in values['castingTime']
             prose = body[max(match.end() for match in matches):].strip()
@@ -141,6 +141,17 @@ def translate(catalog, records, alias_catalog=None):
                 continue
             if spell['level'] != source['level']:
                 raise ValueError(f'{spell["name"]}的环级与来源不同')
+            if spell.get('school') and source.get('school') and spell['school'] != source['school']:
+                raise ValueError(f'{source["name"]} ({spell.get("nameEN")}) 的学派与2024权威目录不一致：{source["school"]} vs {spell["school"]}')
+            if 'concentration' in spell and bool(spell['concentration']) != bool(source['concentration']):
+                raise ValueError(f'{source["name"]} ({spell.get("nameEN")}) 的专注标记与2024权威目录不一致')
+            if 'ritual' in spell and bool(spell['ritual']) != bool(source['ritual']):
+                raise ValueError(f'{source["name"]} ({spell.get("nameEN")}) 的仪式标记与2024权威目录不一致')
+            if spell.get('components') and source.get('components'):
+                exp_vsm = re.findall(r'[VSM]', re.split(r'[（(]', str(spell['components']))[0].upper())
+                src_vsm = re.findall(r'[VSM]', re.split(r'[（(]', str(source['components']))[0].upper())
+                if exp_vsm and exp_vsm != src_vsm:
+                    raise ValueError(f'{source["name"]} ({spell.get("nameEN")}) 的法术成分V/S/M与2024权威目录不一致：{src_vsm} vs {exp_vsm}')
             aliases = set(known_aliases[key])
             if source['nameEN'] != spell.get('nameEN'):
                 aliases.add(source['nameEN'])

@@ -22,7 +22,7 @@ class ClassResourceTests(unittest.TestCase):
         self.scores=Stats(charisma=15,wisdom=14).model_dump()
 
     def test_first_level_counts_and_unlock_boundaries_for_all_supported_classes(self):
-        expected={'Bard':{'Bardic Inspiration':2},'Cleric':{},'Druid':{},'Fighter':{'Second Wind':2},'Monk':{},
+        expected={'Barbarian':{'Rage':2},'Bard':{'Bardic Inspiration':2},'Cleric':{},'Druid':{},'Fighter':{'Second Wind':2},'Monk':{},
             'Paladin':{'Lay on Hands':5},'Ranger':{'Favored Enemy':2},'Rogue':{},'Sorcerer':{'Innate Sorcery':2},
             'Warlock':{},'Wizard':{'Arcane Recovery':1}}
         self.assertEqual(set(expected),set(catalog()))
@@ -52,7 +52,8 @@ class ClassResourceTests(unittest.TestCase):
         hero=Character(name='合成诗人',class_name='Bard',stats=Stats(**self.scores))
         preview=options(rules,hero)['class_config']['resources']
         migrate_character(hero,{})
-        self.assertEqual(hero.resources['Bardic Inspiration'].model_dump(),preview['Bardic Inspiration'])
+        persisted_preview={k:v for k,v in preview['Bardic Inspiration'].items() if k in ResourcePool.model_fields}
+        self.assertEqual(hero.resources['Bardic Inspiration'].model_dump(),persisted_preview)
         self.assertEqual(hero.resources['Bardic Inspiration'].display_name,'吟游激励')
 
     def test_migration_preserves_spent_resources_hp_slots_and_custom_pools(self):

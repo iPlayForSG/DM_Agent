@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import re
 
-CLASSES={'Bard':'吟游诗人','Cleric':'牧师','Druid':'德鲁伊','Fighter':'战士','Monk':'武僧',
+CLASSES={'Barbarian':'野蛮人','Bard':'吟游诗人','Cleric':'牧师','Druid':'德鲁伊','Fighter':'战士','Monk':'武僧',
  'Paladin':'圣武士','Ranger':'游侠','Rogue':'游荡者','Sorcerer':'术士','Warlock':'魔契师','Wizard':'法师'}
 BINDINGS={
+ 'Barbarian':{'Rage':['Rage','Relentless Rage','Persistent Rage']},
  'Bard':{'Bardic Inspiration':['Bardic Inspiration','Font of Inspiration','Superior Inspiration']},
  'Cleric':{'Channel Divinity':['Channel Divinity'],'Divine Intervention':['Divine Intervention','Greater Divine Intervention']},
  'Druid':{'Wild Shape':['Wild Shape','Wild Resurgence','Archdruid']},

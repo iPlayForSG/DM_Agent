@@ -21,7 +21,8 @@
       "speed": 30,
       "traits": [
         "Resourceful",
-        "Skilled Adaptation"
+        "Skillful",
+        "Versatile"
       ]
     },
     {
@@ -30,8 +31,10 @@
       "speed": 30,
       "traits": [
         "Darkvision",
+        "Elven Lineage",
         "Fey Ancestry",
-        "Keen Senses"
+        "Keen Senses",
+        "Trance"
       ]
     },
     {
@@ -40,7 +43,9 @@
       "speed": 30,
       "traits": [
         "Darkvision",
-        "Dwarven Resilience"
+        "Dwarven Resilience",
+        "Dwarven Toughness",
+        "Stonecunning"
       ]
     },
     {
@@ -50,7 +55,8 @@
       "traits": [
         "Brave",
         "Halfling Nimbleness",
-        "Luck"
+        "Luck",
+        "Naturally Stealthy"
       ]
     },
     {
@@ -180,6 +186,11 @@
         "wisdom": 2,
         "intelligence": 1
       },
+      "ability_options": [
+        "intelligence",
+        "wisdom",
+        "charisma"
+      ],
       "origin_feat": "Magic Initiate (Cleric)",
       "skill_proficiencies": [
         "Insight",
@@ -193,6 +204,11 @@
         "dexterity": 2,
         "constitution": 1
       },
+      "ability_options": [
+        "dexterity",
+        "constitution",
+        "intelligence"
+      ],
       "origin_feat": "Alert",
       "skill_proficiencies": [
         "Sleight of Hand",
@@ -206,6 +222,11 @@
         "charisma": 2,
         "dexterity": 1
       },
+      "ability_options": [
+        "strength",
+        "dexterity",
+        "charisma"
+      ],
       "origin_feat": "Musician",
       "skill_proficiencies": [
         "Acrobatics",
@@ -219,6 +240,11 @@
         "constitution": 2,
         "wisdom": 1
       },
+      "ability_options": [
+        "strength",
+        "constitution",
+        "wisdom"
+      ],
       "origin_feat": "Tough",
       "skill_proficiencies": [
         "Animal Handling",
@@ -232,6 +258,11 @@
         "intelligence": 2,
         "wisdom": 1
       },
+      "ability_options": [
+        "constitution",
+        "intelligence",
+        "wisdom"
+      ],
       "origin_feat": "Magic Initiate (Wizard)",
       "skill_proficiencies": [
         "Arcana",
@@ -245,6 +276,11 @@
         "strength": 2,
         "constitution": 1
       },
+      "ability_options": [
+        "strength",
+        "dexterity",
+        "constitution"
+      ],
       "origin_feat": "Savage Attacker",
       "skill_proficiencies": [
         "Athletics",
@@ -258,6 +294,11 @@
         "dexterity": 2,
         "wisdom": 1
       },
+      "ability_options": [
+        "dexterity",
+        "wisdom",
+        "charisma"
+      ],
       "origin_feat": "Lucky",
       "skill_proficiencies": [
         "Insight",
@@ -428,6 +469,102 @@
     }
   ],
   "classes": [
+    {
+      "id": "barbarian",
+      "name": "Barbarian",
+      "spell_library_key": "",
+      "hit_die": 12,
+      "save_proficiencies": [
+        "strength",
+        "constitution"
+      ],
+      "skill_choices": [
+        "Animal Handling",
+        "Athletics",
+        "Intimidation",
+        "Nature",
+        "Perception",
+        "Survival"
+      ],
+      "skills_to_choose": 2,
+      "starting_spell_slots": {},
+      "resources": {
+        "Rage": {
+          "current_value": 2,
+          "max_value": 2,
+          "recovery": "long_rest",
+          "short_rest_recovery": 1,
+          "description": "Rage uses"
+        }
+      },
+      "starter_equipment": [
+        {
+          "name": "Greataxe",
+          "type": "weapon",
+          "is_equipped": true,
+          "damage_expression": "1d12+3",
+          "damage_type": "slashing",
+          "properties": [
+            "Heavy",
+            "Two-Handed"
+          ]
+        },
+        {
+          "name": "Handaxe",
+          "type": "weapon",
+          "quantity": 4,
+          "damage_expression": "1d6+3",
+          "damage_type": "slashing",
+          "properties": [
+            "Light",
+            "Thrown"
+          ]
+        }
+      ],
+      "starter_equipment_options": [
+        {
+          "id": "package_a",
+          "label": "Package A",
+          "description": "Greataxe, 4 Handaxes, an Explorer's Pack, and 15 gp.",
+          "gold_gp": 15,
+          "items": [
+            {
+              "name": "Greataxe",
+              "type": "weapon",
+              "is_equipped": true,
+              "damage_expression": "1d12+3",
+              "damage_type": "slashing",
+              "properties": [
+                "Heavy",
+                "Two-Handed"
+              ]
+            },
+            {
+              "name": "Handaxe",
+              "type": "weapon",
+              "quantity": 4,
+              "damage_expression": "1d6+3",
+              "damage_type": "slashing",
+              "properties": [
+                "Light",
+                "Thrown"
+              ]
+            },
+            {
+              "name": "Explorer's Pack",
+              "type": "pack"
+            }
+          ]
+        },
+        {
+          "id": "package_b",
+          "label": "Package B",
+          "description": "Start with 75 gp instead of the default package.",
+          "gold_gp": 75,
+          "items": []
+        }
+      ]
+    },
     {
       "id": "bard",
       "name": "Bard",
@@ -843,6 +980,7 @@
         "Insight",
         "Intimidation",
         "Perception",
+        "Persuasion",
         "Survival"
       ],
       "skills_to_choose": 2,
@@ -1483,7 +1621,6 @@
         "Intimidation",
         "Investigation",
         "Perception",
-        "Performance",
         "Persuasion",
         "Sleight of Hand",
         "Stealth"
@@ -1811,6 +1948,7 @@
         "Insight",
         "Investigation",
         "Medicine",
+        "Nature",
         "Religion"
       ],
       "skills_to_choose": 2,

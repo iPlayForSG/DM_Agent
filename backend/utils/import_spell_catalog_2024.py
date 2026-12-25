@@ -16,6 +16,16 @@ NAMES = {
     "Sleet Storm": "冰雹雨", "Ice Storm": "冰风暴", "Lightning Bolt": "闪电束", "Mass Heal": "群体医疗术",
 }
 SCHOOLS = {"A": "防护", "C": "咒法", "D": "预言", "E": "惑控", "V": "塑能", "I": "幻术", "N": "死灵", "T": "变化"}
+SCHOOLS_EN = {
+    "A": "Abjuration",
+    "C": "Conjuration",
+    "D": "Divination",
+    "E": "Enchantment",
+    "V": "Evocation",
+    "I": "Illusion",
+    "N": "Necromancy",
+    "T": "Transmutation",
+}
 
 
 def plain(value):
@@ -43,8 +53,12 @@ def main():
     lookup = json.loads((args.source / "generated/gendata-spell-source-lookup.json").read_text(encoding="utf-8"))["xphb"]
     builder = json.loads((Path(__file__).resolve().parents[1] / "data/character_builder_2024.json").read_text(encoding="utf-8"))
     # 老构筑资产中的spell_library_key有历史编码问题，使用实际运行库的规范类别名。
-    class_labels = {"Bard": "吟游诗人", "Cleric": "牧师", "Druid": "德鲁伊", "Fighter": "战士", "Monk": "武僧", "Paladin": "圣武士", "Ranger": "游侠", "Rogue": "游荡者", "Sorcerer": "术士", "Warlock": "魔契师", "Wizard": "法师"}
-    classes = {c["name"]: class_labels[c["name"]] for c in builder["classes"]}
+    class_labels = {
+        "Barbarian": "野蛮人", "Bard": "吟游诗人", "Cleric": "牧师", "Druid": "德鲁伊",
+        "Fighter": "战士", "Monk": "武僧", "Paladin": "圣武士", "Ranger": "游侠",
+        "Rogue": "游荡者", "Sorcerer": "术士", "Warlock": "魔契师", "Wizard": "法师",
+    }
+    classes = {c["name"]: class_labels[c["name"]] for c in builder["classes"] if c["name"] in class_labels}
     output = {"source": "2024 XPHB spell metadata; SRD text under CC BY 4.0, see docs/SRD_LICENSE.md", "SPELL_DATABASE": {key: [] for key in classes.values()}}
     for spell in spells:
         source_classes = lookup.get(spell["name"].lower(), {}).get("class", {}).get("XPHB", {})
@@ -54,7 +68,8 @@ def main():
         licensed = bool(spell.get("srd52"))
         detail = {
             "name": NAMES.get(spell["name"], spell["name"]), "nameEN": spell["name"], "level": spell["level"],
-            "school": SCHOOLS[spell["school"]], "source": "XPHB", "source_page": spell.get("page"),
+            "school": SCHOOLS[spell["school"]], "schoolEN": SCHOOLS_EN[spell["school"]],
+            "source": "XPHB", "source_page": spell.get("page"),
             "castingTime": f"{time.get('number', 1)} " + {"action": "动作", "bonus": "附赠动作", "reaction": "反应", "minute": "分钟", "hour": "小时"}.get(time.get("unit"), time.get("unit", "")),
             "range": str(distance.get("amount", "")) + {"feet": "尺", "mile": "英里", "self": "自身", "touch": "触及", "sight": "视线", "unlimited": "无限"}.get(distance.get("type"), distance.get("type", "")),
             "concentration": bool(duration.get("concentration")), "ritual": bool(spell.get("meta", {}).get("ritual")),
@@ -69,8 +84,8 @@ def main():
                 output["SPELL_DATABASE"][classes[name]].append(detail)
     if existing:
         from merge_spell_catalogs import merge_catalogs
-        # 重新导入保留当前目录中的中文、历史ID和别名，不依赖已移除的旧法表。
-        output = merge_catalogs(existing, output)
+        # 以最新 2024 XPHB 导入为主目录，仅从现有目录补全历史稳定 ID 与别名，避免旧表过期字段反向覆盖。
+        output = merge_catalogs(output, existing)
     if args.chinese_source.exists():
         from translate_spell_catalog import source_entries, translate, audit
         output = translate(output, source_entries(args.chinese_source), existing)

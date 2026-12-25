@@ -32,6 +32,23 @@ ITEM_EFFECTS = [
 ]
 
 
+BONUS_ACTION_ITEMS = {"antitoxin", "抗毒剂", "basic poison", "基础毒药"}
+
+
+def item_action_cost(item=None, item_name: str = "") -> str:
+    """D&D 2024：饮用或喂服药水、饮用抗毒剂与涂抹基础毒药消耗附赠动作，其余常规物品使用消耗动作。"""
+    raw_name = str(getattr(item, "rules_name", "") or getattr(item, "name", "") or item_name or "").strip()
+    definition = lookup_item_rules(raw_name) or {}
+    item_type = str(definition.get("type") or getattr(item, "type", "") or "").strip().casefold()
+    canonical_name = str(definition.get("name") or "").strip().casefold()
+    if item_type == "potion" or raw_name.casefold() in BONUS_ACTION_ITEMS or canonical_name in BONUS_ACTION_ITEMS:
+        return "bonus_action"
+    effect_text = str(definition.get("effect_description") or getattr(item, "effect_description", "") or "").strip()
+    if effect_text.startswith("附赠动作"):
+        return "bonus_action"
+    return "action"
+
+
 def lookup_item_rules(name):
     key = str(name or "").strip().casefold().replace("’", "'")
     effect_entry = None
