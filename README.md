@@ -49,7 +49,7 @@ python utils/import_5etools_builder_options.py --source "E:/5e Tools/data"
 
 ## 启动项目
 
-Windows 下可以直接双击仓库根目录的 `start.cmd`。macOS/Linux 使用 `./start.sh`。两个脚本都会启动后端与前端、写入前端开发态后端地址并打开浏览器。POSIX 脚本优先使用仓库 `.venv`，也可以通过 `DM_AGENT_PYTHON` 指定 Python 3.10+ 解释器。
+Windows 下可以直接双击仓库根目录的 `start.cmd`。macOS/Linux 使用 `./start.sh`。两个脚本都会启动后端与前端、写入前端开发态后端地址并打开浏览器。前端默认监听 `0.0.0.0:5173` 并通过 Vite `/api` 代理转发后端请求，同一 Wi-Fi / 局域网下的手机或平板可直接访问启动台输出的 `Frontend (Mobile): http://<本机局域网IP>:5173` 游玩（若仅限本机访问，可执行 `start.cmd -LocalOnly`）。POSIX 脚本优先使用仓库 `.venv`，也可以通过 `DM_AGENT_PYTHON` 指定 Python 3.10+ 解释器。
 
 也可以手动启动：
 

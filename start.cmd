@@ -36,7 +36,8 @@ exit /b %EXIT_CODE%
 [CmdletBinding()]
 param(
     [switch]$ExitOnReady,
-    [switch]$DevReload
+    [switch]$DevReload,
+    [switch]$LocalOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,7 +54,8 @@ $LogDir = Join-Path $BackendDir "runtime-logs"
 $FrontendRuntimeEnvFile = Join-Path $FrontendDir ".env.development.local"
 $RuntimeStateFile = Join-Path $LogDir "runtime-state.json"
 $BackendHost = "127.0.0.1"
-$FrontendHost = "127.0.0.1"
+$FrontendHost = if ($LocalOnly) { "127.0.0.1" } else { "0.0.0.0" }
+$FrontendLocalHost = "127.0.0.1"
 $DefaultBackendPort = 23333
 $DefaultFrontendPort = 5173
 $PortSearchSpan = 30
@@ -112,7 +114,7 @@ function Test-BackendCompatible {
     }
 }
 
-function Test-PortAvailable {
+function Test-SingleAddressPortAvailable {
     param(
         [Parameter(Mandatory = $true)][string]$BindHost,
         [Parameter(Mandatory = $true)][int]$Port
@@ -133,6 +135,40 @@ function Test-PortAvailable {
             $listener.Stop()
         }
     }
+}
+
+function Test-PortAvailable {
+    param(
+        [Parameter(Mandatory = $true)][string]$BindHost,
+        [Parameter(Mandatory = $true)][int]$Port
+    )
+
+    if (-not (Test-SingleAddressPortAvailable -BindHost $BindHost -Port $Port)) {
+        return $false
+    }
+    if ($BindHost -eq "0.0.0.0" -and -not (Test-SingleAddressPortAvailable -BindHost "127.0.0.1" -Port $Port)) {
+        return $false
+    }
+    return $true
+}
+
+function Get-LanIPv4Addresses {
+    $ips = @()
+    try {
+        $candidates = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object {
+            $_.IPAddress -and
+            $_.IPAddress -notlike "127.*" -and
+            $_.IPAddress -notlike "169.254.*" -and
+            $_.InterfaceAlias -notmatch "WSL|Hyper-V|VMware|VMnet|VirtualBox|vEthernet|Docker|Loopback"
+        } | Sort-Object -Property @{ Expression = { $_.PrefixOrigin -ne "Dhcp" } }, InterfaceIndex
+        foreach ($item in $candidates) {
+            if ($ips -notcontains $item.IPAddress) {
+                $ips += [string]$item.IPAddress
+            }
+        }
+    }
+    catch { }
+    return $ips
 }
 
 function Get-AvailablePort {
@@ -508,6 +544,7 @@ try {
         $null -ne $runtimeState -and
         $runtimeState.frontendUrl -and
         $runtimeState.backendUrl -eq $backendUrl -and
+        $runtimeState.frontendHost -eq $FrontendHost -and
         (Test-UrlReady -Url $runtimeState.frontendUrl)
     ) {
         $frontendPort = [int]$runtimeState.frontendPort
@@ -525,18 +562,35 @@ try {
             $frontendErrLog = Join-Path $LogDir "frontend-$frontendPort.err.log"
         }
         $reusedFrontend = $true
-        Write-Host "Frontend already running at $frontendUrl"
+        Write-Host "Frontend already running at $frontendUrl (bind: $FrontendHost)"
     }
     else {
+        if (
+            $null -ne $runtimeState -and
+            ($runtimeState.PSObject.Properties.Name -contains "frontendPid") -and
+            $runtimeState.frontendPid -and
+            $runtimeState.frontendHost -ne $FrontendHost
+        ) {
+            Write-Host "Restarting frontend to switch bind host from $($runtimeState.frontendHost) to $FrontendHost..."
+            Stop-TrackedPid -PidValue $runtimeState.frontendPid
+            Start-Sleep -Milliseconds 500
+        }
         $frontendPort = Get-AvailablePort -BindHost $FrontendHost -PreferredPort $DefaultFrontendPort -Span $PortSearchSpan
-        $frontendUrl = "http://${FrontendHost}:$frontendPort"
+        $frontendUrl = "http://${FrontendLocalHost}:$frontendPort"
         $frontendOutLog = Join-Path $LogDir "frontend-$frontendPort.out.log"
         $frontendErrLog = Join-Path $LogDir "frontend-$frontendPort.err.log"
         Write-FrontendRuntimeEnv -Path $FrontendRuntimeEnvFile -BackendUrl $backendUrl -FrontendHostValue $FrontendHost -FrontendPortValue $frontendPort
-        Write-Host "Starting frontend at $frontendUrl..."
+        Write-Host "Starting frontend at $frontendUrl (bind: ${FrontendHost}:$frontendPort)..."
         $frontendProcess = Start-FrontendProcess -NpmCommand $npmCommand -Port $frontendPort -OutLog $frontendOutLog -ErrLog $frontendErrLog
         $startedFrontend = $true
         Wait-UrlReady -Name "Frontend" -Url $frontendUrl -Process $frontendProcess -Attempts 120
+    }
+
+    $lanUrls = @()
+    if ($FrontendHost -eq "0.0.0.0") {
+        foreach ($ip in (Get-LanIPv4Addresses)) {
+            $lanUrls += "http://${ip}:$frontendPort"
+        }
     }
 
     $trackedBackendPid = if ($null -ne $backendProcess) { $backendProcess.Id } elseif ($null -ne $runtimeState -and ($runtimeState.PSObject.Properties.Name -contains "backendPid")) { $runtimeState.backendPid } else { $null }
@@ -553,6 +607,7 @@ try {
         frontendHost = $FrontendHost
         frontendPort = $frontendPort
         frontendUrl = $frontendUrl
+        lanUrls = $lanUrls
         frontendOutLog = $frontendOutLog
         frontendErrLog = $frontendErrLog
         updatedAt = (Get-Date).ToString("s")
@@ -560,8 +615,11 @@ try {
 
     Write-Host ""
     Write-Host "DM_Agent is ready."
-    Write-Host "Frontend: $frontendUrl"
-    Write-Host "Backend:  $backendUrl"
+    Write-Host "Frontend (Local):  $frontendUrl"
+    foreach ($lanUrl in $lanUrls) {
+        Write-Host "Frontend (Mobile): $lanUrl"
+    }
+    Write-Host "Backend:           $backendUrl"
     Write-Host "Logs:"
     Write-Host "  $backendOutLog"
     Write-Host "  $backendErrLog"

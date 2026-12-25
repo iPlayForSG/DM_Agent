@@ -3890,6 +3890,18 @@ button[class^="btn-"] {
   .input-area button {
     min-height: 44px;
   }
+
+  .input-area textarea {
+    font-size: 16px;
+  }
+
+  .token-meter-popover {
+    position: fixed;
+    top: 72px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
