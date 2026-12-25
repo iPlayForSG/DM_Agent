@@ -364,6 +364,8 @@ export const EMPTY_CHAR = {
   expertise_skills: [],
   mystic_arcanum: {},
   name: "",
+  gender_mode: "",
+  gender_custom: "",
   species: "Human",
   background_name: "",
   origin_feat: "",

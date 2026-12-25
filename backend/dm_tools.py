@@ -325,6 +325,7 @@ class CharacterRefArgs(BaseModel):
 class CreatePartyCharacterArgs(BaseModel):
     name: str
     class_name: str
+    gender: str = Field(default="")
     species: str = Field(default="Human")
     background_name: str = Field(default="")
     ability_scores: Optional[Dict[str, int]] = None

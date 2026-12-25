@@ -116,6 +116,7 @@ export default function CharacterSheetDetail({ character }) {
           <p className="eyebrow">D&amp;D 2024 角色卡典藏卷宗</p>
           <h1>{character.name}</h1>
           <p>
+            {character.gender ? `${character.gender} · ` : ""}
             <DescriptionTooltip
               label={localizeSpeciesName(character.species || character.race)}
               metadata={speciesInfo.metadata}
@@ -217,6 +218,10 @@ export default function CharacterSheetDetail({ character }) {
         <section className="sheet-panel identity-panel">
           <h3>身份与状态</h3>
           <div className="sheet-data-grid">
+            <div>
+              <span>性别</span>
+              <strong>{character.gender || "未记录"}</strong>
+            </div>
             <div>
               <span>等级</span>
               <strong>{level}级</strong>

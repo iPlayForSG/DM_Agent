@@ -1750,6 +1750,7 @@ class AgentToolService:
         ability_increases: Optional[Dict[str, List[str]]] = None,
         expertise_skills: Optional[List[str]] = None,
         mystic_arcanum: Optional[Dict[str, str]] = None,
+        gender: str = "",
     ) -> AgentToolExecution:
         if state.campaign.setup_complete:
             return self._error("Party setup is already complete; use level_up or downtime tools instead.")
@@ -1767,7 +1768,8 @@ class AgentToolService:
         if type(level) is not int or not 1 <= level <= 20:
             return self._error("角色等级必须为1到20的整数")
         draft = Character(
-            name=clean_name, level=level, subclass_id=subclass_id,
+            name=clean_name, gender=" ".join(str(gender or "").split()).strip(),
+            level=level, subclass_id=subclass_id,
             subclass_spell_variant=subclass_spell_variant, bonus_spells=bonus_spells or [],
             ability_increases=ability_increases or {}, expertise_skills=expertise_skills or [],
             mystic_arcanum=mystic_arcanum or {},
@@ -1812,6 +1814,7 @@ class AgentToolService:
         payload = {
             "character_id": draft.character_id,
             "name": draft.name,
+            "gender": draft.gender,
             "species": draft.species,
             "class_name": draft.class_name,
             "level": draft.level,

@@ -533,6 +533,7 @@ export function CharacterStatusCard({
         <span className="party-card-title">
           <strong>{character.name}</strong>
           <span>
+            {character.gender ? `${character.gender} · ` : ""}
             {character.class_name_display || localizeClassName(character.class_name)} · {character.level}级
           </span>
         </span>

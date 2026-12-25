@@ -4108,6 +4108,57 @@ button[class^="btn-"] {
   color: var(--accent-danger);
 }
 
+.identity-top-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.3fr) minmax(210px, 1fr) minmax(180px, 0.9fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.gender-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  min-height: 40px;
+  padding: 3px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+
+.gender-picker button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-weight: 600;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.gender-picker button:hover {
+  color: var(--ink-strong);
+  background: rgba(255, 253, 249, 0.7);
+}
+
+.gender-picker button.selected {
+  border-color: var(--accent-crimson);
+  background: var(--surface-card);
+  color: var(--accent-crimson);
+  box-shadow: var(--shadow-card);
+}
+
+.gender-custom-input {
+  margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .identity-top-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .species-trait-bar {
   display: flex;
   flex-wrap: wrap;

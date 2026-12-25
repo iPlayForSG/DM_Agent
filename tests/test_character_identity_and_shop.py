@@ -14,7 +14,8 @@ os.environ.setdefault("RAG_AUTO_CONTEXT_RESULTS", "0")
 
 import main as api  # noqa: E402
 import storage as storage_mod  # noqa: E402
-from models import stable_id  # noqa: E402
+from game_logic import GameLogic  # noqa: E402
+from models import Character, GameState, stable_id  # noqa: E402
 from starter_shop import get_shop_catalog  # noqa: E402
 
 
@@ -93,13 +94,17 @@ class CharacterIdentityAndShopTests(unittest.TestCase):
             with patch.object(storage_mod, "CHAR_DIR", tmp_dir):
                 temp_char_storage = storage_mod.CharacterStorage()
                 with patch.object(api, "char_storage", temp_char_storage), TestClient(api.app) as client:
-                    resp1 = client.post("/api/v1/characters", json=_sample_character_payload("沐瑞安", "Fighter"))
+                    p1 = {**_sample_character_payload("沐瑞安", "Fighter"), "gender": "女"}
+                    resp1 = client.post("/api/v1/characters", json=p1)
                     self.assertEqual(resp1.status_code, 200, resp1.text)
                     id1 = resp1.json()["character"]["character_id"]
+                    self.assertEqual(resp1.json()["character"]["gender"], "女")
 
-                    resp2 = client.post("/api/v1/characters", json=_sample_character_payload("沐瑞安", "Wizard"))
+                    p2 = {**_sample_character_payload("沐瑞安", "Wizard"), "gender": "无性别"}
+                    resp2 = client.post("/api/v1/characters", json=p2)
                     self.assertEqual(resp2.status_code, 200, resp2.text)
                     id2 = resp2.json()["character"]["character_id"]
+                    self.assertEqual(resp2.json()["character"]["gender"], "无性别")
 
                     self.assertNotEqual(id1, id2)
 
@@ -117,7 +122,13 @@ class CharacterIdentityAndShopTests(unittest.TestCase):
 
                     fighter_detail = client.get(f"/api/v1/characters/{id1}").json()
                     self.assertEqual(fighter_detail["class_name"], "Fighter")
+                    self.assertEqual(fighter_detail["gender"], "女")
                     self.assertTrue(any(item.get("description") for item in fighter_detail["inventory"]))
+
+                    # State summary naturally exposes gender on the character sheet line
+                    char_obj = Character.model_validate(fighter_detail)
+                    summary_text = GameLogic(GameState(characters={char_obj.character_id: char_obj})).get_state_summary()
+                    self.assertIn("性别 女", summary_text)
 
                     # Deleting one card keeps the other same-named card intact
                     del_resp = client.delete(f"/api/v1/characters/{id1}")

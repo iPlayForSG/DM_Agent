@@ -2286,7 +2286,8 @@ class GameLogic:
 
         if active:
             active_class = self._library.localize_game_terms(active.class_name)
-            lines.append(f"Active Character: {active.name} ({active_class} Lv.{active.level})")
+            active_gender = f"{active.gender} · " if active.gender else ""
+            lines.append(f"Active Character: {active.name} ({active_gender}{active_class} Lv.{active.level})")
 
         if self.state.monster_templates:
             lines.append("Game-scoped monster templates:")
@@ -2325,10 +2326,11 @@ class GameLogic:
                         extra_bits.append("Death Saves: Stable")
                     else:
                         extra_bits.append(f"Death Saves: {character.death_save_successes}/3 succ, {character.death_save_failures}/3 fail")
+                gender_part = f"性别 {character.gender} | " if character.gender else ""
                 lines.append(
                     (
                         f"- {character.name} [{character.character_id}] | "
-                        f"{class_name} Lv.{character.level} | "
+                        f"{gender_part}{class_name} Lv.{character.level} | "
                         f"HP {character.hp_current}/{character.hp_max} | AC {character.ac} | "
                         f"Init Bonus {character.initiative_bonus:+d} | "
                         f"{' | '.join(extra_bits)} | "

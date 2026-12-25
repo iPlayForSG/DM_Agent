@@ -142,6 +142,7 @@ class AbilityScoreRoll(BaseModel):
 class CharacterSummary(BaseModel):
     character_id: str
     name: str
+    gender: str = ""
     class_name: str
     level: int
     species: str = ""
@@ -161,6 +162,7 @@ class Character(BaseModel):
 
     character_id: str = ""
     name: str
+    gender: str = ""
     species: str = "Human"
     race: str = "Human"
     background_name: str = ""
@@ -227,6 +229,8 @@ class Character(BaseModel):
         data = dict(value)
         if "display_name" in data and "name" not in data:
             data["name"] = data["display_name"]
+        if "gender" in data:
+            data["gender"] = " ".join(str(data.get("gender") or "").split()).strip()
         if "species" not in data and "race" in data:
             data["species"] = data["race"]
         if "hp" in data and "hp_current" not in data:
@@ -263,6 +267,7 @@ class Character(BaseModel):
         return CharacterSummary(
             character_id=self.character_id,
             name=self.name,
+            gender=self.gender or "",
             class_name=self.class_name,
             level=self.level,
             species=self.species or self.race or "",

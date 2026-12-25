@@ -391,6 +391,10 @@ export default function App() {
   }, [levelRequest]);
 
   const selectedSpeciesDef = builder.species.find((s) => s.name === charDraft.species) || null;
+  const resolvedDraftGender =
+    charDraft.gender_mode === "custom"
+      ? String(charDraft.gender_custom || "").trim()
+      : String(charDraft.gender_mode || "").trim();
   const background = builder.backgrounds.find((b) => b.name === charDraft.background_name);
   const backgroundSkills = new Set(background?.skill_proficiencies || []);
   const builderReady = builder.species.length > 0 && builder.backgrounds.length > 0 && builder.classes.length > 0;
@@ -423,6 +427,7 @@ export default function App() {
   function formatCharacterCardSubtitle(character) {
     if (!character) return "";
     const parts = [];
+    if (character.gender) parts.push(character.gender);
     const speciesLabel =
       character.species_display || (character.species ? localizeSpeciesName(character.species) : "");
     if (speciesLabel) parts.push(speciesLabel);
@@ -1473,6 +1478,10 @@ export default function App() {
 
     if (stepIndex === 0) {
       if (!charDraft.name.trim()) return "请先填写角色名称。";
+      if (!charDraft.gender_mode) return "请先选择角色性别。";
+      if (charDraft.gender_mode === "custom" && !String(charDraft.gender_custom || "").trim()) {
+        return "请填写自定义性别内容。";
+      }
       if (!charDraft.species) return "请先选择种族。";
       if (!charDraft.background_name) return "请先选择背景。";
     }
@@ -1558,6 +1567,7 @@ export default function App() {
       setError("");
       await saveCharacter({
         name: charDraft.name.trim(),
+        gender: resolvedDraftGender,
         species: charDraft.species,
         background_name: charDraft.background_name,
         origin_feat: charDraft.origin_feat,
@@ -3053,6 +3063,7 @@ export default function App() {
                   <span>冒险者 / 出身</span>
                   <strong>{charDraft.name.trim() || "未命名"}</strong>
                   <small>
+                    {resolvedDraftGender ? `${resolvedDraftGender} · ` : ""}
                     {localizeSpeciesName(charDraft.species)} ·{" "}
                     {background?.name_display || localizeBackgroundName(charDraft.background_name) || "待选背景"}
                   </small>
@@ -3161,7 +3172,7 @@ export default function App() {
 
               {creatorStep === 0 && (
                 <>
-                  <div className="dual-grid">
+                  <div className="identity-top-grid">
                     <div className="form-group">
                       <label>角色名</label>
                       <input
@@ -3169,6 +3180,42 @@ export default function App() {
                         value={charDraft.name}
                         onChange={(e) => setCharDraft((p) => ({ ...p, name: e.target.value }))}
                       />
+                    </div>
+                    <div className="form-group">
+                      <label>性别</label>
+                      <div className="gender-picker" role="group" aria-label="角色性别">
+                        {[
+                          { id: "男", label: "男" },
+                          { id: "女", label: "女" },
+                          { id: "custom", label: "自定义" },
+                        ].map((option) => (
+                          <button
+                            type="button"
+                            key={option.id}
+                            className={charDraft.gender_mode === option.id ? "selected" : ""}
+                            aria-pressed={charDraft.gender_mode === option.id}
+                            onClick={() => {
+                              setError("");
+                              setCharDraft((p) => ({ ...p, gender_mode: option.id }));
+                            }}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                      {charDraft.gender_mode === "custom" && (
+                        <input
+                          className="gender-custom-input"
+                          maxLength={24}
+                          placeholder="请输入自定义性别"
+                          aria-label="自定义性别"
+                          value={charDraft.gender_custom || ""}
+                          onChange={(e) => {
+                            setError("");
+                            setCharDraft((p) => ({ ...p, gender_custom: e.target.value }));
+                          }}
+                        />
+                      )}
                     </div>
                     <div className="form-group">
                       <label>创建等级</label>
@@ -4104,6 +4151,7 @@ export default function App() {
                     <h3>基础信息</h3>
                     <div className="timeline-summary">{charDraft.name || "未命名角色"}</div>
                     <div className="timeline-content">
+                      {resolvedDraftGender ? `${resolvedDraftGender} · ` : ""}
                       <DescriptionTooltip
                         {...getSpeciesTooltip(charDraft.species, selectedSpeciesDef)}
                         label={localizeSpeciesName(charDraft.species)}

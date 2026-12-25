@@ -274,9 +274,10 @@ def apply_selected_adventure(
 def build_ai_adventure_prompt(characters: Iterable[Character], existing_hooks: Iterable[AdventureHook]) -> str:
     party_lines = []
     for character in characters or []:
+        gender_text = f"{character.gender}，" if character.gender else ""
         party_lines.append(
             "- "
-            f"{character.name}，{character.level}级，"
+            f"{character.name}，{gender_text}{character.level}级，"
             f"{character.species or character.race}，"
             f"{character.class_name}，背景：{character.background_name or character.background or '未指定'}。"
         )
