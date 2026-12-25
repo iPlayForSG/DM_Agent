@@ -3,6 +3,7 @@ from copy import deepcopy
 from functools import lru_cache
 import json
 from pathlib import Path
+import re
 
 from models import Character, InventoryItem, ResourcePool, SpellSlot, Stats
 from starter_shop import get_shop_catalog
@@ -14,13 +15,174 @@ FEATURE_LABELS = {
     "Jack of All Trades": "万事通", "Bardic Inspiration": "吟游激励", "Spellcasting": "施法",
     "Font of Inspiration": "激励之源", "Countercharm": "反迷惑", "Magical Secrets": "魔法奥秘",
     "Superior Inspiration": "卓越激励", "Words of Creation": "造物真言", "Extra Attack": "额外攻击",
+    "Two Extra Attacks": "额外攻击（二）", "Three Extra Attacks": "额外攻击（三）",
     "Second Wind": "回气", "Action Surge": "动作如潮", "Indomitable": "不屈",
-    "Weapon Mastery": "武器精通", "Fighting Style": "战斗风格", "Channel Divinity": "引导神力",
-    "Wild Shape": "荒野形态", "Pact Magic": "契约魔法", "Eldritch Invocations": "魔能祈唤",
-    "Mystic Arcanum": "玄奥秘法", "Sneak Attack": "偷袭", "Martial Arts": "武艺",
-    "Unarmored Defense": "无甲防御", "Unarmored Movement": "无甲移动", "Metamagic": "超魔法",
-    "Font of Magic": "魔力泉涌", "Scholar": "学者", "Arcane Recovery": "奥术回想",
+    "Tactical Mind": "战术思维", "Tactical Shift": "战术转进", "Tactical Master": "战术主宰",
+    "Studied Attacks": "究明攻击", "Weapon Mastery": "武器精通", "Fighting Style": "战斗风格",
+    "Channel Divinity": "引导神力", "Divine Order": "圣职教令", "Sear Undead": "灼灭亡灵",
+    "Blessed Strikes": "受祝打击", "Divine Intervention": "神圣干预", "Greater Divine Intervention": "高阶神圣干预",
+    "Wild Shape": "荒野形态", "Druidic": "德鲁伊语", "Primal Order": "原初教令",
+    "Wild Companion": "荒野伴侣", "Wild Resurgence": "荒野复苏", "Elemental Fury": "元素狂怒",
+    "Archdruid": "大德鲁伊", "Pact Magic": "契约魔法", "Eldritch Invocations": "魔能祈唤",
+    "Magical Cunning": "秘法巧思", "Contact Patron": "联络宗主", "Mystic Arcanum": "玄奥秘法",
+    "Eldritch Master": "魔能大师", "Sneak Attack": "偷袭", "Thieves' Cant": "盗贼黑话",
+    "Cunning Action": "诡诈动作", "Steady Aim": "稳固瞄准", "Uncanny Dodge": "直觉闪避",
+    "Cunning Strike": "诡诈打击", "Evasion": "闪避", "Reliable Talent": "可靠才能",
+    "Slippery Mind": "滑溜心智", "Elusive": "神出鬼没", "Stroke of Luck": "幸运一击",
+    "Martial Arts": "武艺", "Unarmored Defense": "无甲防御", "Unarmored Movement": "无甲移动",
+    "Monk's Focus": "武僧专注", "Uncanny Metabolism": "非凡代谢", "Deflect Attacks": "偏转攻击",
+    "Slow Fall": "缓落", "Stunning Strike": "震慑拳", "Empowered Strikes": "强力打击",
+    "Heightened Focus": "高阶专注", "Self-Restoration": "自我复原", "Deflect Energy": "偏转能量",
+    "Disciplined Survivor": "百炼生还者", "Perfect Focus": "完美专注", "Superior Defense": "至高防御",
+    "Body and Mind": "身心合一", "Rage": "狂暴", "Danger Sense": "危险感知",
+    "Primal Knowledge": "原初学识", "Reckless Attack": "鲁莽攻击", "Fast Movement": "快速移动",
+    "Feral Instinct": "野性直觉", "Instinctive Pounce": "本能猛扑", "Brutal Strike": "凶蛮打击",
+    "Relentless Rage": "不灭狂暴", "Persistent Rage": "持久狂暴", "Indomitable Might": "不屈伟力",
+    "Primal Champion": "原初斗士", "Lay on Hands": "圣疗之手", "Paladin's Smite": "圣武士斩击",
+    "Divine Smite": "神圣斩", "Faithful Steed": "忠实坐骑", "Aura of Protection": "守护灵光",
+    "Abjure Foes": "斥退强敌", "Radiant Strikes": "光耀打击", "Restoring Touch": "复原之触",
+    "Aura Expansion": "灵光扩展", "Favored Enemy": "宿敌", "Deft Explorer": "娴熟探险家",
+    "Roving": "漫游", "Tireless": "不知疲倦", "Nature's Veil": "自然面纱",
+    "Feral Senses": "野性感官", "Foe Slayer": "屠敌者", "Innate Sorcery": "先天术法",
+    "Metamagic": "超魔法", "Font of Magic": "魔力泉涌", "Sorcerous Restoration": "术法复苏",
+    "Sorcery Incarnate": "术法化身", "Arcane Apotheosis": "奥术神化", "Scholar": "学者",
+    "Arcane Recovery": "奥术回想", "Memorize Spell": "铭记法术", "Spell Mastery": "法术精通",
+    "Signature Spells": "招牌法术",
+    "Barbarian Subclass": "野蛮人子职", "Bard Subclass": "吟游诗人子职", "Cleric Subclass": "牧师子职",
+    "Druid Subclass": "德鲁伊子职", "Fighter Subclass": "战士子职", "Monk Subclass": "武僧子职",
+    "Paladin Subclass": "圣武士子职", "Ranger Subclass": "游侠子职", "Rogue Subclass": "游荡者子职",
+    "Sorcerer Subclass": "术士子职", "Warlock Subclass": "邪术师子职", "Wizard Subclass": "法师子职",
 }
+
+BUILTIN_FEATURE_DESCRIPTIONS = {
+    "Ability Score Improvement": "获得“属性值提升”专长（将一项属性提升2点，或将两项属性各提升1点，上限20），或选择另一项满足先决条件的通用专长。",
+    "Epic Boon": "获得一项传奇恩惠专长（或自选其他满足条件的专长），使一项属性提升1点（最高可达30）并获得高阶传奇能力。",
+    "Expertise": "选择你已熟练的指定数量技能获得专精；进行用到这些技能的属性检定时，你的熟练加值翻倍。",
+    "Jack of All Trades": "进行任何未应用你熟练加值且不具备熟练的属性检定时，你可以加上熟练加值的一半（向下取整）。",
+    "Bardic Inspiration": "以附赠动作激励60尺内一名能听见或看见你的其他生物，赋予一枚吟游激励骰（随等级由1d6成长至1d12）；1小时内其D20检定失败时可掷出该骰加到结果上。",
+    "Spellcasting": "允许你按照本职业施法属性、法术位与准备/已知规则准备并施展本职业法术列表中的戏法与环阶法术。",
+    "Font of Inspiration": "短休或长休均可恢复全部吟游激励次数；你还可以消耗一个法术位（无需动作）立即重获一次吟游激励。",
+    "Countercharm": "你或30尺内盟友在对抗魅惑或恐慌效应的豁免失败时，你可用反应令其立即重投该豁免，且新投骰具有优势。",
+    "Extra Attack": "你在自己回合内执行攻击动作时，可以发动两次攻击而非一次。",
+    "Two Extra Attacks": "你在自己回合内执行攻击动作时，可以发动三次攻击。",
+    "Three Extra Attacks": "你在自己回合内执行攻击动作时，可以发动四次攻击。",
+    "Second Wind": "以附赠动作重整旗鼓，恢复1d10加战士等级的生命值。短休恢复1次已用次数，长休恢复全部次数。",
+    "Action Surge": "在你的回合中额外执行一个动作（不能是魔法动作）。短休或长休后恢复。",
+    "Tactical Mind": "当你属性检定失败时，可消耗一次回气掷1d10加入检定结果；若仍失败则不消耗该次回气。",
+    "Tactical Shift": "每当你以附赠动作使用回气时，可同时移动至多等于速度一半的距离且不引发借机攻击。",
+    "Indomitable": "豁免检定失败时可重骰，并在新骰值上获得等同战士等级的加值；长休后恢复。",
+    "Weapon Mastery": "解锁指定数量武器的精通词条（如迅击、侵扰、失衡、推离、削弱、缓速、横扫、擦掠），每次长休后可更换所选武器种类。",
+    "Fighting Style": "获得一项战斗风格专长（如防御、对决、巨武器战斗、箭术、双武器战斗等），强化特定战斗流派。",
+    "Channel Divinity": "引导外层位面神圣能量产生魔法效应（如牧师的神圣火花与驱散亡灵，或子职专属圣力效应）；短休恢复1次，长休恢复全部。",
+    "Divine Order": "选择牧师圣职发展方向：守护者（获得重甲受训与军用武器熟练）或奇术师（额外习得1道牧师戏法，智力奥秘与宗教检定加感知调整值）。",
+    "Wild Shape": "以附赠动作化形为已知野兽形态，获得等同德鲁伊等级的临时生命并采用野兽体魄数据；短休恢复1次，长休恢复全部。",
+    "Primal Order": "选择德鲁伊原初发展方向：博识者（额外戏法，自然与奥秘检定加感知调整值）或守卫者（中甲受训与军用武器熟练）。",
+    "Pact Magic": "由异界宗主赐予契约法术位；所有契约法术位环阶相同，且每次短休或长休后全部恢复。",
+    "Eldritch Invocations": "习得魔能祈唤秘术（如苦痛魔爆、魔甲术、契约之刃/链/书等），持续强化你的魔法与能力。",
+    "Magical Cunning": "花费1分钟举行秘仪，恢复至多等于契约法术位上限一半（向上取整）的已消耗契约法术位；长休后恢复。",
+    "Mystic Arcanum": "宗主赐予高环奥秘法术（6至9环）；每项玄奥秘法无需法术位即可每长休施展一次。",
+    "Sneak Attack": "每回合一次，使用灵巧或远程武器攻击命中目标时，若该攻击具有优势，或目标5尺内有未失能的你的盟友且你无劣势，可额外造成偷袭d6伤害。",
+    "Thieves' Cant": "掌握盗贼黑话暗语与额外一门语言，可在日常交谈中隐藏只有同行能懂的暗语讯息。",
+    "Cunning Action": "每回合你都可以用附赠动作执行疾走、撤离或躲藏动作。",
+    "Steady Aim": "若你本回合尚未移动，可用附赠动作将本回合速度归零，使你在本回合内的下一次攻击检定具有优势。",
+    "Uncanny Dodge": "当你能看见的攻击者以攻击命中你时，可用反应令本次攻击对你造成的伤害减半。",
+    "Cunning Strike": "造成偷袭伤害时可放弃部分偷袭d6骰，换取绊倒、撤步、下毒等战术控制效应。",
+    "Evasion": "面对成功减半伤害的敏捷豁免时，若你未失能，豁免成功则不受伤害，豁免失败也仅受一半伤害。",
+    "Martial Arts": "无甲且未持盾、仅使用武僧武器或徒手打击时：攻击与伤害可用敏捷代替力量，徒手伤害骰随武艺骰成长，且可随时用附赠动作发动一次徒手打击。",
+    "Unarmored Defense": "未穿戴任何护甲时获得专属无甲护甲等级计算（野蛮人为10+敏捷调整值+体质调整值，可使用盾牌；武僧为10+敏捷调整值+感知调整值，不可持盾）。",
+    "Unarmored Movement": "未穿戴护甲且未持盾时，移动速度随武僧等级获得额外提升。",
+    "Monk's Focus": "凝聚内家专注点（旧称气），用于施展疾风连击（附赠动作两次徒手打击）、坚韧防御（附赠动作回避与撤离）与疾步如风（附赠动作疾走与撤离且跳跃翻倍）。短休或长休全部恢复。",
+    "Deflect Attacks": "被含钝击、穿刺或挥砍伤害的攻击命中时，可用反应减少1d10+敏捷调整值+武僧等级的伤害；减至0时可消耗1点专注反射反击。",
+    "Stunning Strike": "每回合一次，以武僧武器或徒手打击命中时可消耗1点专注迫使目标体质豁免，失败则震慑至你下回合开始。",
+    "Rage": "以附赠动作进入狂暴：获得钝击、穿刺、挥砍抗性，力量近战伤害附加狂暴加值，力量检定与力量豁免具有优势（穿重甲时不可获益，亦不可施法或维持专注）。",
+    "Reckless Attack": "你回合首次攻击前可宣布鲁莽攻击：本回合你的力量攻击检定均具优势，但直至你下回合开始前敌人对你的攻击也具优势。",
+    "Danger Sense": "只要你未处于失能状态，你进行的敏捷豁免检定具有优势。",
+    "Lay on Hands": "拥有总值等于圣武士等级5倍的治疗池。以附赠动作触碰生物恢复任意点数生命，或消耗5点解除其中毒状态。",
+    "Aura of Protection": "只要你未处于失能状态，你与你10尺灵光内的盟友进行任何豁免检定时均获得等同你魅力调整值（至少+1）的加值。",
+    "Favored Enemy": "你始终准备猎人印记，且拥有无需消耗法术位施展猎人印记的专属次数（长休恢复）。",
+    "Innate Sorcery": "以附赠动作释放体内奥术本源（持续1分钟）：你的术士法术豁免难度+1，且你的术士法术攻击检定具有优势。",
+    "Font of Magic": "掌握术法点储备，可在术法点与法术位之间灵活转化，并驱动超魔法；长休恢复。",
+    "Metamagic": "消耗术法点改造所施法术的形态，例如谨慎法术、远距法术、强效法术、瞬发法术、默发法术或孪生法术。",
+    "Arcane Recovery": "每天一次，完成短休时可冥想恢复总环阶不超过法师等级一半（向上取整）的已消耗法术位（单环最高5环）。",
+    "Scholar": "潜心钻研学术，从奥秘、历史、调查、医药、自然或宗教中选择一项你已熟练的技能获得专精。",
+}
+
+
+def _normalize_feature_key(name: str) -> str:
+    return re.sub(r"\s+", " ", str(name or "").replace("’", "'")).strip().casefold()
+
+
+@lru_cache(maxsize=1)
+def _corpus_feature_catalog():
+    """可选地从本地规范化《玩家手册2024》职业语料提取特性中文译名与原文；缺失时安全退回内置摘要。"""
+    corpus_dir = Path(__file__).parent / "Knowledge" / "grep_corpus" / "核心规则" / "玩家手册2024" / "角色职业"
+    if not corpus_dir.is_dir():
+        return {}
+    heading_pattern = re.compile(r"\*\*(\d+)级\s*[:：]\s*(.+?)\*\*", re.DOTALL)
+    split_pattern = re.compile(r"^(.+?)\s+([A-Za-z][A-Za-z0-9'’ /(),:-]*)$")
+    found = {}
+    for md_path in sorted(corpus_dir.rglob("*.md")):
+        try:
+            text = md_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        matches = list(heading_pattern.finditer(text))
+        for idx, match in enumerate(matches):
+            raw_title = re.sub(r"\s+", " ", match.group(2)).strip()
+            parts = split_pattern.match(raw_title)
+            if not parts:
+                continue
+            zh_title = parts.group(1).strip()
+            en_title = parts.group(2).strip()
+            body_start = match.end()
+            body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+            body = text[body_start:body_end]
+            # 截断到下一个 Markdown 大章节标题之前，防止把子职总起段带入上一条特性。
+            next_section = re.search(r"\n#{1,3}\s+", body)
+            if next_section:
+                body = body[:next_section.start()]
+            body = body.strip()
+            if not body:
+                continue
+            key = _normalize_feature_key(en_title)
+            if key not in found:
+                found[key] = {
+                    "name_display": zh_title,
+                    "description": body,
+                    "source_label": f"《玩家手册2024》 · {md_path.stem}",
+                }
+    return found
+
+
+def enrich_feature_entries(features, library=None):
+    corpus = _corpus_feature_catalog()
+    builtin_by_key = {_normalize_feature_key(k): v for k, v in BUILTIN_FEATURE_DESCRIPTIONS.items()}
+    labels_by_key = {_normalize_feature_key(k): v for k, v in FEATURE_LABELS.items()}
+    enriched = []
+    for raw_feature in features or []:
+        if not isinstance(raw_feature, dict):
+            enriched.append(raw_feature)
+            continue
+        feature = dict(raw_feature)
+        raw_name = str(feature.get("name") or "").strip()
+        key = _normalize_feature_key(raw_name)
+        corpus_hit = corpus.get(key) or {}
+        if not feature.get("name_display") or feature.get("name_display") == raw_name:
+            localized = (
+                FEATURE_LABELS.get(raw_name)
+                or labels_by_key.get(key)
+                or corpus_hit.get("name_display")
+                or (library.localize_game_terms(raw_name) if library else raw_name)
+            )
+            feature["name_display"] = localized
+        if not feature.get("description"):
+            description = corpus_hit.get("description") or BUILTIN_FEATURE_DESCRIPTIONS.get(raw_name) or builtin_by_key.get(key) or ""
+            if description:
+                feature["description"] = description
+        if not feature.get("source_label") and corpus_hit.get("source_label"):
+            feature["source_label"] = corpus_hit["source_label"]
+        enriched.append(feature)
+    return enriched
 SUBCLASS_LABELS = {
     "College of Dance": "舞蹈学院", "College of Glamour": "魅惑学院", "College of Lore": "逸闻学院", "College of Valor": "勇气学院",
     "Life Domain": "生命领域", "Light Domain": "光明领域", "Trickery Domain": "诡术领域", "War Domain": "战争领域",
@@ -158,7 +320,9 @@ def options(rules, character):
     if set(character.mystic_arcanum) - {str(x) for x in arcanum_levels}:
         errors.append("玄奥秘法环级超出当前职业等级")
     from class_resources import resource_profile
-    resources = resource_profile(name, level, scores, character.subclass_id, character.mystic_arcanum)
+    from resource_rule_text import project_resources
+    raw_resources = resource_profile(name, level, scores, character.subclass_id, character.mystic_arcanum)
+    projected_resources = project_resources(raw_resources, name, level, character.subclass_id)
     expertise_count = 0
     if level > 1:
         if name == "Bard": expertise_count = 4 if level >= 9 else 2
@@ -168,8 +332,7 @@ def options(rules, character):
     features = [{**feature, "origin": name} for feature in data["features"] if feature["level"] <= level]
     if subclass:
         features += [{**feature, "origin": subclass["name"]} for feature in subclass["features"] if feature["level"] <= level]
-    for feature in features:
-        feature["name_display"] = FEATURE_LABELS.get(feature["name"], rules.library.localize_game_terms(feature["name"]))
+    features = enrich_feature_entries(features, rules.library)
     weapon_previews = {}
     preview_actor = character.model_copy(update={"stats": Stats(**scores)})
     for item in get_shop_catalog():
@@ -178,7 +341,23 @@ def options(rules, character):
             weapon_previews[item["name"]] = attack
             weapon_previews[rules.library.localize_game_terms(item["name"])] = attack
     def spell_summary(spell):
-        return {key: spell[key] for key in ("name", "nameEN", "level", "school") if key in spell}
+        summary = {
+            key: spell[key]
+            for key in (
+                "name", "nameEN", "level", "school",
+                "desc", "description", "higherLevels", "higher_levels",
+                "castingTime", "casting_time", "range", "duration",
+                "components", "concentration", "ritual",
+            )
+            if key in spell
+        }
+        if "description" not in summary and summary.get("desc"):
+            summary["description"] = summary["desc"]
+        if "higher_levels" not in summary and summary.get("higherLevels"):
+            summary["higher_levels"] = summary["higherLevels"]
+        if "casting_time" not in summary and summary.get("castingTime"):
+            summary["casting_time"] = summary["castingTime"]
+        return summary
     spell_ability = spell_data.get("spellcasting_ability") or base.get("spellcasting_ability", "")
     if not spell_ability and subclass:
         spell_ability = next((block["ability"].upper() for block in subclass.get("additional_spells", []) if block.get("ability")), "")
@@ -195,7 +374,7 @@ def options(rules, character):
         "arcanum_levels": arcanum_levels, "features": features, "metrics": metrics,
         "spells": [spell_summary(spell) for spell in spell_lookup.values()],
         "class_config": {"starting_cantrips": cantrips, "starting_prepared_spells": prepared,
-                         "starting_spell_slots": slots, "resources": resources,
+                         "starting_spell_slots": slots, "resources": projected_resources,
                          "spellcasting_ability": spell_ability,
                          "spellcasting_mode": base.get("spellcasting_mode", "prepared")},
     }
@@ -207,7 +386,10 @@ def apply(rules, character):
     profile = options(rules, character)
     character.stats = Stats(**profile["stats"])
     character.subclass_name = profile["subclass_name"]
-    character.class_features = profile["features"]
+    character.class_features = [
+        {k: v for k, v in feature.items() if k in {"name", "level", "source", "origin", "name_display"}}
+        for feature in profile["features"]
+    ]
     character.experience_points = profile["experience_points"]
     character.hp_max = character.hp_current = profile["hp_max"]
     character.hit_die_size = int(profile.get("hit_die") or 8)
@@ -216,7 +398,11 @@ def apply(rules, character):
     character.spells.cantrips = list(dict.fromkeys([*character.spells.cantrips, *profile["forced_cantrips"]]))
     character.spells.prepared = list(dict.fromkeys([*character.spells.prepared, *profile["forced_spells"]]))
     character.spells.slots = {str(level): SpellSlot(total=int(total), used=0) for level, total in profile["class_config"]["starting_spell_slots"].items()}
-    character.resources = {name: ResourcePool(**value) for name, value in profile["class_config"]["resources"].items()}
+    resource_fields = set(ResourcePool.model_fields.keys())
+    character.resources = {
+        res_name: ResourcePool(**{k: v for k, v in value.items() if k in resource_fields})
+        for res_name, value in profile["class_config"]["resources"].items()
+    }
     character.class_resource_version = 1
     for skill in character.expertise_skills:
         if character.skill_proficiencies.get(skill, 0): character.skill_proficiencies[skill] = 2

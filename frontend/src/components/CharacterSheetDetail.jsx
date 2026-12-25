@@ -3,6 +3,7 @@ import DescriptionTooltip from "../DescriptionTooltip";
 import { IconAdventurer, IconTome } from "./Icons";
 import {
   ABILITY_METHOD_LABELS,
+  SKILL_LABELS,
   STATS,
   formatAbilityModifier,
   formatAttackSummary,
@@ -18,11 +19,23 @@ import {
   localizeEquipmentType,
   localizeName,
   localizeOriginFeat,
-  localizeSkill,
   localizeSpeciesName,
   localizeSpellcastingMode,
   localizeStat,
 } from "../dndLabels";
+import {
+  ALL_SKILL_KEYS,
+  SKILL_GLOSSARY,
+  computeSkillModifier,
+  getAbilityTooltip,
+  getClassTooltip,
+  getOriginFeatTooltip,
+  getSkillTooltip,
+  getSpeciesTooltip,
+  getTermTooltip,
+  getWeaponPropertyTooltip,
+  resolveSkillKey,
+} from "../dndGlossary";
 
 export function SpellNames({ names, options = [] }) {
   return names.map((name, index) => {
@@ -30,7 +43,7 @@ export function SpellNames({ names, options = [] }) {
     const metadata = [
       spell.level === 0 ? "戏法" : spell.level != null ? `${spell.level} 环` : "",
       spell.school_display || spell.school,
-      spell.casting_time && `施法时间：${spell.casting_time}`,
+      (spell.casting_time || spell.castingTime) && `施法时间：${spell.casting_time || spell.castingTime}`,
       spell.range && `距离：${spell.range}`,
       spell.duration && `持续：${spell.duration}`,
       spell.components && `成分：${spell.components}`,
@@ -41,10 +54,10 @@ export function SpellNames({ names, options = [] }) {
       <React.Fragment key={name}>
         {index > 0 && "、"}
         <DescriptionTooltip
-          label={localizeName(name)}
-          description={spell.description_display || spell.description}
+          label={localizeName(spell.name_display || spell.name || name)}
+          description={spell.description_display || spell.description || spell.desc}
           metadata={metadata}
-          extra={spell.higher_levels}
+          extra={spell.higher_levels || spell.higherLevels}
         />
       </React.Fragment>
     );
@@ -65,6 +78,8 @@ export default function CharacterSheetDetail({ character }) {
   }
 
   const stats = character.stats || {};
+  const level = Number(character.level || 1);
+  const profBonus = 2 + Math.floor((Math.max(1, level) - 1) / 4);
   const resources = Object.entries(character.resources || {});
   const inventory = character.inventory || [];
   const attacks = inventory.filter((item) => item.type === "weapon" && item.quantity > 0);
@@ -72,11 +87,24 @@ export default function CharacterSheetDetail({ character }) {
   const cantrips = spells.cantrips_display || spells.cantrips || [];
   const prepared = spells.prepared_display || spells.prepared || [];
   const slots = Object.entries(spells.slots || {}).filter(([, slot]) => Number(slot?.total ?? slot ?? 0) > 0);
-  const skills = Object.entries(character.skill_proficiencies || {}).filter(([, rank]) => Number(rank) > 0);
   const saves = Object.entries(character.save_proficiencies || {}).filter(([, proficient]) => Boolean(proficient));
   const statuses = character.status_effects_display || character.status_effects || [];
   const experiences = character.major_experiences || [];
   const starterChoices = Object.entries(character.starter_choice_ids || {});
+
+  const rankBySkillKey = {};
+  for (const [rawKey, rank] of Object.entries(character.skill_proficiencies || {})) {
+    const resolved = resolveSkillKey(rawKey);
+    if (resolved) rankBySkillKey[resolved] = Math.max(Number(rankBySkillKey[resolved] || 0), Number(rank || 0));
+  }
+  for (const expSkill of character.expertise_skills || []) {
+    const resolved = resolveSkillKey(expSkill);
+    if (resolved && rankBySkillKey[resolved] > 0) rankBySkillKey[resolved] = 2;
+  }
+
+  const speciesInfo = getSpeciesTooltip(character.species || character.race);
+  const classInfo = getClassTooltip(character.class_name);
+  const originFeatInfo = getOriginFeatTooltip(character.origin_feat);
 
   return (
     <article className="character-sheet">
@@ -88,46 +116,68 @@ export default function CharacterSheetDetail({ character }) {
           <p className="eyebrow">D&amp;D 2024 角色卡典藏卷宗</p>
           <h1>{character.name}</h1>
           <p>
-            {localizeSpeciesName(character.species || character.race)} ·{" "}
-            {localizeBackgroundName(character.background_name || character.background)} ·{" "}
-            {character.class_name_display || localizeClassName(character.class_name)} {character.level}级
-            {character.subclass_name ? `（${character.subclass_name}）` : ""}
+            <DescriptionTooltip
+              label={localizeSpeciesName(character.species || character.race)}
+              metadata={speciesInfo.metadata}
+              description={speciesInfo.description}
+            />{" "}
+            · {localizeBackgroundName(character.background_name || character.background)} ·{" "}
+            <DescriptionTooltip
+              label={character.class_name_display || localizeClassName(character.class_name)}
+              metadata={classInfo.metadata}
+              description={classInfo.description}
+            />{" "}
+            {level}级{character.subclass_name ? `（${character.subclass_name}）` : ""} ·{" "}
+            <DescriptionTooltip {...getTermTooltip("熟练加值", `熟练加值 +${profBonus}`)} />
           </p>
         </div>
       </header>
 
       <section className="sheet-vital-strip" aria-label="核心战斗指标">
         <div className="vital-cell vital-hp">
-          <span>生命值</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("生命值", "生命值")} />
+          </span>
           <strong>
             {character.hp_current}/{character.hp_max}
           </strong>
         </div>
         <div className="vital-cell">
-          <span>临时生命</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("临时生命", "临时生命")} />
+          </span>
           <strong>{character.temp_hp || 0}</strong>
         </div>
         <div className="vital-cell">
-          <span>护甲等级 (AC)</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("护甲等级", "护甲等级 (AC)")} />
+          </span>
           <strong>{character.ac}</strong>
         </div>
         <div className="vital-cell">
-          <span>移动速度</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("移动速度", "移动速度")} />
+          </span>
           <strong>{character.speed} 尺</strong>
         </div>
         <div className="vital-cell">
-          <span>先攻加值</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻加值")} />
+          </span>
           <strong>{formatSigned(character.initiative_bonus)}</strong>
         </div>
         <div className="vital-cell">
-          <span>生命骰</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("生命骰", "生命骰")} />
+          </span>
           <strong>
-            {character.hit_dice_remaining ?? (character.level || 1)}/{character.level || 1}d
-            {character.hit_die_size || 8}
+            {character.hit_dice_remaining ?? level}/{level}d{character.hit_die_size || 8}
           </strong>
         </div>
         <div className={`vital-cell ${Number(character.exhaustion_level || 0) > 0 ? "vital-warning" : ""}`}>
-          <span>力竭等级</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("力竭等级", "力竭等级")} />
+          </span>
           <strong>Lv.{character.exhaustion_level || 0}</strong>
         </div>
       </section>
@@ -136,16 +186,31 @@ export default function CharacterSheetDetail({ character }) {
         <section className="sheet-panel ability-panel">
           <h3>六维属性</h3>
           <div className="ability-score-grid">
-            {STATS.map((stat) => (
-              <div key={stat} className="ability-score">
-                <span>{localizeStat(stat)}</span>
-                <strong>{stats[stat] ?? 10}</strong>
-                <em>{formatAbilityModifier(stats[stat])}</em>
-              </div>
-            ))}
+            {STATS.map((stat) => {
+              const score = stats[stat] ?? 10;
+              const abilityInfo = getAbilityTooltip(stat, {
+                score,
+                proficientSave: Boolean(character.save_proficiencies?.[stat]),
+              });
+              return (
+                <div key={stat} className="ability-score">
+                  <span>
+                    <DescriptionTooltip
+                      label={localizeStat(stat)}
+                      metadata={abilityInfo.metadata}
+                      description={abilityInfo.description}
+                    />
+                  </span>
+                  <strong>{score}</strong>
+                  <em>{formatAbilityModifier(score)}</em>
+                </div>
+              );
+            })}
           </div>
           <p className="sheet-panel-note">
-            生成方式：{ABILITY_METHOD_LABELS[character.ability_generation_method || "point_buy"] || character.ability_generation_method}
+            生成方式：
+            {ABILITY_METHOD_LABELS[character.ability_generation_method || "point_buy"] ||
+              character.ability_generation_method}
           </p>
         </section>
 
@@ -154,7 +219,7 @@ export default function CharacterSheetDetail({ character }) {
           <div className="sheet-data-grid">
             <div>
               <span>等级</span>
-              <strong>{character.level || 1}级</strong>
+              <strong>{level}级</strong>
             </div>
             {character.subclass_name && (
               <div>
@@ -168,21 +233,35 @@ export default function CharacterSheetDetail({ character }) {
             </div>
             <div>
               <span>起源专长</span>
-              <strong>{localizeOriginFeat(character.origin_feat) || "未记录"}</strong>
+              <strong>
+                {character.origin_feat ? (
+                  <DescriptionTooltip
+                    label={localizeOriginFeat(character.origin_feat)}
+                    metadata={originFeatInfo.metadata}
+                    description={originFeatInfo.description}
+                  />
+                ) : (
+                  "未记录"
+                )}
+              </strong>
             </div>
             <div>
               <span>经验值</span>
               <strong>{character.experience_points || 0}</strong>
             </div>
             <div>
-              <span>英雄激励</span>
+              <span>
+                <DescriptionTooltip {...getTermTooltip("英雄激励", "英雄激励")} />
+              </span>
               <strong>{character.inspiration ? "已就绪（失败检定可重投）" : "无"}</strong>
             </div>
             {(Number(character.hp_current || 0) <= 0 ||
               Number(character.death_save_successes || 0) > 0 ||
               Number(character.death_save_failures || 0) > 0) && (
               <div>
-                <span>死亡豁免</span>
+                <span>
+                  <DescriptionTooltip {...getTermTooltip("死亡豁免", "死亡豁免")} />
+                </span>
                 <strong>
                   成功 {character.death_save_successes || 0}/3 · 失败 {character.death_save_failures || 0}/3
                   {character.is_stable ? "（伤势稳定）" : ""}
@@ -196,35 +275,77 @@ export default function CharacterSheetDetail({ character }) {
           </div>
           {statuses.length > 0 && (
             <div className="tags sheet-tags">
-              {statuses.map((status) => (
-                <span key={status} className="tag">
-                  {status}
-                </span>
-              ))}
+              {statuses.map((status) => {
+                const statusTip = getTermTooltip(status, status);
+                return (
+                  <span key={status} className="tag">
+                    <DescriptionTooltip
+                      label={status}
+                      metadata={statusTip.metadata}
+                      description={statusTip.description}
+                    />
+                  </span>
+                );
+              })}
             </div>
           )}
         </section>
 
         <section className="sheet-panel">
-          <h3>技能与豁免熟练</h3>
-          {skills.length === 0 && saves.length === 0 ? (
-            <p className="empty-text">没有记录熟练项。</p>
-          ) : (
-            <>
-              {skills.length > 0 && (
-                <p className="timeline-content">
-                  <strong>技能：</strong>
-                  {skills.map(([skill, rank]) => `${localizeSkill(skill)}${Number(rank) === 2 ? "（专精）" : ""}`).join("、")}
-                </p>
-              )}
-              {saves.length > 0 && (
-                <p className="timeline-content">
-                  <strong>豁免：</strong>
-                  {saves.map(([save]) => localizeStat(save)).join("、")}
-                </p>
-              )}
-            </>
+          <h3>全部技能与豁免（悬停虚线查看规则）</h3>
+          {saves.length > 0 && (
+            <p className="timeline-content" style={{ marginBottom: 8 }}>
+              <strong>
+                <DescriptionTooltip {...getTermTooltip("豁免检定", "豁免熟练")} />：
+              </strong>
+              {saves.map(([save], idx) => {
+                const saveScore = Number(stats[save] ?? 10);
+                const saveMod = Math.floor((saveScore - 10) / 2) + profBonus;
+                const saveInfo = getAbilityTooltip(save, { score: saveScore, proficientSave: true });
+                return (
+                  <React.Fragment key={save}>
+                    {idx > 0 && "、"}
+                    <DescriptionTooltip
+                      label={`${localizeStat(save)} ${formatSigned(saveMod)}`}
+                      metadata={saveInfo.metadata}
+                      description={saveInfo.description}
+                    />
+                  </React.Fragment>
+                );
+              })}
+            </p>
           )}
+          <div className="sheet-skill-matrix">
+            {ALL_SKILL_KEYS.map((skillKey) => {
+              const rank = Number(rankBySkillKey[skillKey] || 0);
+              const mod = computeSkillModifier(stats, skillKey, rank, level, character.class_name);
+              const skillInfo = getSkillTooltip(skillKey, { rank, modifier: mod });
+              const abilityShort = localizeStat(SKILL_GLOSSARY[skillKey]?.ability || "");
+              return (
+                <div
+                  key={skillKey}
+                  className={`sheet-skill-row ${
+                    rank >= 2 ? "is-expertise" : rank === 1 ? "is-proficient" : ""
+                  }`}
+                >
+                  <span className="sheet-skill-name">
+                    <span
+                      className="sheet-skill-dot"
+                      title={rank >= 2 ? "专精" : rank === 1 ? "熟练" : "未熟练"}
+                      aria-hidden="true"
+                    />
+                    <DescriptionTooltip
+                      label={`${SKILL_LABELS[skillKey] || skillInfo.label}${rank >= 2 ? "（专精）" : ""}`}
+                      metadata={skillInfo.metadata}
+                      description={skillInfo.description}
+                    />
+                    <small className="sheet-skill-ability">{abilityShort}</small>
+                  </span>
+                  <span className="sheet-skill-mod">{formatSigned(mod)}</span>
+                </div>
+              );
+            })}
+          </div>
         </section>
 
         {character.class_features?.length > 0 && (
@@ -234,7 +355,13 @@ export default function CharacterSheetDetail({ character }) {
               {character.class_features.map((feature, index) => (
                 <div className="timeline-content feature-line" key={`${feature.name}-${index}`}>
                   <span className="feature-level-tag">{feature.level}级</span>
-                  <span>{feature.name_display || feature.name}</span>
+                  <span>
+                    <DescriptionTooltip
+                      label={feature.name_display || feature.name}
+                      metadata={[`${feature.level}级职业特性`, feature.source_label].filter(Boolean)}
+                      description={feature.description_display || feature.description}
+                    />
+                  </span>
                 </div>
               ))}
             </div>
@@ -266,15 +393,41 @@ export default function CharacterSheetDetail({ character }) {
           {attacks.length === 0 ? (
             <p className="empty-text">没有记录武器或攻击项。</p>
           ) : (
-            attacks.map((attack, index) => (
-              <div key={`${attack.name}-${index}`} className="attack-card">
-                <strong>{attack.name_display || attack.name}</strong>
-                <span>{formatAttackSummary(attack) || "攻击资料未完整记录"}</span>
-                {(attack.properties_display || attack.properties)?.length > 0 && (
-                  <small>{(attack.properties_display || attack.properties).join("、")}</small>
-                )}
-              </div>
-            ))
+            attacks.map((attack, index) => {
+              const rawProps = attack.properties || [];
+              const displayProps = attack.properties_display || rawProps;
+              return (
+                <div key={`${attack.name}-${index}`} className="attack-card">
+                  <strong>
+                    <DescriptionTooltip
+                      label={attack.name_display || attack.name}
+                      metadata={[localizeEquipmentType(attack.type)]}
+                      description={
+                        attack.description_display || attack.description || attack.notes_display || attack.notes
+                      }
+                    />
+                  </strong>
+                  <span>{formatAttackSummary(attack) || "攻击资料未完整记录"}</span>
+                  {displayProps.length > 0 && (
+                    <small>
+                      {displayProps.map((prop, propIndex) => {
+                        const propTip = getWeaponPropertyTooltip(prop || rawProps[propIndex]);
+                        return (
+                          <React.Fragment key={`${attack.name}-${prop}`}>
+                            {propIndex > 0 && "、"}
+                            <DescriptionTooltip
+                              label={propTip.label}
+                              metadata={propTip.metadata}
+                              description={propTip.description}
+                            />
+                          </React.Fragment>
+                        );
+                      })}
+                    </small>
+                  )}
+                </div>
+              );
+            })
           )}
         </section>
 
@@ -287,11 +440,15 @@ export default function CharacterSheetDetail({ character }) {
               <div className="sheet-data-grid compact">
                 <div>
                   <span>施法属性</span>
-                  <strong>{localizeStat(spells.ability)}</strong>
+                  <strong>
+                    <DescriptionTooltip {...getAbilityTooltip(spells.ability)} />
+                  </strong>
                 </div>
                 <div>
                   <span>施法方式</span>
-                  <strong>{localizeSpellcastingMode(spells.casting_mode)}</strong>
+                  <strong>
+                    <DescriptionTooltip {...getTermTooltip(localizeSpellcastingMode(spells.casting_mode))} />
+                  </strong>
                 </div>
               </div>
               {slots.length > 0 && (
@@ -338,7 +495,7 @@ export default function CharacterSheetDetail({ character }) {
                 </div>
                 <em>x{item.quantity || 1}</em>
                 {item.effect_summary && <p className="item-effect-summary">{item.effect_summary}</p>}
-                {item.notes && <p>{item.notes}</p>}
+                {item.notes && <p>{item.notes_display || item.notes}</p>}
                 {(item.tags_display || item.tags)?.length > 0 && (
                   <small>{(item.tags_display || item.tags).join("、")}</small>
                 )}

@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.responses import JSONResponse
@@ -681,6 +681,10 @@ def _add_display_fields(value):
         owner = value.get("class_name") or value.get("name") or ""
         value = {**value, "resources": project_resources(value["resources"], owner, value.get("level", 1), value.get("subclass_id", ""))}
 
+    if isinstance(value.get("class_features"), list):
+        from level_creation import enrich_feature_entries
+        value = {**value, "class_features": enrich_feature_entries(value["class_features"], library)}
+
     localized = {key: _add_display_fields(item) for key, item in value.items()}
     display_keys = {
         "name",
@@ -915,8 +919,9 @@ def action_options_payload(state: GameState):
                     },
                 },
                 "items": _build_item_options(character),
-                "skills": sorted(character.skill_proficiencies.keys()),
-                "saves": sorted(character.save_proficiencies.keys()),
+                "skills": sorted(k for k, v in character.skill_proficiencies.items() if int(v or 0) > 0),
+                "saves": sorted(k for k, v in character.save_proficiencies.items() if v),
+                "class_features": _add_display_fields({"class_features": character.class_features}).get("class_features", []),
                 "resources": {
                     name: {
                         "current_value": pool.current_value,
@@ -1150,7 +1155,22 @@ async def list_characters():
 
 
 @app.post("/api/v1/characters")
-async def create_character(char: Character):
+async def create_character(request: Request, char: Character):
+    raw_payload: Any = None
+    try:
+        raw_payload = await request.json()
+    except Exception:
+        raw_payload = None
+    explicit_id = (
+        str(raw_payload.get("character_id") or "").strip()
+        if isinstance(raw_payload, dict)
+        else ""
+    )
+    has_existing = getattr(char_storage, "has_character", lambda _cid: False)
+    allocate_id = getattr(char_storage, "allocate_character_id", None)
+    if not explicit_id or has_existing(char.character_id):
+        from models import random_id
+        char.character_id = allocate_id() if callable(allocate_id) else random_id("char")
     try:
         char = rule_catalog.apply_builder_defaults(char)
     except ValueError as exc:
@@ -1172,7 +1192,10 @@ async def get_character(identifier: str):
     char = char_storage.load_character(identifier)
     if not char:
         raise HTTPException(status_code=404, detail="Character not found")
-    return _add_display_fields(char.model_dump(mode="json"))
+    payload = _add_display_fields(char.model_dump(mode="json"))
+    payload["spells"] = {**payload.get("spells", {}), "options": _build_spell_options(char)}
+    payload["inventory"] = _build_item_options(char)
+    return payload
 
 
 @app.post("/api/v1/characters/{identifier}/delete")

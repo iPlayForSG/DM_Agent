@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import DescriptionTooltip from "./DescriptionTooltip";
 import LevelBuildChoices from "./LevelBuildChoices";
-import CharacterSheetDetail from "./components/CharacterSheetDetail";
+import CharacterSheetDetail, { SpellNames } from "./components/CharacterSheetDetail";
 import {
   IconAdventurer,
   IconCompass,
@@ -23,7 +23,19 @@ import {
   SceneActorPanel,
   TimelinePanel,
 } from "./components/SessionPanels";
-import ShopCarousel, { ChoiceButton, SpellChoiceButton } from "./components/ShopCarousel";
+import EquipmentShopWorkbench, { ChoiceButton, SpellChoiceButton } from "./components/ShopCarousel";
+import {
+  computeSkillModifier,
+  getAbilityTooltip,
+  getBackgroundTooltip,
+  getClassTooltip,
+  getOriginFeatTooltip,
+  getSkillTooltip,
+  getSpeciesTooltip,
+  getSpeciesTraitTooltip,
+  getSpellTooltipProps,
+  getTermTooltip,
+} from "./dndGlossary";
 import {
   ABILITY_METHOD_LABELS,
   ADVENTURE_SCALE_FILTERS,
@@ -64,6 +76,7 @@ import {
   formatMonsterPreviewLine,
   formatMonsterSummary,
   formatResourceRecovery,
+  formatSigned,
   formatSpellSlotLine,
   getSpellLevel,
   localizeAlignment,
@@ -377,6 +390,7 @@ export default function App() {
     };
   }, [levelRequest]);
 
+  const selectedSpeciesDef = builder.species.find((s) => s.name === charDraft.species) || null;
   const background = builder.backgrounds.find((b) => b.name === charDraft.background_name);
   const backgroundSkills = new Set(background?.skill_proficiencies || []);
   const builderReady = builder.species.length > 0 && builder.backgrounds.length > 0 && builder.classes.length > 0;
@@ -396,10 +410,32 @@ export default function App() {
       [item.name_display || item.name, item],
     ]),
   );
-  const shopTypeOrder = ["armor", "weapon", "focus", "tool", "pack", "book", "clothing", "gear", "ammo"];
-  const groupedShopItems = shopTypeOrder
-    .map((type) => ({ type, items: equipmentShopItems.filter((item) => item.type === type) }))
-    .filter((group) => group.items.length > 0);
+  const characterNameCounts = {};
+  for (const entry of characters) {
+    const clean = String(entry?.name || "").trim();
+    if (clean) characterNameCounts[clean] = (characterNameCounts[clean] || 0) + 1;
+  }
+  const duplicateCharacterNames = new Set(
+    Object.entries(characterNameCounts)
+      .filter(([, count]) => count > 1)
+      .map(([name]) => name),
+  );
+  function formatCharacterCardSubtitle(character) {
+    if (!character) return "";
+    const parts = [];
+    const speciesLabel =
+      character.species_display || (character.species ? localizeSpeciesName(character.species) : "");
+    if (speciesLabel) parts.push(speciesLabel);
+    const clsLabel = character.class_name_display || localizeClassName(character.class_name);
+    const clsWithSub = character.subclass_name ? `${clsLabel}（${character.subclass_name}）` : clsLabel;
+    if (clsWithSub) parts.push(clsWithSub);
+    parts.push(`${character.level || 1}级`);
+    if (duplicateCharacterNames.has(String(character.name || "").trim())) {
+      const shortId = String(character.character_id || "").replace(/^char-/, "").slice(-4);
+      if (shortId) parts.push(`#${shortId}`);
+    }
+    return parts.join(" · ");
+  }
   const starterResources = Object.entries(classDef?.resources || {});
   const startingSpellSlots = Object.entries(classDef?.starting_spell_slots || {});
   const cantripOptions = spellList.filter(
@@ -809,8 +845,12 @@ export default function App() {
   }
 
   function requestCharacterDeletion(character) {
+    const subtitle = formatCharacterCardSubtitle(character);
     beginDeleteRequest("character", [
-      { id: character.character_id, label: character.name || character.character_id },
+      {
+        id: character.character_id,
+        label: subtitle ? `${character.name}（${subtitle}）` : character.name || character.character_id,
+      },
     ]);
   }
 
@@ -1182,6 +1222,31 @@ export default function App() {
 
     setError("");
     setCharDraft((prev) => ({ ...prev, stats: { ...prev.stats, [stat]: nextValue } }));
+  }
+
+  function resetStatsToMinimum() {
+    const minimum = Number(pointBuyRules.minimum || 8);
+    setError("");
+    setCharDraft((prev) => ({
+      ...prev,
+      stats: Object.fromEntries(STATS.map((stat) => [stat, minimum])),
+    }));
+  }
+
+  function applyRecommendedStats() {
+    setError("");
+    setCharDraft((prev) => ({
+      ...prev,
+      stats: recommendedStatsForClass(prev.class_name),
+    }));
+  }
+
+  function clearCustomPurchaseCart() {
+    setError("");
+    setCharDraft((prev) => ({
+      ...prev,
+      custom_purchase_items: {},
+    }));
   }
 
   function applyAbilityPool(method, pool, rolls = []) {
@@ -2793,10 +2858,7 @@ export default function App() {
                         </span>
                         <span className="list-entry-copy">
                           <strong>{character.name}</strong>
-                          <small>
-                            {character.class_name_display || localizeClassName(character.class_name)} ·{" "}
-                            {character.level}级
-                          </small>
+                          <small>{formatCharacterCardSubtitle(character)}</small>
                         </span>
                       </button>
                       {!characterDeleteMode && (
@@ -2906,10 +2968,7 @@ export default function App() {
                         </span>
                         <span>
                           <strong>{character.name}</strong>
-                          <small>
-                            {character.class_name_display || localizeClassName(character.class_name)} ·{" "}
-                            {character.level}级
-                          </small>
+                          <small>{formatCharacterCardSubtitle(character)}</small>
                         </span>
                       </button>
                       {!characterDeleteMode && (
@@ -2989,35 +3048,115 @@ export default function App() {
                 ))}
               </div>
 
-              <aside className="creator-live-summary" aria-label="当前构筑摘要">
+              <aside className="creator-live-summary is-sticky-hud" aria-label="当前构筑与点数预算看板">
                 <div className="summary-chip">
-                  <span>冒险者</span>
+                  <span>冒险者 / 出身</span>
                   <strong>{charDraft.name.trim() || "未命名"}</strong>
+                  <small>
+                    {localizeSpeciesName(charDraft.species)} ·{" "}
+                    {background?.name_display || localizeBackgroundName(charDraft.background_name) || "待选背景"}
+                  </small>
                 </div>
                 <div className="summary-chip">
-                  <span>等级 / 职业</span>
+                  <span>职业与体魄</span>
                   <strong>
                     {charDraft.level || 1}级 ·{" "}
-                    {classDef?.name_display || localizeClassName(charDraft.class_name) || "待选择"}
+                    {classDef?.name_display || localizeClassName(charDraft.class_name) || "待选职业"}
                   </strong>
+                  <small>生命上限 {computedHpMax} HP</small>
                 </div>
-                <div className="summary-chip">
-                  <span>种族 / 背景</span>
+                <button
+                  type="button"
+                  className={`summary-chip is-interactive ${
+                    creatorStep === 1 ? "is-focused" : ""
+                  } ${
+                    abilityGenerationMethod === "point_buy"
+                      ? pointBuyRemaining < 0
+                        ? "is-danger"
+                        : pointBuyRemaining === 0
+                          ? "is-complete"
+                          : "is-pending"
+                      : abilityAssignmentComplete
+                        ? "is-complete"
+                        : "is-pending"
+                  }`}
+                  onClick={() => goToCreatorStep(1)}
+                  title="点击前往属性与构筑步骤"
+                >
+                  <span>属性点数</span>
                   <strong>
-                    {localizeSpeciesName(charDraft.species)} ·{" "}
-                    {background?.name_display || localizeBackgroundName(charDraft.background_name) || "待选择"}
+                    {abilityGenerationMethod === "point_buy"
+                      ? `剩余 ${pointBuyRemaining} / ${pointBuyRules.budget} 点`
+                      : ABILITY_METHOD_LABELS[abilityGenerationMethod]}
                   </strong>
-                </div>
-                <div className="summary-chip">
-                  <span>生命上限</span>
-                  <strong>{computedHpMax} HP</strong>
-                </div>
-                <div className="summary-chip">
-                  <span>当前步骤</span>
+                  <small>
+                    {abilityGenerationMethod === "point_buy"
+                      ? pointBuyRemaining === 0
+                        ? "27 点已分配完毕"
+                        : pointBuyRemaining > 0
+                          ? `已用 ${pointBuySpent} 点，还可加点`
+                          : `超出预算 ${Math.abs(pointBuyRemaining)} 点`
+                      : `已分配 ${STATS.filter((s) => abilityAssignments[s]).length}/${STATS.length} 项`}
+                  </small>
+                </button>
+                <button
+                  type="button"
+                  className={`summary-chip is-interactive ${
+                    creatorStep === 1 || creatorStep === 3 ? "is-focused" : ""
+                  } ${
+                    classDef && selectedClassSkillCount === classSkillTarget && cantripSelectionComplete && spellSelectionComplete
+                      ? "is-complete"
+                      : "is-pending"
+                  }`}
+                  onClick={() => goToCreatorStep(classDef?.spellcasting_ability && selectedClassSkillCount === classSkillTarget ? 3 : 1)}
+                  title="查看技能与法术选择进度"
+                >
+                  <span>技能 / 法术</span>
                   <strong>
-                    {CREATOR_STEPS[creatorStep].label}（{CREATOR_STEPS[creatorStep].subtitle}）
+                    {classDef ? `技能 ${selectedClassSkillCount}/${classSkillTarget}` : "待选职业"}
                   </strong>
-                </div>
+                  <small>
+                    {!classDef
+                      ? "选定职业后解锁"
+                      : classDef.spellcasting_ability
+                        ? `戏法 ${charDraft.selectedCantrips.length}/${startingCantripCount}${
+                            startingPreparedSpellCount > 0
+                              ? ` · 法术 ${charDraft.selectedSpells.length}/${startingPreparedSpellCount}`
+                              : ""
+                          }`
+                        : `背景另赠 ${backgroundSkills.size} 项熟练`}
+                  </small>
+                </button>
+                <button
+                  type="button"
+                  className={`summary-chip is-interactive ${
+                    creatorStep === 2 ? "is-focused" : ""
+                  } ${
+                    !classDef
+                      ? ""
+                      : equipmentRemainingGp < 0
+                        ? "is-danger"
+                        : "is-gold"
+                  }`}
+                  onClick={() => goToCreatorStep(2)}
+                  title="点击前往起始装备与行商商店"
+                >
+                  <span>起始金币</span>
+                  <strong>
+                    {!classDef
+                      ? "待选职业"
+                      : charDraft.equipment_mode === "custom_purchase"
+                        ? `剩余 ${equipmentRemainingGp} 金币`
+                        : `随身 ${equipmentRemainingGp} 金币`}
+                  </strong>
+                  <small>
+                    {!classDef
+                      ? "按职业决定起始资金"
+                      : charDraft.equipment_mode === "custom_purchase"
+                        ? `总预算 ${equipmentBudgetGp} · 已购 ${customPurchaseEntries.length + (hasPendingCustomItem ? 1 : 0)} 类`
+                        : `标准套装${starterChoicesComplete ? "已选齐" : "待选子项"}`}
+                  </small>
+                </button>
               </aside>
 
               {creatorStep === 0 && (
@@ -3026,7 +3165,7 @@ export default function App() {
                     <div className="form-group">
                       <label>角色名</label>
                       <input
-                        placeholder="为你的冒险者命名，例如：沐瑞安"
+                        placeholder="为你的冒险者命名，例如：沐瑞安（同名角色卡也会独立保存）"
                         value={charDraft.name}
                         onChange={(e) => setCharDraft((p) => ({ ...p, name: e.target.value }))}
                       />
@@ -3062,54 +3201,129 @@ export default function App() {
                     </div>
                   </div>
                   <div className="form-group">
-                    <label>种族</label>
+                    <label>种族（悬停虚线可查看特性详解）</label>
                     {builder.species.length === 0 ? (
                       renderBuilderLoadState("种族目录")
                     ) : (
-                      <div className="class-grid">
-                        {builder.species.map((species) => (
-                          <ChoiceButton
-                            key={species.id}
-                            selected={charDraft.species === species.name}
-                            onClick={() => setCharDraft((p) => ({ ...p, species: species.name }))}
-                          >
-                            {species.name_display || localizeSpeciesName(species.name)}
-                          </ChoiceButton>
-                        ))}
-                      </div>
+                      <>
+                        <div className="class-grid">
+                          {builder.species.map((species) => {
+                            const spTooltip = getSpeciesTooltip(species.name, species);
+                            return (
+                              <ChoiceButton
+                                key={species.id}
+                                selected={charDraft.species === species.name}
+                                onClick={() => setCharDraft((p) => ({ ...p, species: species.name }))}
+                              >
+                                <strong>
+                                  <DescriptionTooltip
+                                    insideButton
+                                    label={species.name_display || localizeSpeciesName(species.name)}
+                                    metadata={spTooltip.metadata}
+                                    description={spTooltip.description}
+                                  />
+                                </strong>
+                                <span className="choice-note">
+                                  速度 {species.speed || 30} 尺 · {(species.traits || []).length} 项特性
+                                </span>
+                              </ChoiceButton>
+                            );
+                          })}
+                        </div>
+                        {selectedSpeciesDef && (selectedSpeciesDef.traits || []).length > 0 && (
+                          <div className="species-trait-bar">
+                            <span className="species-trait-bar-label">
+                              {selectedSpeciesDef.name_display || localizeSpeciesName(selectedSpeciesDef.name)}特性：
+                            </span>
+                            {(selectedSpeciesDef.traits || []).map((rawTrait, idx) => {
+                              const displayTrait = selectedSpeciesDef.traits_display?.[idx] || rawTrait;
+                              const traitTooltip = getSpeciesTraitTooltip(rawTrait);
+                              return (
+                                <span key={rawTrait} className="tag">
+                                  <DescriptionTooltip
+                                    label={traitTooltip.label || displayTrait}
+                                    metadata={traitTooltip.metadata}
+                                    description={traitTooltip.description}
+                                  />
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                   <div className="form-group">
-                    <label>背景</label>
+                    <label>出身背景（自动赠送 2 项技能熟练与 1 项起源专长）</label>
                     {builder.backgrounds.length === 0 ? (
                       renderBuilderLoadState("背景目录")
                     ) : (
-                      <div className="class-grid">
-                        {builder.backgrounds.map((bg) => (
-                          <ChoiceButton
-                            key={bg.id}
-                            selected={charDraft.background_name === bg.name}
-                            onClick={() => chooseBackground(bg.name)}
-                          >
-                            <strong>{bg.name_display || localizeBackgroundName(bg.name)}</strong>
-                            {bg.origin_feat_display && (
-                              <span className="choice-note">专长：{bg.origin_feat_display}</span>
-                            )}
-                          </ChoiceButton>
-                        ))}
+                      <div className="class-grid background-choice-grid">
+                        {builder.backgrounds.map((bg) => {
+                          const bgTooltip = getBackgroundTooltip(bg);
+                          const bgSkillNames = (bg.skill_proficiencies || []).map(localizeSkill).join("、");
+                          return (
+                            <ChoiceButton
+                              key={bg.id}
+                              selected={charDraft.background_name === bg.name}
+                              onClick={() => chooseBackground(bg.name)}
+                            >
+                              <strong>
+                                <DescriptionTooltip
+                                  insideButton
+                                  label={bg.name_display || localizeBackgroundName(bg.name)}
+                                  metadata={bgTooltip.metadata}
+                                  description={bgTooltip.description}
+                                />
+                              </strong>
+                              {bg.origin_feat_display && (
+                                <span className="choice-note">专长：{bg.origin_feat_display}</span>
+                              )}
+                              {bgSkillNames && <span className="choice-note">技能：{bgSkillNames}</span>}
+                            </ChoiceButton>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
                   <div className="form-group">
-                    <label>起源专长</label>
-                    <div className="locked-field">
-                      {background?.origin_feat_display ||
-                        localizeOriginFeat(charDraft.origin_feat) ||
-                        "选择背景后确定"}
+                    <label>出身收益（起源专长与背景技能）</label>
+                    <div className="locked-field origin-benefit-strip">
+                      {background ? (
+                        <div className="origin-benefit-items">
+                          <span>
+                            起源专长：
+                            <DescriptionTooltip
+                              {...getOriginFeatTooltip(background.origin_feat || charDraft.origin_feat)}
+                              label={
+                                background.origin_feat_display ||
+                                localizeOriginFeat(charDraft.origin_feat)
+                              }
+                            />
+                          </span>
+                          {(background.skill_proficiencies || []).length > 0 && (
+                            <span>
+                              赠送技能熟练：
+                              {(background.skill_proficiencies || []).map((skill, index) => {
+                                const info = getSkillTooltip(skill, { rank: 1, providedByBackground: true });
+                                return (
+                                  <React.Fragment key={skill}>
+                                    {index > 0 && "、"}
+                                    <DescriptionTooltip
+                                      label={info.label}
+                                      metadata={info.metadata}
+                                      description={info.description}
+                                    />
+                                  </React.Fragment>
+                                );
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        "选择背景后自动获得对应起源专长与两项技能熟练"
+                      )}
                     </div>
-                    <p className="info-text" style={{ marginTop: 8 }}>
-                      起源专长由所选背景决定。
-                    </p>
                   </div>
                 </>
               )}
@@ -3117,128 +3331,261 @@ export default function App() {
               {creatorStep === 1 && (
                 <>
                   <div className="form-group">
-                    <label>职业</label>
+                    <label>职业（悬停虚线可查看定位、生命骰与豁免）</label>
                     {builder.classes.length === 0 ? (
                       renderBuilderLoadState("职业目录")
                     ) : (
                       <div className="class-grid">
-                        {builder.classes.map((cls) => (
-                          <ChoiceButton
-                            key={cls.id}
-                            selected={charDraft.class_name === cls.name}
-                            disabled={isAbilityGenerating}
-                            onClick={() => chooseClass(cls)}
-                          >
-                            {cls.name_display || localizeClassName(cls.name)}
-                          </ChoiceButton>
-                        ))}
+                        {builder.classes.map((cls) => {
+                          const clsTooltip = getClassTooltip(cls.name, cls);
+                          return (
+                            <ChoiceButton
+                              key={cls.id}
+                              selected={charDraft.class_name === cls.name}
+                              disabled={isAbilityGenerating}
+                              onClick={() => chooseClass(cls)}
+                            >
+                              <strong>
+                                <DescriptionTooltip
+                                  insideButton
+                                  label={cls.name_display || localizeClassName(cls.name)}
+                                  metadata={clsTooltip.metadata}
+                                  description={clsTooltip.description}
+                                />
+                              </strong>
+                              {cls.custom_purchase_budget_gp > 0 && (
+                                <span className="choice-note">起始预算 {cls.custom_purchase_budget_gp} 金币</span>
+                              )}
+                            </ChoiceButton>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
-                  <div className="builder-preview-grid">
-                    <div className="builder-preview-card">
-                      <h3>生命上限</h3>
-                      <div className="timeline-summary">{computedHpMax}</div>
-                      <div className="timeline-content">按职业生命骰和体质调整值自动计算。</div>
-                    </div>
-                    <div className="builder-preview-card">
-                      <h3>属性生成</h3>
-                      <div className="timeline-summary">{ABILITY_METHOD_LABELS[abilityGenerationMethod]}</div>
-                      <div className="timeline-content">
-                        {abilityGenerationMethod === "point_buy"
-                          ? `已用 ${pointBuySpent}/${pointBuyRules.budget}，剩余 ${pointBuyRemaining} 点。`
-                          : abilityPool.map((slot) => slot.score).join(" · ") || "选择一种生成方式。"}
+
+                  <section className="ability-workbench" aria-label="六维属性与点数分配">
+                    <div className="ability-workbench-top">
+                      <div>
+                        <h3>六维属性分配</h3>
+                        <p className="spell-meta">
+                          当前{" "}
+                          <DescriptionTooltip
+                            {...getTermTooltip("生命值", `生命上限 ${computedHpMax} HP`)}
+                          />{" "}
+                          （由职业生命骰与体质调整值实时计算）
+                        </p>
                       </div>
-                    </div>
-                  </div>
-                  <div className="ability-method-picker" role="group" aria-label="属性生成方式">
-                    {Object.entries(ABILITY_METHOD_LABELS).map(([method, label]) => (
-                      <button
-                        type="button"
-                        key={method}
-                        className={abilityGenerationMethod === method ? "selected" : ""}
-                        aria-pressed={abilityGenerationMethod === method}
-                        disabled={!classDef || isAbilityGenerating}
-                        onClick={() => abilityGenerationMethod !== method && setAbilityGenerationMethod(method)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {abilityGenerationMethod === "point_buy" ? (
-                    <div className="stats-editor">
-                      {STATS.map((stat) => (
-                        <div key={stat} className="stat-row">
-                          <span className="stat-name">{localizeStat(stat)}</span>
-                          <button type="button" onClick={() => adjustStat(stat, -1)}>
-                            −
-                          </button>
-                          <span className="stat-val">
-                            {charDraft.stats[stat]}
-                            <small className="stat-mod-inline">
-                              {formatAbilityModifier(charDraft.stats[stat])}
-                            </small>
-                          </span>
-                          <button type="button" onClick={() => adjustStat(stat, 1)}>
-                            +
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <>
-                      <div className="ability-pool-header">
-                        <span>{abilityGenerationMethod === "rolled" ? "本次骰池" : "标准数组"}</span>
-                        {abilityGenerationMethod === "rolled" && (
+                      <div className="ability-method-picker" role="group" aria-label="属性生成方式">
+                        {Object.entries(ABILITY_METHOD_LABELS).map(([method, label]) => (
                           <button
                             type="button"
-                            className="btn-secondary"
-                            disabled={isAbilityGenerating}
-                            onClick={() => setAbilityGenerationMethod("rolled")}
+                            key={method}
+                            className={abilityGenerationMethod === method ? "selected" : ""}
+                            aria-pressed={abilityGenerationMethod === method}
+                            disabled={!classDef || isAbilityGenerating}
+                            onClick={() => abilityGenerationMethod !== method && setAbilityGenerationMethod(method)}
                           >
-                            {isAbilityGenerating ? "掷骰中…" : "重新掷骰"}
+                            {label}
                           </button>
-                        )}
+                        ))}
                       </div>
-                      <div className="ability-pool" aria-live="polite">
-                        {abilityPool.map((slot) => (
-                          <div key={slot.slot_id} className="ability-pool-slot">
-                            {slot.dice?.length > 0 ? (
-                              slot.dice.map((die, index) => (
-                                <span
-                                  key={`${slot.slot_id}-${index}`}
-                                  className={index === slot.dropped_index ? "dropped" : ""}
-                                >
-                                  {die}
-                                </span>
-                              ))
-                            ) : (
-                              <span>{slot.score}</span>
-                            )}
-                            {slot.dice?.length > 0 && <strong>= {slot.score}</strong>}
+                    </div>
+
+                    {abilityGenerationMethod === "point_buy" ? (
+                      <>
+                        <div
+                          className={`point-buy-banner ${
+                            pointBuyRemaining < 0
+                              ? "is-over"
+                              : pointBuyRemaining === 0
+                                ? "is-complete"
+                                : "is-available"
+                          }`}
+                          role="status"
+                          aria-live="polite"
+                        >
+                          <div className="point-buy-metrics">
+                            <div className="point-buy-primary">
+                              <span>剩余可用属性点</span>
+                              <strong>
+                                {pointBuyRemaining} <small>/ {pointBuyRules.budget} 点</small>
+                              </strong>
+                            </div>
+                            <div className="point-buy-secondary">
+                              <span>已消耗 {pointBuySpent} 点 · 范围 {pointBuyRules.minimum}–{pointBuyRules.maximum}（14–15 每级需 2 点）</span>
+                              <div className="budget-progress-track" aria-hidden="true">
+                                <div
+                                  className="budget-progress-fill"
+                                  style={{
+                                    width: `${Math.min(
+                                      100,
+                                      Math.max(0, Math.round((pointBuySpent / Number(pointBuyRules.budget || 27)) * 100)),
+                                    )}%`,
+                                  }}
+                                />
+                              </div>
+                            </div>
                           </div>
-                        ))}
-                      </div>
-                      <div className="stats-editor ability-assignment-editor">
-                        {STATS.map((stat) => (
-                          <label key={stat} className="ability-assignment-row">
-                            <span className="stat-name">{localizeStat(stat)}</span>
-                            <select
-                              value={abilityAssignments[stat] || ""}
-                              onChange={(event) => assignAbilitySlot(stat, event.target.value)}
+                          <div className="point-buy-actions">
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={resetStatsToMinimum}
+                              title="将六项属性全部归回 8 点，释放全部 27 点自由加点"
                             >
-                              {abilityPool.map((slot, index) => (
-                                <option key={slot.slot_id} value={slot.slot_id}>
-                                  {slot.score} · 第 {index + 1} 组
-                                </option>
-                              ))}
-                            </select>
-                            <strong>{charDraft.stats[stat]}</strong>
-                          </label>
-                        ))}
-                      </div>
-                    </>
-                  )}
+                              全部重置为 8（释放 27 点）
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={applyRecommendedStats}
+                              title="按当前所选职业的主属性优先级一键分配 27 点"
+                            >
+                              按职业推荐分配
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="stats-editor">
+                          {STATS.map((stat) => {
+                            const currentVal = Number(charDraft.stats[stat] ?? 10);
+                            const minVal = Number(pointBuyRules.minimum || 8);
+                            const maxVal = Number(pointBuyRules.maximum || 15);
+                            const currentCost = POINT_BUY_COSTS[currentVal] ?? 0;
+                            const nextCost = POINT_BUY_COSTS[currentVal + 1];
+                            const stepCost = Number.isFinite(nextCost) ? nextCost - currentCost : null;
+                            const canDecrease = currentVal > minVal;
+                            const canIncrease =
+                              currentVal < maxVal && Number.isFinite(stepCost) && stepCost <= pointBuyRemaining;
+                            const abilityInfo = getAbilityTooltip(stat, { score: currentVal });
+
+                            return (
+                              <div key={stat} className="stat-card">
+                                <div className="stat-card-head">
+                                  <span className="stat-name">
+                                    <DescriptionTooltip
+                                      label={abilityInfo.label}
+                                      metadata={abilityInfo.metadata}
+                                      description={abilityInfo.description}
+                                    />
+                                  </span>
+                                  <span className="stat-spent-badge">已耗 {currentCost} 点</span>
+                                </div>
+                                <div className="stat-row">
+                                  <button
+                                    type="button"
+                                    disabled={!canDecrease}
+                                    aria-label={`降低${abilityInfo.label}`}
+                                    onClick={() => adjustStat(stat, -1)}
+                                  >
+                                    −
+                                  </button>
+                                  <span className="stat-val">
+                                    {currentVal}
+                                    <small className="stat-mod-inline">
+                                      {formatAbilityModifier(currentVal)}
+                                    </small>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={!canIncrease}
+                                    aria-label={`提高${abilityInfo.label}`}
+                                    title={
+                                      currentVal >= maxVal
+                                        ? `购点上限为 ${maxVal}`
+                                        : !canIncrease
+                                          ? `剩余点数不足（升至 ${currentVal + 1} 需 ${stepCost} 点）`
+                                          : `消耗 ${stepCost} 点升至 ${currentVal + 1}`
+                                    }
+                                    onClick={() => adjustStat(stat, 1)}
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                                <div className="stat-card-foot">
+                                  {currentVal >= maxVal
+                                    ? `已达购点上限 ${maxVal}`
+                                    : stepCost <= pointBuyRemaining
+                                      ? `下一级 +1 需 ${stepCost} 点`
+                                      : `差 ${stepCost - pointBuyRemaining} 点可升至 ${currentVal + 1}`}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="ability-pool-header">
+                          <span>
+                            {abilityGenerationMethod === "rolled" ? "本次 4d6 去最低骰池" : "标准数组（15 / 14 / 13 / 12 / 10 / 8）"}
+                          </span>
+                          {abilityGenerationMethod === "rolled" && (
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={isAbilityGenerating}
+                              onClick={() => setAbilityGenerationMethod("rolled")}
+                            >
+                              {isAbilityGenerating ? "掷骰中…" : "重新掷骰"}
+                            </button>
+                          )}
+                        </div>
+                        <div className="ability-pool" aria-live="polite">
+                          {abilityPool.map((slot) => (
+                            <div key={slot.slot_id} className="ability-pool-slot">
+                              {slot.dice?.length > 0 ? (
+                                slot.dice.map((die, index) => (
+                                  <span
+                                    key={`${slot.slot_id}-${index}`}
+                                    className={index === slot.dropped_index ? "dropped" : ""}
+                                  >
+                                    {die}
+                                  </span>
+                                ))
+                              ) : (
+                                <span>{slot.score}</span>
+                              )}
+                              {slot.dice?.length > 0 && <strong>= {slot.score}</strong>}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="stats-editor ability-assignment-editor">
+                          {STATS.map((stat) => {
+                            const abilityInfo = getAbilityTooltip(stat, { score: charDraft.stats[stat] });
+                            return (
+                              <label key={stat} className="ability-assignment-row">
+                                <span className="stat-name">
+                                  <DescriptionTooltip
+                                    label={abilityInfo.label}
+                                    metadata={abilityInfo.metadata}
+                                    description={abilityInfo.description}
+                                  />
+                                </span>
+                                <select
+                                  value={abilityAssignments[stat] || ""}
+                                  onChange={(event) => assignAbilitySlot(stat, event.target.value)}
+                                >
+                                  {abilityPool.map((slot, index) => (
+                                    <option key={slot.slot_id} value={slot.slot_id}>
+                                      {slot.score} · 第 {index + 1} 组
+                                    </option>
+                                  ))}
+                                </select>
+                                <strong>
+                                  {charDraft.stats[stat]}{" "}
+                                  <small className="stat-mod-inline">
+                                    {formatAbilityModifier(charDraft.stats[stat])}
+                                  </small>
+                                </strong>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </section>
+
                   {classDef && (
                     <LevelBuildChoices
                       profile={
@@ -3256,19 +3603,76 @@ export default function App() {
                       formatStat={localizeStat}
                     />
                   )}
+
                   <div className="form-group" style={{ marginTop: 24 }}>
-                    <label>职业技能</label>
+                    <div className="section-heading-bar">
+                      <label style={{ marginBottom: 0 }}>职业技能（悬停虚线查看每项技能适用检定）</label>
+                      {classDef && (
+                        <span
+                          className={`counter-pill ${
+                            selectedClassSkillCount === classSkillTarget ? "is-complete" : "is-pending"
+                          }`}
+                        >
+                          已选 {selectedClassSkillCount} / {classSkillTarget} 项
+                          {selectedClassSkillCount < classSkillTarget
+                            ? `（还需选 ${classSkillTarget - selectedClassSkillCount} 项）`
+                            : "（已选满）"}
+                        </span>
+                      )}
+                    </div>
                     {!classDef ? (
                       <p className="info-text">先选择职业，才能分配职业技能。</p>
                     ) : (
                       <>
-                        <p className="spell-meta">
-                          需要选择 {classSkillTarget} 项职业技能，当前 {selectedClassSkillCount}/{classSkillTarget}。
-                        </p>
-                        <div className="class-grid skill-choice-grid">
+                        {backgroundSkills.size > 0 && (
+                          <p className="spell-meta" style={{ marginTop: 6 }}>
+                            背景已自动赋予熟练：
+                            {Array.from(backgroundSkills).map((skill, idx) => {
+                              const mod = computeSkillModifier(
+                                currentLevelProfile?.stats || charDraft.stats,
+                                skill,
+                                1,
+                                charDraft.level || 1,
+                                charDraft.class_name,
+                              );
+                              const info = getSkillTooltip(skill, {
+                                rank: 1,
+                                modifier: mod,
+                                providedByBackground: true,
+                              });
+                              return (
+                                <React.Fragment key={skill}>
+                                  {idx > 0 && "、"}
+                                  <DescriptionTooltip
+                                    label={`${info.label} (${formatSigned(mod)})`}
+                                    metadata={info.metadata}
+                                    description={info.description}
+                                  />
+                                </React.Fragment>
+                              );
+                            })}
+                          </p>
+                        )}
+                        <div className="class-grid skill-choice-grid" style={{ marginTop: 10 }}>
                           {(classDef?.skill_choices || []).map((skill) => {
                             const providedByBackground = backgroundSkills.has(skill);
                             const selected = Number(charDraft.skill_proficiencies[skill] || 0) > 0;
+                            const isExpertise = (charDraft.expertise_skills || []).includes(skill);
+                            const rank = isExpertise ? 2 : selected ? 1 : 0;
+                            const effectiveStats = currentLevelProfile?.stats || charDraft.stats;
+                            const mod = computeSkillModifier(
+                              effectiveStats,
+                              skill,
+                              rank,
+                              charDraft.level || 1,
+                              charDraft.class_name,
+                            );
+                            const skillInfo = getSkillTooltip(skill, {
+                              rank,
+                              modifier: mod,
+                              providedByBackground,
+                            });
+
                             return (
                               <ChoiceButton
                                 key={skill}
@@ -3277,8 +3681,19 @@ export default function App() {
                                 disabled={providedByBackground}
                                 onClick={() => toggleSkill(skill)}
                               >
-                                {localizeSkill(skill)}
-                                {providedByBackground && <span className="choice-note">背景已提供</span>}
+                                <strong>
+                                  <DescriptionTooltip
+                                    insideButton
+                                    label={skillInfo.label}
+                                    metadata={skillInfo.metadata}
+                                    description={skillInfo.description}
+                                  />
+                                </strong>
+                                <span className="choice-note">
+                                  {providedByBackground
+                                    ? `背景已提供 · ${formatSigned(mod)}`
+                                    : `${skillInfo.metadata[0]?.replace("关联属性：", "") || ""} · ${formatSigned(mod)}`}
+                                </span>
                               </ChoiceButton>
                             );
                           })}
@@ -3292,171 +3707,136 @@ export default function App() {
               {creatorStep === 2 && (
                 <>
                   <div className="form-group">
-                    <label>装备方案</label>
+                    <label>起始行装获取方式</label>
                     {!classDef ? (
-                      <p className="info-text">先选择职业，才能设置起始装备。</p>
+                      <p className="info-text">先选择职业，才能设置起始装备或进入起始行商商店。</p>
                     ) : (
-                      <div className="class-grid">
+                      <div className="class-grid dual-mode-grid">
                         <ChoiceButton
                           selected={charDraft.equipment_mode === "starter_package"}
                           onClick={() => setEquipmentMode("starter_package")}
                         >
-                          <strong>标准套装</strong>
-                          <p className="spell-meta">按职业起始方案直接发放</p>
+                          <strong>标准职业套装</strong>
+                          <p className="spell-meta">按职业推荐行装一键配发，附带起始零钱</p>
                         </ChoiceButton>
                         <ChoiceButton
                           selected={charDraft.equipment_mode === "custom_purchase"}
                           onClick={() => setEquipmentMode("custom_purchase")}
                         >
-                          <strong>自定义购买</strong>
-                          <p className="spell-meta">预算 {formatGoldLine(customPurchaseBudgetGp)}</p>
+                          <strong>行商自购商店（120+ 装备）</strong>
+                          <p className="spell-meta">
+                            持 {formatGoldLine(customPurchaseBudgetGp)} 自由选购武器、护甲、药水与工具
+                          </p>
                         </ChoiceButton>
                       </div>
                     )}
                   </div>
 
                   {classDef && charDraft.equipment_mode === "starter_package" && (
-                    <>
-                      <div className="form-group">
-                        <label>起始装备包</label>
-                        {starterOptions.length === 0 ? (
-                          <p className="info-text">当前职业还没有起始装备包元数据。</p>
+                    <div className="starter-package-workbench">
+                      <div>
+                        <div className="form-group">
+                          <label>起始装备包</label>
+                          {starterOptions.length === 0 ? (
+                            <p className="info-text">当前职业还没有起始装备包元数据。</p>
+                          ) : (
+                            <div className="class-grid">
+                              {starterOptions.map((option) => (
+                                <ChoiceButton
+                                  key={option.id}
+                                  selected={selectedStarterOption?.id === option.id}
+                                  onClick={() => chooseStarterOption(option.id)}
+                                >
+                                  <strong>{option.label_display || option.label}</strong>
+                                  <p className="spell-meta">附带 {formatGoldLine(option.gold_gp)}</p>
+                                  {(option.description_display || option.description) && (
+                                    <span className="choice-note">
+                                      {option.description_display || option.description}
+                                    </span>
+                                  )}
+                                </ChoiceButton>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        {starterChoiceGroups.map((group) => (
+                          <div key={group.id} className="form-group">
+                            <label>{group.label_display || group.label}</label>
+                            <p className="info-text">{group.description_display || group.description}</p>
+                            <div className="class-grid" style={{ marginTop: 12 }}>
+                              {(group.options || []).map((option) => (
+                                <ChoiceButton
+                                  key={option.id}
+                                  selected={charDraft.starter_choice_ids[group.id] === option.id}
+                                  onClick={() => chooseStarterChoice(group.id, option.id)}
+                                >
+                                  <strong>{option.label_display || option.label}</strong>
+                                </ChoiceButton>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <aside className="builder-preview-card starter-package-preview">
+                        <div className="shop-cart-header">
+                          <div>
+                            <h3>套装行囊与金币清单</h3>
+                            <span className="shop-cart-subtitle">
+                              {selectedStarterOption?.label_display || selectedStarterOption?.label || "标准套装"}
+                            </span>
+                          </div>
+                          <span className="shop-price-tag">{formatGoldLine(equipmentRemainingGp)}</span>
+                        </div>
+                        {finalEquipmentPreview.length === 0 ? (
+                          <p className="info-text">该方案不附带预设装备，全部以金币发放。</p>
                         ) : (
-                          <div className="class-grid">
-                            {starterOptions.map((option) => (
-                              <ChoiceButton
-                                key={option.id}
-                                selected={selectedStarterOption?.id === option.id}
-                                onClick={() => chooseStarterOption(option.id)}
-                              >
-                                <strong>{option.label_display || option.label}</strong>
-                                <p className="spell-meta">{formatGoldLine(option.gold_gp)}</p>
-                              </ChoiceButton>
+                          <div className="timeline-list">
+                            {finalEquipmentPreview.map((item, index) => (
+                              <div key={`${item.name}-${index}`} className="timeline-item">
+                                <div className="timeline-summary">
+                                  <DescriptionTooltip
+                                    label={item.name_display || item.name}
+                                    description={
+                                      item.description_display || item.description || item.notes_display || item.notes
+                                    }
+                                  />
+                                </div>
+                                <div className="timeline-content">
+                                  {formatEquipmentLine(item) || localizeEquipmentType(item.type)}
+                                </div>
+                                {(item.notes_display || item.notes) && (
+                                  <div className="timeline-content">{item.notes_display || item.notes}</div>
+                                )}
+                              </div>
                             ))}
                           </div>
                         )}
-                      </div>
-                      {starterChoiceGroups.map((group) => (
-                        <div key={group.id} className="form-group">
-                          <label>{group.label_display || group.label}</label>
-                          <p className="info-text">{group.description_display || group.description}</p>
-                          <div className="class-grid" style={{ marginTop: 12 }}>
-                            {(group.options || []).map((option) => (
-                              <ChoiceButton
-                                key={option.id}
-                                selected={charDraft.starter_choice_ids[group.id] === option.id}
-                                onClick={() => chooseStarterChoice(group.id, option.id)}
-                              >
-                                <strong>{option.label_display || option.label}</strong>
-                              </ChoiceButton>
-                            ))}
+                        <div className="shop-cart-footer" style={{ marginTop: 12 }}>
+                          <div className="shop-cart-footer-row is-balance">
+                            <span>随身入袋金币</span>
+                            <strong>{formatGoldLine(equipmentRemainingGp)}</strong>
                           </div>
                         </div>
-                      ))}
-                    </>
+                      </aside>
+                    </div>
                   )}
 
                   {classDef && charDraft.equipment_mode === "custom_purchase" && (
-                    <div className="builder-preview-grid">
-                      {groupedShopItems.map((group) => (
-                        <ShopCarousel
-                          key={group.type}
-                          group={group}
-                          quantities={charDraft.custom_purchase_items}
-                          onQuantityChange={setCustomPurchaseQuantity}
-                        />
-                      ))}
-                    </div>
+                    <EquipmentShopWorkbench
+                      items={equipmentShopItems}
+                      quantities={charDraft.custom_purchase_items}
+                      onQuantityChange={setCustomPurchaseQuantity}
+                      onClearCart={clearCustomPurchaseCart}
+                      budgetGp={equipmentBudgetGp}
+                      spentGp={equipmentSpentGp}
+                      remainingGp={equipmentRemainingGp}
+                      pendingItem={charDraft.custom_pending_item}
+                      hasPendingItem={hasPendingCustomItem}
+                      pendingTouched={pendingCustomTouched}
+                      onUpdatePendingItem={updatePendingCustomItem}
+                    />
                   )}
-
-                  {charDraft.equipment_mode === "custom_purchase" && (
-                    <div className="form-group">
-                      <label>自定义待定装备</label>
-                      <div className="dual-grid">
-                        <div className="form-group">
-                          <label>名称</label>
-                          <input
-                            value={charDraft.custom_pending_item?.name || ""}
-                            onChange={(e) => updatePendingCustomItem("name", e.target.value)}
-                            placeholder="例如：家传短刃"
-                          />
-                        </div>
-                        <div className="form-group">
-                          <label>数量</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={charDraft.custom_pending_item?.quantity || 1}
-                            onChange={(e) =>
-                              updatePendingCustomItem("quantity", Number.parseInt(e.target.value || "1", 10))
-                            }
-                          />
-                        </div>
-                        <div className="form-group">
-                          <label>预留预算（金币）</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={charDraft.custom_pending_item?.reserved_cost_gp || 0}
-                            onChange={(e) =>
-                              updatePendingCustomItem(
-                                "reserved_cost_gp",
-                                Number.parseInt(e.target.value || "0", 10),
-                              )
-                            }
-                          />
-                        </div>
-                        <div className="form-group">
-                          <label>说明</label>
-                          <input
-                            value={charDraft.custom_pending_item?.notes || ""}
-                            onChange={(e) => updatePendingCustomItem("notes", e.target.value)}
-                            placeholder="由主持人决定材质、伤害、特效等"
-                          />
-                        </div>
-                      </div>
-                      <p className="info-text">
-                        这件装备只记录名称、数量和预算占用，具体属性在角色创建后由主持人决定。
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="builder-preview-grid">
-                    <div className="builder-preview-card">
-                      <h3>预算</h3>
-                      <div className="timeline-summary">{formatGoldLine(equipmentBudgetGp)}</div>
-                      <div className="timeline-content">
-                        已花费 {formatGoldLine(equipmentSpentGp)}，剩余 {formatGoldLine(equipmentRemainingGp)}
-                      </div>
-                    </div>
-                    <div className="builder-preview-card">
-                      <h3>当前装备预览</h3>
-                      {finalEquipmentPreview.length === 0 ? (
-                        <p className="info-text">还没有选入任何起始装备。</p>
-                      ) : (
-                        <div className="timeline-list">
-                          {finalEquipmentPreview.map((item, index) => (
-                            <div key={`${item.name}-${index}`} className="timeline-item">
-                              <div className="timeline-summary">
-                                <DescriptionTooltip
-                                  label={item.name_display || item.name}
-                                  description={
-                                    item.description_display || item.description || item.notes_display || item.notes
-                                  }
-                                />
-                              </div>
-                              <div className="timeline-content">
-                                {formatEquipmentLine(item) || localizeEquipmentType(item.type)}
-                              </div>
-                              {(item.notes_display || item.notes) && (
-                                <div className="timeline-content">{item.notes_display || item.notes}</div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
                 </>
               )}
 
@@ -3474,11 +3854,23 @@ export default function App() {
                           {starterResources.map(([name, resource]) => (
                             <div key={name} className="timeline-item">
                               <div className="timeline-summary">
-                                {localizeClassResource(name)} · {resource.current_value}/{resource.max_value}
+                                <DescriptionTooltip
+                                  label={resource.display_name || localizeClassResource(name)}
+                                  description={
+                                    resource.rules_text || resource.description_display || resource.description
+                                  }
+                                  metadata={[resource.rules_source].filter(Boolean)}
+                                />{" "}
+                                · {resource.current_value}/{resource.max_value}
                               </div>
                               <div className="timeline-content">
-                                {resource.description_display || resource.description || "职业资源"} · 恢复方式：
-                                {formatResourceRecovery(resource)}
+                                恢复方式：
+                                <DescriptionTooltip
+                                  {...getTermTooltip(
+                                    formatResourceRecovery(resource),
+                                    formatResourceRecovery(resource),
+                                  )}
+                                />
                               </div>
                             </div>
                           ))}
@@ -3495,15 +3887,27 @@ export default function App() {
                         <div>
                           <p className="info-text">该职业在所选等级没有可用法术位。</p>
                           <p className="spell-meta">
-                            施法属性：{localizeStat(classDef.spellcasting_ability)} · 方式：
-                            {localizeSpellcastingMode(classDef.spellcasting_mode)}
+                            施法属性：
+                            <DescriptionTooltip
+                              {...getAbilityTooltip(classDef.spellcasting_ability)}
+                            />{" "}
+                            · 方式：
+                            <DescriptionTooltip
+                              {...getTermTooltip(localizeSpellcastingMode(classDef.spellcasting_mode))}
+                            />
                           </p>
                         </div>
                       ) : (
                         <div>
                           <p className="spell-meta">
-                            施法属性：{localizeStat(classDef.spellcasting_ability)} · 方式：
-                            {localizeSpellcastingMode(classDef.spellcasting_mode)}
+                            施法属性：
+                            <DescriptionTooltip
+                              {...getAbilityTooltip(classDef.spellcasting_ability)}
+                            />{" "}
+                            · 方式：
+                            <DescriptionTooltip
+                              {...getTermTooltip(localizeSpellcastingMode(classDef.spellcasting_mode))}
+                            />
                           </p>
                           <div className="timeline-list">
                             {startingSpellSlots.map((slot) => (
@@ -3522,7 +3926,18 @@ export default function App() {
                     </div>
                   </div>
                   <div className="form-group">
-                    <label>戏法</label>
+                    <div className="section-heading-bar">
+                      <label style={{ marginBottom: 0 }}>戏法（悬停虚线查看法术全文与戏法强化）</label>
+                      {hasCantripSelection && (
+                        <span
+                          className={`counter-pill ${
+                            cantripSelectionComplete ? "is-complete" : "is-pending"
+                          }`}
+                        >
+                          已选 {charDraft.selectedCantrips.length} / {startingCantripCount}
+                        </span>
+                      )}
+                    </div>
                     {!classDef?.spellcasting_ability ? (
                       <p className="info-text">当前职业在此构筑器中没有施法能力。</p>
                     ) : !hasCantripSelection ? (
@@ -3530,30 +3945,52 @@ export default function App() {
                     ) : (
                       <div>
                         <p className="spell-meta">需要选择 {startingCantripCount} 个戏法。</p>
-                        <p className="spell-meta">
-                          已选 {charDraft.selectedCantrips.length}/{startingCantripCount}
-                        </p>
                         {cantripOptions.length === 0 ? (
                           <p className="info-text">当前职业没有可用的戏法列表。</p>
                         ) : (
                           <div className="spell-grid">
-                            {cantripOptions.map((spell) => (
-                              <SpellChoiceButton
-                                key={spell.id || spell.name}
-                                selected={charDraft.selectedCantrips.includes(spell.name)}
-                                onClick={() => toggleCantrip(spell.name)}
-                              >
-                                <h4>{localizeName(spell)}</h4>
-                                <p className="spell-meta">戏法 · {spell.school_display || spell.school}</p>
-                              </SpellChoiceButton>
-                            ))}
+                            {cantripOptions.map((spell) => {
+                              const spellTip = getSpellTooltipProps(spell);
+                              return (
+                                <SpellChoiceButton
+                                  key={spell.id || spell.name}
+                                  selected={charDraft.selectedCantrips.includes(spell.name)}
+                                  onClick={() => toggleCantrip(spell.name)}
+                                >
+                                  <h4>
+                                    <DescriptionTooltip
+                                      insideButton
+                                      label={localizeName(spell)}
+                                      metadata={spellTip.metadata}
+                                      description={spellTip.description}
+                                      extra={spellTip.extra}
+                                    />
+                                  </h4>
+                                  <p className="spell-meta">
+                                    戏法 · {spell.school_display || spell.school}
+                                    {spell.casting_time ? ` · ${spell.casting_time}` : ""}
+                                  </p>
+                                </SpellChoiceButton>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
                     )}
                   </div>
                   <div className="form-group">
-                    <label>已准备法术</label>
+                    <div className="section-heading-bar">
+                      <label style={{ marginBottom: 0 }}>已准备法术（悬停虚线查看法术全文与升环效果）</label>
+                      {hasLevelOneSpellcasting && startingPreparedSpellCount > 0 && (
+                        <span
+                          className={`counter-pill ${
+                            spellSelectionComplete ? "is-complete" : "is-pending"
+                          }`}
+                        >
+                          已选 {charDraft.selectedSpells.length} / {startingPreparedSpellCount}
+                        </span>
+                      )}
+                    </div>
                     {currentLevelProfile?.bonus_spell_count > 0 && (
                       <div className="form-group">
                         <label>逸闻学院额外法术 · 选择2项</label>
@@ -3584,10 +4021,13 @@ export default function App() {
                       currentLevelProfile?.forced_cantrips?.length > 0) && (
                       <p className="info-text">
                         职业自动获得（不占选择名额）：
-                        {[
-                          ...(currentLevelProfile.forced_cantrips || []),
-                          ...(currentLevelProfile.forced_spells || []),
-                        ].join("、")}
+                        <SpellNames
+                          names={[
+                            ...(currentLevelProfile.forced_cantrips || []),
+                            ...(currentLevelProfile.forced_spells || []),
+                          ]}
+                          options={spellList}
+                        />
                       </p>
                     )}
                     {(currentLevelProfile?.arcanum_levels || []).map((level) => (
@@ -3621,25 +4061,35 @@ export default function App() {
                     ) : (
                       <div>
                         <p className="spell-meta">需要选择 {startingPreparedSpellCount} 个 1 环及以上法术。</p>
-                        <p className="spell-meta">
-                          已选 {charDraft.selectedSpells.length}/{startingPreparedSpellCount}
-                        </p>
                         {levelOnePreparedSpells.length === 0 ? (
                           <p className="info-text">当前职业没有可用的 1 环及以上法术列表。</p>
                         ) : (
                           <div className="spell-grid">
-                            {levelOnePreparedSpells.map((spell) => (
-                              <SpellChoiceButton
-                                key={spell.id || spell.name}
-                                selected={charDraft.selectedSpells.includes(spell.name)}
-                                onClick={() => togglePreparedSpell(spell.name)}
-                              >
-                                <h4>{localizeName(spell)}</h4>
-                                <p className="spell-meta">
-                                  {spell.level} 环 · {spell.school_display || spell.school}
-                                </p>
-                              </SpellChoiceButton>
-                            ))}
+                            {levelOnePreparedSpells.map((spell) => {
+                              const spellTip = getSpellTooltipProps(spell);
+                              return (
+                                <SpellChoiceButton
+                                  key={spell.id || spell.name}
+                                  selected={charDraft.selectedSpells.includes(spell.name)}
+                                  onClick={() => togglePreparedSpell(spell.name)}
+                                >
+                                  <h4>
+                                    <DescriptionTooltip
+                                      insideButton
+                                      label={localizeName(spell)}
+                                      metadata={spellTip.metadata}
+                                      description={spellTip.description}
+                                      extra={spellTip.extra}
+                                    />
+                                  </h4>
+                                  <p className="spell-meta">
+                                    {spell.level} 环 · {spell.school_display || spell.school}
+                                    {spell.concentration ? " · 专注" : ""}
+                                    {spell.ritual ? " · 仪式" : ""}
+                                  </p>
+                                </SpellChoiceButton>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -3654,47 +4104,106 @@ export default function App() {
                     <h3>基础信息</h3>
                     <div className="timeline-summary">{charDraft.name || "未命名角色"}</div>
                     <div className="timeline-content">
-                      {localizeSpeciesName(charDraft.species)} ·{" "}
-                      {background?.name_display || localizeBackgroundName(charDraft.background_name)}
+                      <DescriptionTooltip
+                        {...getSpeciesTooltip(charDraft.species, selectedSpeciesDef)}
+                        label={localizeSpeciesName(charDraft.species)}
+                      />{" "}
+                      ·{" "}
+                      <DescriptionTooltip
+                        {...getBackgroundTooltip(background || charDraft.background_name)}
+                        label={background?.name_display || localizeBackgroundName(charDraft.background_name)}
+                      />
                     </div>
                     <div className="timeline-content">
-                      起源专长：{background?.origin_feat_display || localizeOriginFeat(charDraft.origin_feat)}
+                      起源专长：
+                      <DescriptionTooltip
+                        {...getOriginFeatTooltip(background?.origin_feat || charDraft.origin_feat)}
+                        label={background?.origin_feat_display || localizeOriginFeat(charDraft.origin_feat)}
+                      />
                     </div>
                   </div>
                   <div className="builder-preview-card">
                     <h3>职业构筑 · {charDraft.level || 1}级</h3>
                     <p className="spell-meta">
-                      {currentLevelProfile?.subclass_name || ""} · 熟练加值 +
-                      {currentLevelProfile?.proficiency_bonus || 2}
+                      {currentLevelProfile?.subclass_name ? `${currentLevelProfile.subclass_name} · ` : ""}
+                      <DescriptionTooltip
+                        {...getTermTooltip(
+                          "熟练加值",
+                          `熟练加值 +${currentLevelProfile?.proficiency_bonus || 2}`,
+                        )}
+                      />
                     </p>
                     <div className="timeline-summary">
-                      {classDef?.name_display || localizeClassName(charDraft.class_name)}
+                      <DescriptionTooltip
+                        {...getClassTooltip(charDraft.class_name, classDef)}
+                        label={classDef?.name_display || localizeClassName(charDraft.class_name)}
+                      />
                     </div>
                     <div className="timeline-content">
-                      生命上限 {computedHpMax} · 职业技能 {selectedClassSkillCount}/{classSkillTarget}
+                      生命上限 {computedHpMax} · 属性生成：{ABILITY_METHOD_LABELS[abilityGenerationMethod]}
+                      {abilityGenerationMethod === "point_buy" ? `（剩余 ${pointBuyRemaining} 点）` : ""}
                     </div>
                     <div className="timeline-content">
-                      属性生成：{ABILITY_METHOD_LABELS[abilityGenerationMethod]}
+                      {STATS.map((stat, idx) => {
+                        const val = currentLevelProfile?.stats?.[stat] ?? charDraft.stats[stat];
+                        const info = getAbilityTooltip(stat, { score: val });
+                        return (
+                          <React.Fragment key={stat}>
+                            {idx > 0 && " · "}
+                            <DescriptionTooltip
+                              label={`${localizeStat(stat)} ${val}`}
+                              metadata={info.metadata}
+                              description={info.description}
+                            />
+                          </React.Fragment>
+                        );
+                      })}
                     </div>
-                    <div className="timeline-content">
-                      {STATS.map(
-                        (stat) =>
-                          `${localizeStat(stat)} ${currentLevelProfile?.stats?.[stat] ?? charDraft.stats[stat]}`,
-                      ).join(" · ")}
+                    <div className="timeline-content" style={{ marginTop: 6 }}>
+                      <strong>熟练技能：</strong>
+                      {Object.entries(charDraft.skill_proficiencies || {})
+                        .filter(([, rank]) => Number(rank) > 0)
+                        .map(([skill], idx) => {
+                          const isExp = (charDraft.expertise_skills || []).includes(skill);
+                          const rank = isExp ? 2 : 1;
+                          const mod = computeSkillModifier(
+                            currentLevelProfile?.stats || charDraft.stats,
+                            skill,
+                            rank,
+                            charDraft.level || 1,
+                            charDraft.class_name,
+                          );
+                          const info = getSkillTooltip(skill, {
+                            rank,
+                            modifier: mod,
+                            providedByBackground: backgroundSkills.has(skill),
+                          });
+                          return (
+                            <React.Fragment key={skill}>
+                              {idx > 0 && "、"}
+                              <DescriptionTooltip
+                                label={`${info.label}${isExp ? "（专精）" : ""} ${formatSigned(mod)}`}
+                                metadata={info.metadata}
+                                description={info.description}
+                              />
+                            </React.Fragment>
+                          );
+                        })}
                     </div>
                   </div>
                   <div className="builder-preview-card">
-                    <h3>装备</h3>
+                    <h3>装备与随身金币</h3>
                     <div className="timeline-summary">
                       {charDraft.equipment_mode === "custom_purchase"
-                        ? "自定义购买"
+                        ? "行商自购装备"
                         : selectedStarterOption?.label_display || selectedStarterOption?.label || "标准套装"}
                     </div>
                     <div className="timeline-content">
-                      预算 {formatGoldLine(equipmentBudgetGp)} · 剩余 {formatGoldLine(equipmentRemainingGp)}
+                      总预算 {formatGoldLine(equipmentBudgetGp)} · 花费 {formatGoldLine(equipmentSpentGp)} ·{" "}
+                      <strong>随身余钱 {formatGoldLine(equipmentRemainingGp)}</strong>
                     </div>
                     {finalEquipmentPreview.length === 0 ? (
-                      <p className="info-text">暂无装备。</p>
+                      <p className="info-text">未选购装备，资金将全部作为金币携带。</p>
                     ) : (
                       <div className="timeline-list">
                         {finalEquipmentPreview.map((item, index) => (
@@ -3725,14 +4234,27 @@ export default function App() {
                     ) : (
                       <>
                         <div className="timeline-content">
-                          戏法：{charDraft.selectedCantrips.length ? charDraft.selectedCantrips.join("、") : "无"}
+                          戏法：
+                          {charDraft.selectedCantrips.length ? (
+                            <SpellNames names={charDraft.selectedCantrips} options={spellList} />
+                          ) : (
+                            "无"
+                          )}
                         </div>
                         <div className="timeline-content">
-                          已准备：{charDraft.selectedSpells.length ? charDraft.selectedSpells.join("、") : "无"}
+                          已准备：
+                          {charDraft.selectedSpells.length ? (
+                            <SpellNames names={charDraft.selectedSpells} options={spellList} />
+                          ) : (
+                            "无"
+                          )}
                         </div>
                         <div className="timeline-content">
-                          施法属性：{localizeStat(classDef.spellcasting_ability)} · 方式：
-                          {localizeSpellcastingMode(classDef.spellcasting_mode)}
+                          施法属性：
+                          <DescriptionTooltip {...getAbilityTooltip(classDef.spellcasting_ability)} /> · 方式：
+                          <DescriptionTooltip
+                            {...getTermTooltip(localizeSpellcastingMode(classDef.spellcasting_mode))}
+                          />
                         </div>
                       </>
                     )}
@@ -3930,9 +4452,7 @@ export default function App() {
                         <IconAdventurer size={18} />
                       </div>
                       <span>
-                        {character.name} ·{" "}
-                        {character.class_name_display || localizeClassName(character.class_name)} ·{" "}
-                        {character.level}级
+                        {character.name} · {formatCharacterCardSubtitle(character)}
                       </span>
                     </button>
                   ))}

@@ -26,21 +26,25 @@ ITEM_EFFECTS = [
     {"name": "Acid", "aliases": ["强酸", "强酸瓶", "酸液", "酸液瓶"], "type": "consumable",
      "damage_expression": "2d6", "damage_type": "acid",
      "effect_description": "攻击动作中替代一次攻击，投向20尺内可见生物或物体；目标敏捷豁免失败受到2d6强酸伤害。DC为8+使用者敏捷调整值+熟练加值。"},
-    {"name": "Alchemist's Fire", "aliases": ["炼金火", "炼金火焰", "炼金火瓶"], "type": "consumable",
+    {"name": "Alchemist's Fire", "aliases": ["炼金火", "炼金火焰", "炼金火瓶", "炽火胶"], "type": "consumable",
      "damage_expression": "1d4", "damage_type": "fire",
      "effect_description": "攻击动作中替代一次攻击，投向20尺内可见生物或物体；目标敏捷豁免失败受到1d4火焰伤害并开始燃烧。DC为8+使用者敏捷调整值+熟练加值；燃烧另按对应规则结算。"},
 ]
 
 
 def lookup_item_rules(name):
-    shop = get_shop_item_by_name(name)
-    if shop:
-        return shop
     key = str(name or "").strip().casefold().replace("’", "'")
+    effect_entry = None
     for entry in ITEM_EFFECTS:
         if key in {value.casefold() for value in [entry["name"], *entry["aliases"]]}:
-            return deepcopy(entry)
-    return None
+            effect_entry = deepcopy(entry)
+            break
+    shop = get_shop_item_by_name(name)
+    if shop and effect_entry:
+        return {**shop, **effect_entry}
+    if shop:
+        return shop
+    return effect_entry
 
 
 def scroll_spell_name(name):

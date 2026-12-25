@@ -13,9 +13,12 @@ from world_state import CampaignWorld, Discovery
 def stable_id(prefix: str, raw_value: str) -> str:
     value = (raw_value or "").strip().lower()
     slug = re.sub(r"[^a-z0-9]+", "-", value).strip("-")
-    if slug:
+    has_non_ascii = any(ord(ch) > 127 for ch in value)
+    if slug and not has_non_ascii:
         return f"{prefix}-{slug[:40]}"
     digest = hashlib.md5((raw_value or prefix).encode("utf-8")).hexdigest()[:10]
+    if slug:
+        return f"{prefix}-{slug[:28]}-{digest}"
     return f"{prefix}-{digest}"
 
 
@@ -141,6 +144,8 @@ class CharacterSummary(BaseModel):
     name: str
     class_name: str
     level: int
+    species: str = ""
+    subclass_name: str = ""
 
 
 # Persistent player-facing character state.
@@ -260,6 +265,8 @@ class Character(BaseModel):
             name=self.name,
             class_name=self.class_name,
             level=self.level,
+            species=self.species or self.race or "",
+            subclass_name=self.subclass_name or "",
         )
 
 

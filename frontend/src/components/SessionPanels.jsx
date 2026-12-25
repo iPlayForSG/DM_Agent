@@ -28,6 +28,15 @@ import {
   localizeSkill,
   localizeStat,
 } from "../dndLabels";
+import {
+  ALL_SKILL_KEYS,
+  SKILL_GLOSSARY,
+  computeSkillModifier,
+  getAbilityTooltip,
+  getSkillTooltip,
+  getTermTooltip,
+  resolveSkillKey,
+} from "../dndGlossary";
 
 export function RollLedger({ records = [], recorded = true }) {
   const hidden = records.filter((record) => record.visibility === "hidden").length;
@@ -58,11 +67,18 @@ export function RollLedger({ records = [], recorded = true }) {
               <div className="roll-record-heading">
                 <strong>
                   {record.actor ? `${record.actor} · ` : ""}
-                  {record.kind === "skill"
-                    ? localizeSkill(record.label)
-                    : record.kind === "save"
-                      ? `${localizeStat(record.label)}豁免`
-                      : record.label || labels[record.kind] || "掷骰"}
+                  {record.kind === "skill" ? (
+                    <DescriptionTooltip {...getSkillTooltip(record.label)} />
+                  ) : record.kind === "save" ? (
+                    <DescriptionTooltip
+                      {...getAbilityTooltip(record.label)}
+                      label={`${localizeStat(record.label)}豁免`}
+                    />
+                  ) : record.kind === "initiative" ? (
+                    <DescriptionTooltip {...getTermTooltip("先攻加值", record.label || "先攻")} />
+                  ) : (
+                    record.label || labels[record.kind] || "掷骰"
+                  )}
                 </strong>
                 <span className={`roll-visibility ${record.visibility}`}>
                   {record.visibility === "hidden" ? "暗骰" : "明骰"}
@@ -75,7 +91,17 @@ export function RollLedger({ records = [], recorded = true }) {
                 <strong>= {record.total}</strong>
               </div>
               <div className="roll-record-context">
-                {record.roll_mode === "advantage" ? "优势 · " : record.roll_mode === "disadvantage" ? "劣势 · " : ""}
+                {record.roll_mode === "advantage" ? (
+                  <>
+                    <DescriptionTooltip {...getTermTooltip("优势", "优势")} /> ·{" "}
+                  </>
+                ) : record.roll_mode === "disadvantage" ? (
+                  <>
+                    <DescriptionTooltip {...getTermTooltip("劣势", "劣势")} /> ·{" "}
+                  </>
+                ) : (
+                  ""
+                )}
                 {record.dc != null ? `目标值 ${record.dc} · ` : ""}
                 {rollOutcomeLabel(record) && <strong className="roll-outcome">{rollOutcomeLabel(record)} · </strong>}
                 {rollSettlementLabel(record)}
@@ -438,7 +464,9 @@ export function TurnActionResources({ character, actor, encounter }) {
           }
           return (
             <div className={`turn-resource is-${stateClass}`} key={slot.label}>
-              <span>{slot.label}</span>
+              <span>
+                <DescriptionTooltip {...getTermTooltip(slot.label, slot.label)} />
+              </span>
               <strong>{value}</strong>
               <small>{note}</small>
             </div>
@@ -468,8 +496,28 @@ export function CharacterStatusCard({
   const cantrips = spells.cantrips || [];
   const prepared = spells.prepared || [];
   const slots = Object.entries(spells.slots || {}).filter(([, slot]) => Number(slot?.total ?? slot ?? 0) > 0);
-  const skills = actor?.skills || Object.keys(character?.skill_proficiencies || {});
-  const saves = actor?.saves || Object.keys(character?.save_proficiencies || {});
+  const skills = (
+    actor?.skills ||
+    Object.entries(character?.skill_proficiencies || {})
+      .filter(([, rank]) => Number(rank) > 0)
+      .map(([name]) => name)
+  );
+  const saves = (
+    actor?.saves ||
+    Object.entries(character?.save_proficiencies || {})
+      .filter(([, prof]) => Boolean(prof))
+      .map(([name]) => name)
+  );
+  const classFeatures = actor?.class_features || character?.class_features || [];
+  const rankBySkillKey = {};
+  for (const [rawKey, rank] of Object.entries(character?.skill_proficiencies || {})) {
+    const resolved = resolveSkillKey(rawKey);
+    if (resolved) rankBySkillKey[resolved] = Math.max(Number(rankBySkillKey[resolved] || 0), Number(rank || 0));
+  }
+  for (const expSkill of character?.expertise_skills || []) {
+    const resolved = resolveSkillKey(expSkill);
+    if (resolved && rankBySkillKey[resolved] > 0) rankBySkillKey[resolved] = 2;
+  }
   const attacks = actor?.attacks || [];
   const statuses = character?.status_effects || [];
   const defeatState = character?.defeat_state || "active";
@@ -521,31 +569,57 @@ export function CharacterStatusCard({
           <span className="text">{formatHpBarLabel(character.hp_current, character.hp_max)}</span>
         </div>
         <div className="party-vitals">
-          <span>护甲 {character.ac}</span>
-          <span>速度 {character.speed}</span>
-          <span>先攻 {formatSigned(character.initiative_bonus)}</span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("护甲等级", "护甲")} /> {character.ac}
+          </span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("移动速度", "速度")} /> {character.speed}
+          </span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} /> {formatSigned(character.initiative_bonus)}
+          </span>
         </div>
         <div className="stats-hex compact">
-          {STATS.map((stat) => (
-            <div key={stat} className="stat-point">
-              <span className="label">{localizeStat(stat)}</span>
-              <span className="val">{stats[stat] ?? 10}</span>
-              <span className="mod">{formatAbilityModifier(stats[stat])}</span>
-            </div>
-          ))}
+          {STATS.map((stat) => {
+            const score = stats[stat] ?? 10;
+            const abilityInfo = getAbilityTooltip(stat, { score });
+            return (
+              <div key={stat} className="stat-point">
+                <span className="label">
+                  <DescriptionTooltip
+                    label={localizeStat(stat)}
+                    metadata={abilityInfo.metadata}
+                    description={abilityInfo.description}
+                  />
+                </span>
+                <span className="val">{score}</span>
+                <span className="mod">{formatAbilityModifier(score)}</span>
+              </div>
+            );
+          })}
         </div>
         {(statuses.length > 0 || defeatState !== "active" || character.inspiration || character.hiding) && (
           <div className="tags">
             {character.hiding && (
-              <span className="tag" title="攻击、言语施法、被敌人发现或暴露后结束；不等于魔法隐形">
-                躲藏中 · 发现 DC {character.hiding.stealth_total}
+              <span className="tag">
+                <DescriptionTooltip
+                  {...getTermTooltip("躲藏中", `躲藏中 · 发现 DC ${character.hiding.stealth_total}`)}
+                />
               </span>
             )}
-            {character.inspiration && <span className="tag">激励</span>}
-            {defeatState !== "active" && <span className="tag">{localizeDefeatState(defeatState)}</span>}
+            {character.inspiration && (
+              <span className="tag">
+                <DescriptionTooltip {...getTermTooltip("英雄激励", "激励")} />
+              </span>
+            )}
+            {defeatState !== "active" && (
+              <span className="tag">
+                <DescriptionTooltip {...getTermTooltip(localizeDefeatState(defeatState))} />
+              </span>
+            )}
             {statuses.map((status) => (
               <span key={status} className="tag">
-                {status}
+                <DescriptionTooltip {...getTermTooltip(status, status)} />
               </span>
             ))}
           </div>
@@ -612,25 +686,112 @@ export function CharacterStatusCard({
             ))}
           </section>
         )}
-        {character.class_features?.length > 0 && (
+        {classFeatures.length > 0 && (
           <details className="sheet-section">
             <summary>
-              职业特性 · {character.subclass_name || character.class_name} · {character.level}级
+              职业特性 · {character.subclass_name || localizeClassName(character.class_name)} · {character.level}级
             </summary>
-            {character.class_features.map((feature, index) => (
+            {classFeatures.map((feature, index) => (
               <div className="timeline-content" key={`${feature.name}-${index}`}>
-                {feature.level}级 · {feature.name_display || feature.name}
+                {feature.level}级 ·{" "}
+                <DescriptionTooltip
+                  label={feature.name_display || feature.name}
+                  metadata={[`${feature.level}级职业特性`, feature.source_label].filter(Boolean)}
+                  description={feature.description_display || feature.description}
+                />
               </div>
             ))}
           </details>
         )}
-        {(skills.length > 0 || saves.length > 0) && (
-          <section className="sheet-section">
-            <h4>熟练</h4>
-            {skills.length > 0 && <div className="timeline-content">技能：{skills.map(localizeSkill).join("、")}</div>}
-            {saves.length > 0 && <div className="timeline-content">豁免：{saves.map(localizeStat).join("、")}</div>}
-          </section>
-        )}
+        <section className="sheet-section">
+          <h4>技能与豁免</h4>
+          {skills.length > 0 && (
+            <div className="timeline-content">
+              熟练技能：
+              {skills.map((skill, idx) => {
+                const resolved = resolveSkillKey(skill);
+                const rank = Number(rankBySkillKey[resolved] || 1);
+                const mod = computeSkillModifier(
+                  stats,
+                  resolved,
+                  rank,
+                  character.level || 1,
+                  character.class_name,
+                );
+                const info = getSkillTooltip(skill, { rank, modifier: mod });
+                return (
+                  <React.Fragment key={skill}>
+                    {idx > 0 && "、"}
+                    <DescriptionTooltip
+                      label={`${localizeSkill(skill)}${rank >= 2 ? "（专精）" : ""} ${formatSigned(mod)}`}
+                      metadata={info.metadata}
+                      description={info.description}
+                    />
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          )}
+          {saves.length > 0 && (
+            <div className="timeline-content">
+              <DescriptionTooltip {...getTermTooltip("豁免检定", "豁免")} />：
+              {saves.map((save, idx) => {
+                const saveScore = Number(stats[save] ?? 10);
+                const profBonus = 2 + Math.floor((Math.max(1, Number(character.level || 1)) - 1) / 4);
+                const saveMod = Math.floor((saveScore - 10) / 2) + profBonus;
+                const saveInfo = getAbilityTooltip(save, { score: saveScore, proficientSave: true });
+                return (
+                  <React.Fragment key={save}>
+                    {idx > 0 && "、"}
+                    <DescriptionTooltip
+                      label={`${localizeStat(save)} ${formatSigned(saveMod)}`}
+                      metadata={saveInfo.metadata}
+                      description={saveInfo.description}
+                    />
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          )}
+          <details style={{ marginTop: 6 }}>
+            <summary className="spell-meta" style={{ cursor: "pointer" }}>
+              查看全部 18 项技能检定与说明
+            </summary>
+            <div className="sheet-skill-matrix" style={{ marginTop: 8 }}>
+              {ALL_SKILL_KEYS.map((skillKey) => {
+                const rank = Number(rankBySkillKey[skillKey] || 0);
+                const mod = computeSkillModifier(
+                  stats,
+                  skillKey,
+                  rank,
+                  character.level || 1,
+                  character.class_name,
+                );
+                const info = getSkillTooltip(skillKey, { rank, modifier: mod });
+                const abilityShort = localizeStat(SKILL_GLOSSARY[skillKey]?.ability || "");
+                return (
+                  <div
+                    key={skillKey}
+                    className={`sheet-skill-row ${
+                      rank >= 2 ? "is-expertise" : rank === 1 ? "is-proficient" : ""
+                    }`}
+                  >
+                    <span className="sheet-skill-name">
+                      <span className="sheet-skill-dot" aria-hidden="true" />
+                      <DescriptionTooltip
+                        label={`${info.label}${rank >= 2 ? "（专精）" : ""}`}
+                        metadata={info.metadata}
+                        description={info.description}
+                      />
+                      <small className="sheet-skill-ability">{abilityShort}</small>
+                    </span>
+                    <span className="sheet-skill-mod">{formatSigned(mod)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </details>
+        </section>
         <details
           className="sheet-section inventory-disclosure"
           open={inventoryOpen}

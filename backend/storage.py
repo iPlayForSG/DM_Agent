@@ -296,18 +296,48 @@ class CharacterStorage:
         except (OSError, UnicodeError, json.JSONDecodeError, ValidationError):
             return None
 
-    def load_character(self, identifier: str) -> Optional[Character]:
+    def has_character(self, character_id: str) -> bool:
+        if not character_id:
+            return False
+        direct_path = self._get_path(character_id)
+        if os.path.exists(direct_path):
+            return True
+        for path in glob.glob(os.path.join(CHAR_DIR, "*.json")):
+            character = self._load_path(path)
+            if character and character.character_id == character_id:
+                return True
+        return False
+
+    def allocate_character_id(self) -> str:
+        from models import random_id
+        candidate = random_id("char")
+        while self.has_character(candidate):
+            candidate = random_id("char")
+        return candidate
+
+    def _find_character_entry(self, identifier: str) -> tuple[Optional[str], Optional[Character]]:
+        if not identifier:
+            return None, None
         direct_path = self._get_path(identifier)
         if os.path.exists(direct_path):
-            return self._load_path(direct_path)
+            loaded = self._load_path(direct_path)
+            if loaded:
+                return direct_path, loaded
 
-        for path in glob.glob(os.path.join(CHAR_DIR, "*.json")):
+        name_fallback: tuple[Optional[str], Optional[Character]] = (None, None)
+        for path in sorted(glob.glob(os.path.join(CHAR_DIR, "*.json"))):
             character = self._load_path(path)
             if not character:
                 continue
-            if character.character_id == identifier or character.name == identifier:
-                return character
-        return None
+            if character.character_id == identifier:
+                return path, character
+            if name_fallback[1] is None and character.name == identifier:
+                name_fallback = (path, character)
+        return name_fallback
+
+    def load_character(self, identifier: str) -> Optional[Character]:
+        _, character = self._find_character_entry(identifier)
+        return character
 
     def list_characters(self) -> List[str]:
         return [summary.name for summary in self.list_character_summaries()]
@@ -319,15 +349,15 @@ class CharacterStorage:
             if character:
                 summaries.append(character.to_summary())
 
-        summaries.sort(key=lambda item: item.name)
+        summaries.sort(key=lambda item: (item.name, item.level, item.class_name, item.character_id))
         return summaries
 
     def delete_character(self, identifier: str) -> bool:
-        character = self.load_character(identifier)
+        matched_path, character = self._find_character_entry(identifier)
         if not character:
             return False
 
-        path = self._get_path(character.character_id)
+        path = matched_path or self._get_path(character.character_id)
         if not os.path.exists(path):
             return False
 
