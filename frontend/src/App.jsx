@@ -28,6 +28,10 @@ import {
   ABILITY_METHOD_LABELS,
   ADVENTURE_SCALE_FILTERS,
   AI_GENERATED_ADVENTURE_ID,
+  ANTIGRAVITY_DEFAULT_MODEL,
+  ANTIGRAVITY_DEFAULT_REASONING_EFFORT,
+  ANTIGRAVITY_MODEL_PRESETS,
+  ANTIGRAVITY_REASONING_EFFORTS,
   ATTACK_RESOLUTION_OPTIONS,
   CLASS_RECOMMENDED_STAT_ORDER,
   CODEX_DEFAULT_MODEL,
@@ -248,11 +252,19 @@ export default function App() {
       model_name:
         activeProfile.model_name ||
         nextConfig.model_name ||
-        (provider === "codex-cli" ? CODEX_DEFAULT_MODEL : ""),
+        (provider === "codex-cli"
+          ? CODEX_DEFAULT_MODEL
+          : provider === "antigravity-cli"
+            ? ANTIGRAVITY_DEFAULT_MODEL
+            : ""),
       reasoning_effort:
         activeProfile.reasoning_effort ||
         nextConfig.reasoning_effort ||
-        (provider === "codex-cli" ? CODEX_DEFAULT_REASONING_EFFORT : ""),
+        (provider === "codex-cli"
+          ? CODEX_DEFAULT_REASONING_EFFORT
+          : provider === "antigravity-cli"
+            ? ANTIGRAVITY_DEFAULT_REASONING_EFFORT
+            : ""),
       base_url: activeProfile.raw_base_url || nextConfig.raw_base_url || nextConfig.base_url || "",
       api_key: "",
       cli_command:
@@ -2431,8 +2443,22 @@ export default function App() {
                             return {
                               ...prev,
                               provider,
-                              model_name: provider === "codex-cli" ? CODEX_DEFAULT_MODEL : "",
-                              reasoning_effort: provider === "codex-cli" ? CODEX_DEFAULT_REASONING_EFFORT : "",
+                              profile_label:
+                                !prev.profile_label && provider === "antigravity-cli"
+                                  ? "Google AI Plan · Gemini 4 Neon"
+                                  : prev.profile_label,
+                              model_name:
+                                provider === "codex-cli"
+                                  ? CODEX_DEFAULT_MODEL
+                                  : provider === "antigravity-cli"
+                                    ? ANTIGRAVITY_DEFAULT_MODEL
+                                    : "",
+                              reasoning_effort:
+                                provider === "codex-cli"
+                                  ? CODEX_DEFAULT_REASONING_EFFORT
+                                  : provider === "antigravity-cli"
+                                    ? ANTIGRAVITY_DEFAULT_REASONING_EFFORT
+                                    : "",
                               cli_command: DEFAULT_CLI_COMMANDS[provider] || "",
                             };
                           })
@@ -2483,6 +2509,44 @@ export default function App() {
                         </div>
                       </div>
                     )}
+                    {llmDraft.provider === "antigravity-cli" && (
+                      <div className="form-group api-preset-group">
+                        <label>Google AI Plan 模型快捷预设（agy acp）</label>
+                        <div className="api-preset-bar">
+                          {ANTIGRAVITY_MODEL_PRESETS.map((preset) => {
+                            const isActivePreset = llmDraft.model_name.trim() === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                className={`api-preset-pill ${isActivePreset ? "active" : ""}`}
+                                disabled={isLlmSaving}
+                                onClick={() =>
+                                  setLlmDraft((prev) => {
+                                    const knownAgyLabels = new Set([
+                                      "Google AI Plan · Gemini 4 Neon",
+                                      ...ANTIGRAVITY_MODEL_PRESETS.map((p) => `Antigravity · ${p.label}`),
+                                    ]);
+                                    const nextLabel =
+                                      !prev.profile_label || knownAgyLabels.has(prev.profile_label)
+                                        ? `Antigravity · ${preset.label}`
+                                        : prev.profile_label;
+                                    return {
+                                      ...prev,
+                                      profile_label: nextLabel,
+                                      model_name: preset.id,
+                                      reasoning_effort: preset.effort || prev.reasoning_effort || ANTIGRAVITY_DEFAULT_REASONING_EFFORT,
+                                    };
+                                  })
+                                }
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div className="form-group">
                       <label>模型名称</label>
                       <input
@@ -2493,9 +2557,11 @@ export default function App() {
                             ? "deepseek-chat / gpt-5.4 / gemini-2.5-pro"
                             : llmDraft.provider === "codex-cli"
                               ? CODEX_DEFAULT_MODEL
-                              : llmDraft.provider === "opencode-cli"
-                                ? "如 openai/gpt-5 或留空使用默认"
-                                : "可留空，使用 CLI 默认模型"
+                              : llmDraft.provider === "antigravity-cli"
+                                ? ANTIGRAVITY_DEFAULT_MODEL
+                                : llmDraft.provider === "opencode-cli"
+                                  ? "如 openai/gpt-5 或留空使用默认"
+                                  : "可留空，使用 CLI 默认模型"
                         }
                         disabled={isLlmSaving}
                       />
@@ -2551,7 +2617,7 @@ export default function App() {
                             disabled={isLlmSaving}
                           />
                         </div>
-                        {llmDraft.provider === "codex-cli" && (
+                        {(llmDraft.provider === "codex-cli" || llmDraft.provider === "antigravity-cli") && (
                           <div className="form-group">
                             <label>推理强度</label>
                             <select
@@ -2561,7 +2627,10 @@ export default function App() {
                               }
                               disabled={isLlmSaving}
                             >
-                              {CODEX_REASONING_EFFORTS.map((effort) => (
+                              {(llmDraft.provider === "antigravity-cli"
+                                ? ANTIGRAVITY_REASONING_EFFORTS
+                                : CODEX_REASONING_EFFORTS
+                              ).map((effort) => (
                                 <option key={effort} value={effort}>
                                   {effort}
                                 </option>
@@ -2580,7 +2649,9 @@ export default function App() {
                           ? "直连 API 支持原生 Tool Calling 与最低延迟流式输出；本地 Ollama/vLLM 可留空 API Key。"
                           : llmDraft.provider === "codex-cli"
                             ? "Codex CLI 已启用热驻留 app-server 加速，默认 gpt-5.6-terra / high；仅复用本机订阅登录态并隔离只读运行。"
-                            : `${MODEL_PROVIDER_LABELS[llmDraft.provider] || "CLI"} 仅复用本机登录态，并在隔离临时只读目录中运行。`)}
+                            : llmDraft.provider === "antigravity-cli"
+                              ? "Antigravity CLI 已启用 Paseo 同款热驻留 agy acp 传输加速，直接复用本机 Google AI Plan 登录态（Neon / Carbon / Hydrogen 等），全程只读沙箱与空 MCP 隔离。"
+                              : `${MODEL_PROVIDER_LABELS[llmDraft.provider] || "CLI"} 仅复用本机登录态，并在隔离临时只读目录中运行。`)}
                     </p>
                     <button type="submit" className="btn-primary" disabled={isLlmSaving}>
                       {isLlmSaving ? "保存中..." : "保存并启用"}

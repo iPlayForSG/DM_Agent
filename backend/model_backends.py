@@ -32,6 +32,7 @@ from pydantic import Field
 
 OPENAI_COMPATIBLE_PROVIDER = "openai-compatible"
 INVALID_TOOL_ARGS_KEY = "__args_json_error__"
+ANTIGRAVITY_CLI_PROVIDER = "antigravity-cli"
 CLAUDE_CODE_PROVIDER = "claude-code"
 CODEX_CLI_PROVIDER = "codex-cli"
 GEMINI_CLI_PROVIDER = "gemini-cli"
@@ -40,9 +41,14 @@ DEFAULT_MODEL_PROVIDER = CODEX_CLI_PROVIDER
 DEFAULT_CODEX_MODEL = "gpt-5.6-terra"
 DEFAULT_CODEX_REASONING_EFFORT = "high"
 CODEX_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-neon"
+DEFAULT_ANTIGRAVITY_REASONING_EFFORT = "high"
+ANTIGRAVITY_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
+REASONING_EFFORT_PROVIDERS = (CODEX_CLI_PROVIDER, ANTIGRAVITY_CLI_PROVIDER)
 SUPPORTED_MODEL_PROVIDERS = (
     OPENAI_COMPATIBLE_PROVIDER,
     CODEX_CLI_PROVIDER,
+    ANTIGRAVITY_CLI_PROVIDER,
     CLAUDE_CODE_PROVIDER,
     GEMINI_CLI_PROVIDER,
     OPENCODE_CLI_PROVIDER,
@@ -72,6 +78,8 @@ CLI_RESPONSE_SCHEMA: Dict[str, Any] = {
 
 
 def default_cli_command(provider: str) -> str:
+    if provider == ANTIGRAVITY_CLI_PROVIDER:
+        return "agy"
     if provider == CLAUDE_CODE_PROVIDER:
         return "claude"
     if provider == CODEX_CLI_PROVIDER:
@@ -86,13 +94,19 @@ def default_cli_command(provider: str) -> str:
 def default_model_name(provider: str) -> str:
     if provider == CODEX_CLI_PROVIDER:
         return DEFAULT_CODEX_MODEL
+    if provider == ANTIGRAVITY_CLI_PROVIDER:
+        return DEFAULT_ANTIGRAVITY_MODEL
     if provider == OPENAI_COMPATIBLE_PROVIDER:
         return "gpt-5.1"
     return ""
 
 
 def default_reasoning_effort(provider: str) -> str:
-    return DEFAULT_CODEX_REASONING_EFFORT if provider == CODEX_CLI_PROVIDER else ""
+    if provider == CODEX_CLI_PROVIDER:
+        return DEFAULT_CODEX_REASONING_EFFORT
+    if provider == ANTIGRAVITY_CLI_PROVIDER:
+        return DEFAULT_ANTIGRAVITY_REASONING_EFFORT
+    return ""
 
 
 def resolve_cli_command(provider: str, configured: str = "") -> str:
@@ -103,7 +117,19 @@ def resolve_cli_command(provider: str, configured: str = "") -> str:
     if os.path.dirname(expanded):
         path = os.path.abspath(expanded)
         return path if os.path.isfile(path) else ""
-    return shutil.which(expanded) or ""
+    found = shutil.which(expanded)
+    if found:
+        return found
+    if provider == ANTIGRAVITY_CLI_PROVIDER and expanded.lower() in {"agy", "agy.exe"}:
+        candidates = []
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        if local_app_data:
+            candidates.append(os.path.join(local_app_data, "agy", "bin", "agy.exe"))
+        candidates.append(os.path.expanduser("~/.local/bin/agy"))
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate):
+                return candidate
+    return ""
 
 
 def probe_cli(provider: str, configured: str = "", timeout_s: float = 10.0) -> Dict[str, Any]:
@@ -184,13 +210,18 @@ class CodingAgentCLIChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         del run_manager
-        if self.provider == CODEX_CLI_PROVIDER:
+        if self.provider in {CODEX_CLI_PROVIDER, ANTIGRAVITY_CLI_PROVIDER}:
             aggregate = None
-            for generation in self._stream_codex(messages, stop=stop, **kwargs):
+            stream_iter = (
+                self._stream_codex(messages, stop=stop, **kwargs)
+                if self.provider == CODEX_CLI_PROVIDER
+                else self._stream_antigravity(messages, stop=stop, **kwargs)
+            )
+            for generation in stream_iter:
                 chunk = generation.message
                 aggregate = chunk if aggregate is None else aggregate + chunk
             if aggregate is None:
-                raise RuntimeError("codex-cli stream returned no message")
+                raise RuntimeError(f"{self.provider} stream returned no message")
             return ChatResult(
                 generations=[ChatGeneration(message=message_chunk_to_message(aggregate))]
             )
@@ -238,6 +269,9 @@ class CodingAgentCLIChatModel(BaseChatModel):
         del run_manager
         if self.provider == CODEX_CLI_PROVIDER:
             yield from self._stream_codex(messages, stop=stop, **kwargs)
+            return
+        if self.provider == ANTIGRAVITY_CLI_PROVIDER:
+            yield from self._stream_antigravity(messages, stop=stop, **kwargs)
             return
 
         # Claude Code 目前只有完整结构化响应；仍返回合法 chunk，让上层统一聚合消息。
@@ -329,6 +363,92 @@ class CodingAgentCLIChatModel(BaseChatModel):
             yield ChatGenerationChunk(
                 message=AIMessageChunk(content="", tool_call_chunks=tool_call_chunks)
             )
+
+    def _stream_antigravity(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        del stop
+        executable = resolve_cli_command(self.provider, self.command)
+        if not executable:
+            requested = self.command or default_cli_command(self.provider)
+            raise RuntimeError(f"Coding-agent CLI was not found: {requested}")
+
+        tools = list(kwargs.get("tools") or [])
+        prompt = self._build_prompt(messages, tools, kwargs.get("tool_choice"))
+        final_agent_text = ""
+        streamed_structured_text = ""
+        streamed_content = ""
+        turn_completed = False
+        fatal_error = ""
+
+        for event in self._iter_antigravity_json_events(executable, prompt):
+            event_type = str(event.get("type") or "")
+            if event_type == "error":
+                fatal_error = str(event.get("message") or "antigravity-cli event stream failed")
+                continue
+            if event_type == "turn.completed":
+                turn_completed = True
+                continue
+            if event_type == "agent_message_delta":
+                delta_payload = str(event.get("delta") or "")
+                streamed_structured_text += delta_payload
+                content_prefix = self._extract_partial_content(streamed_structured_text)
+                if content_prefix and content_prefix.startswith(streamed_content):
+                    delta = content_prefix[len(streamed_content):]
+                    if delta:
+                        streamed_content = content_prefix
+                        yield ChatGenerationChunk(message=AIMessageChunk(content=delta))
+                continue
+            item = event.get("item") or {}
+            if isinstance(item, dict) and item.get("type") == "agent_message" and event_type == "item.completed":
+                final_agent_text = str(item.get("text") or "")
+
+        if fatal_error:
+            raise RuntimeError(f"antigravity-cli event stream failed: {self._safe_error_detail(fatal_error)}")
+        if not turn_completed:
+            raise RuntimeError("antigravity-cli ACP stream ended before turn.completed")
+        if not final_agent_text:
+            raise RuntimeError("antigravity-cli ACP stream contained no completed agent message")
+
+        payload = self._parse_output(final_agent_text)
+        final_content = str(payload.get("content") or "")
+        if final_content.startswith(streamed_content):
+            remaining_content = final_content[len(streamed_content):]
+        else:
+            remaining_content = final_content if not streamed_content else ""
+        if remaining_content:
+            yield ChatGenerationChunk(message=AIMessageChunk(content=remaining_content))
+
+        tool_call_chunks = self._tool_call_chunks(payload)
+        if tool_call_chunks or not final_content:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content="", tool_call_chunks=tool_call_chunks)
+            )
+
+    def _iter_antigravity_json_events(self, executable: str, prompt: str) -> Iterator[Dict[str, Any]]:
+        from antigravity_transport import stream_antigravity_events
+        from codex_transport import TransientModelConnectionError
+
+        reuse = (
+            self.reuse_codex_session
+            and os.getenv("AGY_ACP_REUSE", "1").strip().lower() not in {"0", "false", "no"}
+        )
+        try:
+            yield from stream_antigravity_events(
+                executable,
+                prompt,
+                model=self.model_name,
+                effort=self.reasoning_effort,
+                timeout_s=remaining_turn_seconds(self.timeout_s),
+                reuse_session=reuse,
+            )
+        except TransientModelConnectionError:
+            raise
+        except RuntimeError as exc:
+            raise RuntimeError(self._safe_error_detail(str(exc))) from exc
 
     def _iter_codex_json_events(self, executable: str, prompt: str) -> Iterator[Dict[str, Any]]:
         from codex_transport import stream_codex_events, TransientModelConnectionError
@@ -635,6 +755,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
             "This progress sentence is optional; do not disclose private reasoning, hidden plot plans, "
             "or claim an outcome before a tool has resolved it. "
             "Otherwise return the final assistant text in content and an empty tool_calls array. "
+            "Output raw JSON only without markdown code fences or preamble. "
             "Never invent tool names or mutate game state yourself.\n\n"
             f"REQUIRED_JSON_SCHEMA:\n{json.dumps(CLI_RESPONSE_SCHEMA, ensure_ascii=False, separators=(',', ':'))}\n\n"
             f"APPLICATION_INPUT_JSON:\n{json.dumps(envelope, ensure_ascii=False, default=str)}"

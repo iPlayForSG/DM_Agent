@@ -14,10 +14,13 @@ import requests
 from agent_tools import AgentToolService
 from dm_engine import DMEngine
 from model_backends import (
+    ANTIGRAVITY_CLI_PROVIDER,
+    ANTIGRAVITY_REASONING_EFFORTS,
     CODEX_CLI_PROVIDER,
     CODEX_REASONING_EFFORTS,
     DEFAULT_MODEL_PROVIDER,
     OPENAI_COMPATIBLE_PROVIDER,
+    REASONING_EFFORT_PROVIDERS,
     SUPPORTED_MODEL_PROVIDERS,
     default_cli_command,
     default_model_name,
@@ -149,8 +152,8 @@ class DMAgent:
         reasoning_effort: str = "",
     ) -> str:
         if provider != OPENAI_COMPATIBLE_PROVIDER:
-            parts = [provider, model_name or "CLI default"]
-            if provider == CODEX_CLI_PROVIDER:
+            parts = [provider, model_name or default_model_name(provider) or "CLI default"]
+            if provider in REASONING_EFFORT_PROVIDERS:
                 parts.append(reasoning_effort or default_reasoning_effort(provider))
             return " · ".join(parts)
         model = str(model_name or "model").strip()
@@ -187,7 +190,7 @@ class DMAgent:
                 continue
             label = self._validate_env_value("profile_label", profile.get("label", ""))
             model_name = self._validate_env_value("LLM_MODEL", profile.get("model_name", ""))
-            if provider == CODEX_CLI_PROVIDER and not model_name:
+            if provider in REASONING_EFFORT_PROVIDERS and not model_name:
                 model_name = default_model_name(provider)
             reasoning_effort = self._validate_reasoning_effort(
                 provider,
@@ -434,13 +437,19 @@ class DMAgent:
 
     @staticmethod
     def _validate_reasoning_effort(provider: str, value: str) -> str:
-        if provider != CODEX_CLI_PROVIDER:
-            return ""
-        effort = str(value or default_reasoning_effort(provider)).strip().lower()
-        if effort not in CODEX_REASONING_EFFORTS:
-            allowed = ", ".join(CODEX_REASONING_EFFORTS)
-            raise ValueError(f"Unsupported Codex reasoning effort: {effort}. Expected one of: {allowed}")
-        return effort
+        if provider == CODEX_CLI_PROVIDER:
+            effort = str(value or default_reasoning_effort(provider)).strip().lower()
+            if effort not in CODEX_REASONING_EFFORTS:
+                allowed = ", ".join(CODEX_REASONING_EFFORTS)
+                raise ValueError(f"Unsupported Codex reasoning effort: {effort}. Expected one of: {allowed}")
+            return effort
+        if provider == ANTIGRAVITY_CLI_PROVIDER:
+            effort = str(value or default_reasoning_effort(provider)).strip().lower()
+            if effort not in ANTIGRAVITY_REASONING_EFFORTS:
+                allowed = ", ".join(ANTIGRAVITY_REASONING_EFFORTS)
+                raise ValueError(f"Unsupported Antigravity reasoning effort: {effort}. Expected one of: {allowed}")
+            return effort
+        return ""
 
     @staticmethod
     def _parse_cli_timeout(value: Any) -> int:
@@ -505,7 +514,7 @@ class DMAgent:
         api_key = profile.get("api_key", "")
         raw_base_url = profile.get("raw_base_url", "")
         model_name = profile.get("model_name", "")
-        if provider == CODEX_CLI_PROVIDER and not model_name:
+        if provider in REASONING_EFFORT_PROVIDERS and not model_name:
             model_name = default_model_name(provider)
         reasoning_effort = self._validate_reasoning_effort(
             provider,
@@ -562,7 +571,7 @@ class DMAgent:
         label = self._validate_env_value("profile_label", profile_label)
         next_provider = self._validate_provider(provider)
         next_model_name = self._validate_env_value("LLM_MODEL", model_name)
-        if next_provider == CODEX_CLI_PROVIDER and not next_model_name:
+        if next_provider in REASONING_EFFORT_PROVIDERS and not next_model_name:
             next_model_name = default_model_name(next_provider)
         next_reasoning_effort = self._validate_reasoning_effort(next_provider, reasoning_effort)
         next_raw_base_url = self._validate_env_value("OPENAI_API_BASE", base_url)

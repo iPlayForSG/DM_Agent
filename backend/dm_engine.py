@@ -32,11 +32,13 @@ from d20_bonuses import decision_context, graph_decision, replay_pending_rolls
 from dm_tools import BATCH_SAFE_TOOLS, TOOL_SPECS, ToolCatalog
 from game_logic import GameLogic
 from model_backends import (
+    ANTIGRAVITY_CLI_PROVIDER,
     CODEX_CLI_PROVIDER,
     CodingAgentCLIChatModel,
     DEFAULT_MODEL_PROVIDER,
     INVALID_TOOL_ARGS_KEY,
     OPENAI_COMPATIBLE_PROVIDER,
+    REASONING_EFFORT_PROVIDERS,
     default_cli_command,
     default_model_name,
     default_reasoning_effort,
@@ -222,6 +224,11 @@ class DMEngine:
             close_codex_sessions()
         except Exception:
             pass
+        try:
+            from antigravity_transport import close_antigravity_sessions
+            close_antigravity_sessions()
+        except Exception:
+            pass
         if self._sqlite_conn is not None:
             try:
                 self._sqlite_conn.close()
@@ -251,7 +258,7 @@ class DMEngine:
             provider=self.model_provider,
             command=self.cli_command,
             model_name=self.model_name,
-            reasoning_effort=self.reasoning_effort if self.model_provider == CODEX_CLI_PROVIDER else "",
+            reasoning_effort=self.reasoning_effort if self.model_provider in REASONING_EFFORT_PROVIDERS else "",
             timeout_s=self.cli_timeout_s,
         )
 

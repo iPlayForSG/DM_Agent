@@ -13,6 +13,7 @@ export function formatLlmHealthMessage(health) {
 export const MODEL_PROVIDER_LABELS = {
   "openai-compatible": "直连 API（OpenAI 兼容 · 低延迟流式）",
   "codex-cli": "Codex CLI（热驻留加速 · 复用订阅额度）",
+  "antigravity-cli": "Antigravity CLI（热驻留 ACP · Google AI Plan）",
   "claude-code": "Claude Code CLI（复用订阅额度）",
   "gemini-cli": "Gemini CLI（复用 Google 登录额度）",
   "opencode-cli": "OpenCode CLI（本机多模型代理）",
@@ -20,6 +21,7 @@ export const MODEL_PROVIDER_LABELS = {
 
 export const DEFAULT_CLI_COMMANDS = {
   "codex-cli": "codex",
+  "antigravity-cli": "agy",
   "claude-code": "claude",
   "gemini-cli": "gemini",
   "opencode-cli": "opencode",
@@ -81,6 +83,19 @@ export const ADVENTURE_SCALE_FILTERS = [
 export const CODEX_DEFAULT_MODEL = "gpt-5.6-terra";
 export const CODEX_DEFAULT_REASONING_EFFORT = "high";
 export const CODEX_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+export const ANTIGRAVITY_DEFAULT_MODEL = "gemini-4-neon";
+export const ANTIGRAVITY_DEFAULT_REASONING_EFFORT = "high";
+export const ANTIGRAVITY_REASONING_EFFORTS = ["low", "medium", "high", "xhigh"];
+export const ANTIGRAVITY_MODEL_PRESETS = [
+  { id: "gemini-4-neon", label: "Gemini 4 Neon（旗舰推理）", effort: "high" },
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon（前沿主力）", effort: "high" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen（高速响应）", effort: "high" },
+  { id: "gemini-helium", label: "Gemini Helium", effort: "high" },
+  { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", effort: "high" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", effort: "medium" },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5", effort: "medium" },
+];
 
 export const EMPTY_LLM_DRAFT = {
   profile_id: "",
