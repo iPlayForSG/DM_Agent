@@ -433,6 +433,7 @@ class _WarmAntigravitySession:
             })
 
             chunks: List[str] = []
+            latest_usage: Dict[str, Any] = {}
             while True:
                 value = self._receive(deadline=deadline, timeout_s=timeout_s, expired=expired)
                 if value.get("id") == prompt_req_id:
@@ -443,12 +444,22 @@ class _WarmAntigravitySession:
                         if any(marker in lowered for marker in _TRANSIENT_MARKERS):
                             raise TransientModelConnectionError(f"Antigravity 模型连接暂时失败：{msg}")
                         raise RuntimeError(f"Antigravity session/prompt failed: {msg or 'turn error'}")
+                    res_obj = value.get("result") if isinstance(value.get("result"), dict) else {}
+                    turn_usage = (
+                        res_obj.get("usage")
+                        or res_obj.get("usageMetadata")
+                        or res_obj.get("tokenUsage")
+                        or latest_usage
+                    )
                     full_text = "".join(chunks)
                     yield {
                         "type": "item.completed",
                         "item": {"type": "agent_message", "id": "agy-msg", "text": full_text},
                     }
-                    yield {"type": "turn.completed"}
+                    completed_event: Dict[str, Any] = {"type": "turn.completed"}
+                    if isinstance(turn_usage, dict) and turn_usage:
+                        completed_event["usage"] = dict(turn_usage)
+                    yield completed_event
                     healthy = True
                     break
 
@@ -458,6 +469,9 @@ class _WarmAntigravitySession:
                 if params.get("sessionId") != session_id:
                     continue
                 update = params.get("update") or {}
+                upd_usage = update.get("usage") or update.get("usageMetadata") or params.get("usage")
+                if isinstance(upd_usage, dict) and upd_usage:
+                    latest_usage = dict(upd_usage)
                 if update.get("sessionUpdate") == "agent_message_chunk":
                     content = update.get("content") or {}
                     if isinstance(content, dict) and content.get("type") == "text":

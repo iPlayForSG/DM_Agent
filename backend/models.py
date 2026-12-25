@@ -309,9 +309,27 @@ class RollRecord(BaseModel):
     tool_status: str = "succeeded"
 
 
+class TokenUsageSummary(BaseModel):
+    """单次调用、单回合或整局累计的模型 Token 消耗与输入缓存命中统计。"""
+
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    llm_calls: int = 0
+    exact_calls: int = 0
+    estimated_calls: int = 0
+    cache_reported_calls: int = 0
+    cache_eligible_input_tokens: int = 0
+    cache_hit_rate: Optional[float] = None
+
+
 class ChatMessage(BaseModel):
     roll_records: List[RollRecord] = Field(default_factory=list)
     roll_records_recorded: bool = False
+    token_usage: Optional[TokenUsageSummary] = None
     role: str
     content: str
     kind: str = "message"
@@ -664,15 +682,19 @@ class PendingTurnState(BaseModel):
     original_input: str = ""
     details: Dict[str, Any] = Field(default_factory=dict)
     roll_records: List[RollRecord] = Field(default_factory=list)
+    token_usage: Optional[TokenUsageSummary] = None
 
     def to_client_payload(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "kind": self.kind,
             "phase": self.phase,
             "prompt": self.prompt,
             "original_input": self.original_input,
             "details": dict(self.details),
         }
+        if self.token_usage is not None:
+            payload["token_usage"] = self.token_usage.model_dump(mode="json")
+        return payload
 
 
 class NodeTrace(BaseModel):
@@ -703,6 +725,7 @@ class TurnTrace(BaseModel):
     rag_metadata: Dict[str, Any] = Field(default_factory=dict)
     state_delta: Dict[str, Any] = Field(default_factory=dict)
     node_traces: List[NodeTrace] = Field(default_factory=list)
+    token_usage: Optional[TokenUsageSummary] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -792,6 +815,8 @@ class GameSnapshotFields(BaseModel):
     timeline: List[SessionEvent] = Field(default_factory=list)
     latest_tool_results: List[ToolResult] = Field(default_factory=list)
     turn_traces: List[TurnTrace] = Field(default_factory=list)
+    token_usage: TokenUsageSummary = Field(default_factory=TokenUsageSummary)
+    last_turn_token_usage: Optional[TokenUsageSummary] = None
     encounter: Optional[EncounterState] = None
     campaign: CampaignFlowState = Field(default_factory=CampaignFlowState)
     pending_turn: Optional[PendingTurnState] = None
@@ -937,6 +962,7 @@ class TurnResult(BaseModel):
     # This mirrors the full post-turn payload returned to the frontend.
     response: str
     roll_records: List[RollRecord] = Field(default_factory=list)
+    token_usage: Optional[TokenUsageSummary] = None
     turn_status: str = "completed"
     pending_input: Dict[str, Any] = Field(default_factory=dict)
     turn_trace: Optional[TurnTrace] = None

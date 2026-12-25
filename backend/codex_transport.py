@@ -354,6 +354,7 @@ class _WarmCodexSession:
                 buffered=pending,
             )
             turn_id = result.get("turn", {}).get("id")
+            latest_usage: dict = {}
             while True:
                 value = pending.popleft() if pending else self._receive(deadline=deadline, timeout_s=timeout_s, expired=expired)
                 method, params = value.get("method"), value.get("params", {})
@@ -364,6 +365,12 @@ class _WarmCodexSession:
                 elif method == "item/completed" and params.get("item", {}).get("type") == "agentMessage":
                     item = params["item"]
                     yield {"type": "item.completed", "item": {"type": "agent_message", "text": item.get("text", ""), "id": item.get("id", "")}}
+                elif method in {"thread/tokenUsage/updated", "turn/tokenUsage", "token_count"}:
+                    tu = params.get("tokenUsage") or params.get("usage") or {}
+                    if isinstance(tu, dict):
+                        last_u = tu.get("last") if isinstance(tu.get("last"), dict) else tu
+                        if isinstance(last_u, dict) and last_u:
+                            latest_usage = dict(last_u)
                 elif method == "turn/completed":
                     turn = params.get("turn", {})
                     if turn.get("status") != "completed":
@@ -374,7 +381,11 @@ class _WarmCodexSession:
                             if status is None or status in {408, 429} or (isinstance(status, int) and 500 <= status < 600):
                                 raise TransientModelConnectionError("主持模型连接暂时失败。")
                         raise RuntimeError(f"Codex turn {turn.get('status')}: {turn.get('error') or 'not completed'}")
-                    yield {"type": "turn.completed"}
+                    turn_usage = turn.get("usage") or params.get("usage") or latest_usage
+                    completed_event = {"type": "turn.completed"}
+                    if isinstance(turn_usage, dict) and turn_usage:
+                        completed_event["usage"] = dict(turn_usage)
+                    yield completed_event
                     healthy = True
                     break
         finally:
@@ -538,6 +549,7 @@ def _stream_codex_oneshot(executable: str, prompt: str, *, schema: dict, model: 
                 "sandboxPolicy": {"type": "readOnly"},
             }, buffered=pending)
             turn_id = result.get("turn", {}).get("id")
+            latest_usage: dict = {}
             while True:
                 value = pending.popleft() if pending else receive()
                 method, params = value.get("method"), value.get("params", {})
@@ -548,6 +560,12 @@ def _stream_codex_oneshot(executable: str, prompt: str, *, schema: dict, model: 
                 elif method == "item/completed" and params.get("item", {}).get("type") == "agentMessage":
                     item = params["item"]
                     yield {"type": "item.completed", "item": {"type": "agent_message", "text": item.get("text", ""), "id": item.get("id", "")}}
+                elif method in {"thread/tokenUsage/updated", "turn/tokenUsage", "token_count"}:
+                    tu = params.get("tokenUsage") or params.get("usage") or {}
+                    if isinstance(tu, dict):
+                        last_u = tu.get("last") if isinstance(tu.get("last"), dict) else tu
+                        if isinstance(last_u, dict) and last_u:
+                            latest_usage = dict(last_u)
                 elif method == "turn/completed":
                     turn = params.get("turn", {})
                     if turn.get("status") != "completed":
@@ -558,7 +576,11 @@ def _stream_codex_oneshot(executable: str, prompt: str, *, schema: dict, model: 
                             if status is None or status in {408, 429} or (isinstance(status, int) and 500 <= status < 600):
                                 raise TransientModelConnectionError("主持模型连接暂时失败。")
                         raise RuntimeError(f"Codex turn {turn.get('status')}: {turn.get('error') or 'not completed'}")
-                    yield {"type": "turn.completed"}
+                    turn_usage = turn.get("usage") or params.get("usage") or latest_usage
+                    completed_event = {"type": "turn.completed"}
+                    if isinstance(turn_usage, dict) and turn_usage:
+                        completed_event["usage"] = dict(turn_usage)
+                    yield completed_event
                     break
                 # reasoning/* 等内部事件不属于公开剧情正文，不进入应用 UI 或持久化记录。
         finally:

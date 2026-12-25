@@ -11,11 +11,12 @@ from threading import Lock
 from typing import Any, Callable, Dict, List, Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from encounter_math import TIER_ABSURD, estimate_encounter_difficulty
-from models import GameState, SessionEvent
+from models import GameState, SessionEvent, TokenUsageSummary
 from storage import MonsterStorage
+from token_usage import merge_token_usage, record_model_usage
 from world_state import PreparedEncounter, PreparedEncounterEnemy, RecordWorldEntry, WorldID
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ class WorldPrepPlan(BaseModel):
 
     entries: List[RecordWorldEntry] = Field(default_factory=list, max_length=8)
     encounters: List[PlannedEncounter] = Field(default_factory=list, max_length=4)
+    _token_usage: Optional[TokenUsageSummary] = PrivateAttr(default=None)
 
 
 class WorldPrepError(ValueError):
@@ -121,6 +123,7 @@ def generate_world_prep(state: GameState, model: Any, monster_storage: Optional[
         + f"已有世界概览：\n{state.world.context('', 1600) or '暂无'}"
     )
     response = model.invoke(prompt)
+    call_usage = record_model_usage(response, prompt_text=prompt, stage="world_prep")
     content = getattr(response, "content", response)
     if isinstance(content, list):
         content = "".join(
@@ -129,7 +132,9 @@ def generate_world_prep(state: GameState, model: Any, monster_storage: Optional[
         )
     try:
         payload = json.loads(_extract_json_block(str(content)))
-        return WorldPrepPlan.model_validate(payload)
+        plan = WorldPrepPlan.model_validate(payload)
+        plan._token_usage = call_usage
+        return plan
     except (json.JSONDecodeError, ValidationError) as exc:
         raise WorldPrepError(f"后台预筹划 JSON 解析或校验失败：{exc}") from exc
 
@@ -270,6 +275,11 @@ def apply_world_prep(
     if encounters_patch:
         world_patch["prepared_encounters"] = encounters_patch
 
+    prep_usage_dict: Optional[Dict[str, Any]] = None
+    if plan._token_usage is not None and plan._token_usage.llm_calls > 0:
+        state.token_usage = merge_token_usage(state.token_usage, plan._token_usage)
+        prep_usage_dict = plan._token_usage.model_dump(mode="json")
+
     return {
         "applied_ids": applied_ids,
         "applied_encounter_ids": applied_encounter_ids,
@@ -277,6 +287,7 @@ def apply_world_prep(
         "skipped_encounter_ids": validated.get("skipped_encounter_ids", []),
         "encounters": validated["encounters"],
         "patch": {"world": world_patch} if world_patch else {},
+        "token_usage": prep_usage_dict,
     }
 
 

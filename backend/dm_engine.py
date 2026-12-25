@@ -51,6 +51,7 @@ from models import (
     PendingTurnState,
     RollRecord,
     SessionEvent,
+    TokenUsageSummary,
     ToolResult,
     TurnResult,
     TurnTrace,
@@ -59,6 +60,7 @@ from inventory_narration import ensure_inventory_annotations, inventory_annotati
 from prompts import build_dm_instruction
 from roll_capture import capture_rolls, settle_rolls, tool_roll_context
 from storage import GAME_DIR
+from token_usage import TokenUsageCapture, capture_token_usage, merge_token_usage, record_model_usage
 from turn_stream import emit_turn_stream_event, remaining_turn_seconds
 from world_prep import WorldPrepQueue, apply_world_prep
 from world_state import WORLD_TOOLS, agenda_context
@@ -103,6 +105,7 @@ class DMTurnState(TypedDict, total=False):
     enemy_turn_nudges: int
     narration_cap_nudge_sent: bool
     world_prep_plan_id: str
+    world_prep_token_usage: Dict[str, Any]
     turn_status: str
     final_response: str
     narrative_mode: str
@@ -253,6 +256,7 @@ class DMEngine:
                 base_url=self.base_url or None,
                 timeout=self.cli_timeout_s,
                 max_retries=0,
+                stream_usage=True,
             )
         return CodingAgentCLIChatModel(
             provider=self.model_provider,
@@ -265,7 +269,15 @@ class DMEngine:
     @staticmethod
     def _state_fingerprint(state: GameState) -> str:
         raw = state.model_dump(mode="json")
-        for key in ("state_version", "updated_at", "pending_turn", "chat_history", "turn_traces"):
+        for key in (
+            "state_version",
+            "updated_at",
+            "pending_turn",
+            "chat_history",
+            "turn_traces",
+            "token_usage",
+            "last_turn_token_usage",
+        ):
             raw.pop(key, None)
         encoded = json.dumps(raw, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
@@ -569,6 +581,7 @@ class DMEngine:
         user_input = str(graph_state.get("user_input") or "")
         state_delta = dict(graph_state.get("state_delta") or {})
         world_prep_plan_id = ""
+        world_prep_token_usage: Dict[str, Any] = {}
 
         if graph_state.get("mode", "start") == "start" and state.campaign.preparation_enabled and self.world_prep is not None:
             peek_fn = getattr(self.world_prep, "peek_if_ready", None)
@@ -580,10 +593,14 @@ class DMEngine:
                     prep_outcome = apply_world_prep(state, plan, monster_storage=monster_store)
                     if prep_outcome.get("patch"):
                         state_delta = merge_patch(state_delta, prep_outcome["patch"])
+                    if isinstance(prep_outcome.get("token_usage"), dict):
+                        world_prep_token_usage = dict(prep_outcome["token_usage"])
             else:
                 consumed = self.world_prep.consume_if_ready(state)
                 if isinstance(consumed, dict) and consumed.get("patch"):
                     state_delta = merge_patch(state_delta, consumed["patch"])
+                if isinstance(consumed, dict) and isinstance(consumed.get("token_usage"), dict):
+                    world_prep_token_usage = dict(consumed["token_usage"])
 
         rag_context, rag_meta = self._retrieve_rules(user_input)
         flow = initial_flow(state)
@@ -605,6 +622,7 @@ class DMEngine:
             "game_state": state.model_dump(mode="json"),
             "state_delta": state_delta,
             "world_prep_plan_id": world_prep_plan_id,
+            "world_prep_token_usage": world_prep_token_usage,
             "phase": phase,
             "instruction": instruction,
             "allowed_tools": allowed,
@@ -620,7 +638,13 @@ class DMEngine:
             "turn_status": "completed",
         }
 
-    def _invoke_model_with_streaming(self, bound_model: Any, messages: List[BaseMessage]) -> AIMessage:
+    def _invoke_model_with_streaming(
+        self,
+        bound_model: Any,
+        messages: List[BaseMessage],
+        *,
+        tools_count: int = 0,
+    ) -> AIMessage:
         remaining_turn_seconds(self.cli_timeout_s)
         max_attempts = 2
         last_exc: Optional[Exception] = None
@@ -630,18 +654,51 @@ class DMEngine:
             try:
                 if hasattr(bound_model, "stream") and callable(bound_model.stream):
                     accumulated: Any = None
-                    for chunk in bound_model.stream(messages):
-                        accumulated = chunk if accumulated is None else (accumulated + chunk)
-                        delta = _extract_text(getattr(chunk, "content", ""))
-                        if delta:
-                            emit_turn_stream_event("agent.output.delta", {"stage": "dm_model", "text": delta})
-                    ai_msg = accumulated if isinstance(accumulated, AIMessage) else AIMessage(content=_extract_text(getattr(accumulated, "content", "")), tool_calls=list(getattr(accumulated, "tool_calls", None) or []))
+                    try:
+                        for chunk in bound_model.stream(messages):
+                            accumulated = chunk if accumulated is None else (accumulated + chunk)
+                            delta = _extract_text(getattr(chunk, "content", ""))
+                            if delta:
+                                emit_turn_stream_event("agent.output.delta", {"stage": "dm_model", "text": delta})
+                    except Exception as stream_exc:
+                        # 兼容极少数不支持 stream_options={"include_usage": True} 的旧式本地代理
+                        if accumulated is None and "stream_options" in str(stream_exc).casefold() and hasattr(bound_model, "invoke"):
+                            ai_msg = bound_model.invoke(messages)
+                            text = _extract_text(getattr(ai_msg, "content", ""))
+                            if text:
+                                emit_turn_stream_event("agent.output.delta", {"stage": "dm_model", "text": text})
+                            remaining_turn_seconds(self.cli_timeout_s)
+                            record_model_usage(
+                                ai_msg,
+                                prompt_messages=messages,
+                                tools_count=tools_count,
+                                stage="dm_model",
+                            )
+                            emit_turn_stream_event("agent.output.completed", {"stage": "dm_model"})
+                            return ai_msg
+                        raise
+                    ai_msg = (
+                        accumulated
+                        if isinstance(accumulated, AIMessage)
+                        else AIMessage(
+                            content=_extract_text(getattr(accumulated, "content", "")),
+                            tool_calls=list(getattr(accumulated, "tool_calls", None) or []),
+                            usage_metadata=getattr(accumulated, "usage_metadata", None),
+                            response_metadata=getattr(accumulated, "response_metadata", None) or {},
+                        )
+                    )
                 else:
                     ai_msg = bound_model.invoke(messages)
                     text = _extract_text(getattr(ai_msg, "content", ""))
                     if text:
                         emit_turn_stream_event("agent.output.delta", {"stage": "dm_model", "text": text})
                 remaining_turn_seconds(self.cli_timeout_s)
+                record_model_usage(
+                    ai_msg,
+                    prompt_messages=messages,
+                    tools_count=tools_count,
+                    stage="dm_model",
+                )
                 emit_turn_stream_event("agent.output.completed", {"stage": "dm_model"})
                 return ai_msg
             except Exception as exc:
@@ -680,7 +737,17 @@ class DMEngine:
                 pass
 
         messages: List[BaseMessage] = [SystemMessage(content=instruction), *(graph_state.get("messages") or [])]
-        ai_msg = self._invoke_model_with_streaming(bound, messages)
+        invoke_fn = self._invoke_model_with_streaming
+        try:
+            sig = inspect.signature(invoke_fn)
+            accepts_tools_count = "tools_count" in sig.parameters
+        except (TypeError, ValueError):
+            accepts_tools_count = False
+        ai_msg = (
+            invoke_fn(bound, messages, tools_count=len(structured_tools))
+            if accepts_tools_count
+            else invoke_fn(bound, messages)
+        )
 
         node_traces = list(graph_state.get("node_traces") or [])
         tool_calls = list(getattr(ai_msg, "tool_calls", None) or [])
@@ -1229,7 +1296,11 @@ class DMEngine:
         mode: str,
         user_input: str,
         captured_rolls: List[RollRecord],
+        usage_capture: Optional[TokenUsageCapture] = None,
     ) -> TurnResult:
+        turn_usage = usage_capture.summary if usage_capture is not None else TokenUsageSummary()
+        turn_delta_usage = usage_capture.delta if usage_capture is not None else TokenUsageSummary()
+
         # Check for LangGraph interrupt payload
         interrupts = graph_output.get("__interrupt__")
         if interrupts:
@@ -1247,12 +1318,17 @@ class DMEngine:
                 original_input=user_input,
                 details=details,
                 roll_records=settle_rolls(captured_rolls, "pending"),
+                token_usage=turn_usage if turn_usage.llm_calls > 0 else None,
             )
             paused_state = initial_state.model_copy(deep=True)
+            if turn_delta_usage.llm_calls > 0:
+                paused_state.token_usage = merge_token_usage(initial_state.token_usage, turn_delta_usage)
+                paused_state.last_turn_token_usage = turn_usage
             paused_state.pending_turn = pending
             return TurnResult(
                 response=pending.prompt,
                 roll_records=list(pending.roll_records),
+                token_usage=turn_usage if turn_usage.llm_calls > 0 else None,
                 turn_status="input_required",
                 pending_input=pending.to_client_payload(),
                 history=list(paused_state.chat_history),
@@ -1267,9 +1343,28 @@ class DMEngine:
         status = str(graph_output.get("turn_status") or "completed")
         final_state = GameState.model_validate(graph_output["game_state"])
         settled_rolls = settle_rolls(captured_rolls, "committed" if status == "completed" else "rolled_back")
-        if status == "completed" and final_state.chat_history and final_state.chat_history[-1].role == "assistant":
-            final_state.chat_history[-1].roll_records = settled_rolls
-            final_state.chat_history[-1].roll_records_recorded = True
+
+        prep_usage_raw = graph_output.get("world_prep_token_usage")
+        prep_usage = (
+            TokenUsageSummary.model_validate(prep_usage_raw)
+            if status == "completed" and isinstance(prep_usage_raw, dict) and prep_usage_raw
+            else None
+        )
+        cumulative_usage = initial_state.token_usage
+        if prep_usage is not None and prep_usage.llm_calls > 0:
+            cumulative_usage = merge_token_usage(cumulative_usage, prep_usage)
+        if turn_delta_usage.llm_calls > 0:
+            cumulative_usage = merge_token_usage(cumulative_usage, turn_delta_usage)
+        final_state.token_usage = cumulative_usage
+        if turn_usage.llm_calls > 0:
+            final_state.last_turn_token_usage = turn_usage
+
+        if status in {"completed", "rules_feedback"} and final_state.chat_history and final_state.chat_history[-1].role == "assistant":
+            if status == "completed":
+                final_state.chat_history[-1].roll_records = settled_rolls
+                final_state.chat_history[-1].roll_records_recorded = True
+            if turn_usage.llm_calls > 0:
+                final_state.chat_history[-1].token_usage = turn_usage
 
         base_hist_len = len(initial_state.chat_history)
         history_append = list(final_state.chat_history[base_hist_len:]) if status in {"completed", "rules_feedback"} else []
@@ -1281,6 +1376,8 @@ class DMEngine:
         ] if status == "completed" else []
         turn_trace = final_state.turn_traces[-1] if final_state.turn_traces and status == "completed" else None
         if status == "completed" and turn_trace is not None:
+            if turn_usage.llm_calls > 0:
+                turn_trace.token_usage = turn_usage
             final_state.turn_traces = [*initial_state.turn_traces[-29:], turn_trace]
         elif status != "completed":
             final_state.turn_traces = list(initial_state.turn_traces)
@@ -1288,6 +1385,7 @@ class DMEngine:
         return TurnResult(
             response=str(graph_output.get("final_response") or ""),
             roll_records=settled_rolls,
+            token_usage=turn_usage if turn_usage.llm_calls > 0 else None,
             turn_status=status,
             pending_input={},
             turn_trace=turn_trace,
@@ -1320,7 +1418,7 @@ class DMEngine:
             "node_traces": [],
             "pending_dice_replay": [],
         }
-        with capture_rolls() as rolls:
+        with capture_rolls() as rolls, capture_token_usage() as usage_capture:
             try:
                 output = self._graph.invoke(initial_payload, config=config)
             except GraphInterrupt:
@@ -1329,16 +1427,28 @@ class DMEngine:
                 self._delete_checkpoint_thread(thread_id)
                 rolled_back = initial.model_copy(deep=True)
                 rolled_back.pending_turn = None
+                if usage_capture.delta.llm_calls > 0:
+                    rolled_back.token_usage = merge_token_usage(initial.token_usage, usage_capture.delta)
+                    rolled_back.last_turn_token_usage = usage_capture.summary
                 return TurnResult(
                     response=f"本回合执行失败，已保留回合前状态：{exc}",
                     roll_records=settle_rolls(rolls.records, "rolled_back"),
+                    token_usage=usage_capture.summary if usage_capture.summary.llm_calls > 0 else None,
                     turn_status="failed",
                     history=list(rolled_back.chat_history),
                     timeline=list(rolled_back.timeline),
                     state_delta={},
                     game_state=rolled_back,
                 )
-        result = self._package_result(initial, output, thread_id, "start", user_input, list(rolls.records))
+        result = self._package_result(
+            initial,
+            output,
+            thread_id,
+            "start",
+            user_input,
+            list(rolls.records),
+            usage_capture=usage_capture,
+        )
         if result.turn_status == "completed" and self.world_prep is not None:
             ack = getattr(self.world_prep, "acknowledge", None)
             plan_id = str(output.get("world_prep_plan_id") or "")
@@ -1394,7 +1504,7 @@ class DMEngine:
             except Exception:
                 pass
 
-        with capture_rolls() as rolls:
+        with capture_rolls() as rolls, capture_token_usage(pending.token_usage) as usage_capture:
             try:
                 output = self._graph.invoke(Command(resume={"message": answer}), config=config)
             except GraphInterrupt:
@@ -1403,9 +1513,13 @@ class DMEngine:
                 self._delete_checkpoint_thread(thread_id)
                 rolled_back = initial.model_copy(deep=True)
                 rolled_back.pending_turn = None
+                if usage_capture.delta.llm_calls > 0:
+                    rolled_back.token_usage = merge_token_usage(initial.token_usage, usage_capture.delta)
+                    rolled_back.last_turn_token_usage = usage_capture.summary
                 return TurnResult(
                     response=f"恢复暂停回合失败，已保留回合前状态：{exc}",
                     roll_records=settle_rolls(prior_rolls + list(rolls.records), "rolled_back"),
+                    token_usage=usage_capture.summary if usage_capture.summary.llm_calls > 0 else None,
                     turn_status="failed",
                     history=list(rolled_back.chat_history),
                     timeline=list(rolled_back.timeline),
@@ -1419,6 +1533,7 @@ class DMEngine:
             "resume",
             pending.original_input or answer,
             prior_rolls + list(rolls.records),
+            usage_capture=usage_capture,
         )
         if result.turn_status == "completed" and self.world_prep is not None:
             ack = getattr(self.world_prep, "acknowledge", None)
@@ -1538,6 +1653,7 @@ class DMEngine:
             opening_prompt=clean_prompt,
         )
         resp = model.invoke([HumanMessage(content=prompt)])
+        record_model_usage(resp, prompt_text=prompt, stage="adventure_gen")
         raw = _extract_text(getattr(resp, "content", resp)).strip()
         return parse_generated_adventure_bundle(raw, characters=characters)
 

@@ -3,6 +3,7 @@ import DescriptionTooltip from "./DescriptionTooltip";
 import LevelBuildChoices from "./LevelBuildChoices";
 import CharacterSheetDetail, { SpellNames } from "./components/CharacterSheetDetail";
 import LevelUpModal from "./components/LevelUpModal";
+import TokenUsageMeter, { TurnTokenBadge } from "./components/TokenUsageMeter";
 import {
   IconAdventurer,
   IconCompass,
@@ -1766,6 +1767,7 @@ export default function App() {
           setDmThinking((current) => ({
             ...current,
             startedAt: Date.now(),
+            turnUsage: null,
             rollRecords: mergeRollRecords(current.rollRecords, data?.roll_records || []),
           }));
           setMessages((current) =>
@@ -1790,6 +1792,12 @@ export default function App() {
               : current.output,
             retryMessage: data.message,
             waitingForModel: true,
+          }));
+        }
+        if (eventName === "llm.usage" && data?.turn_usage) {
+          setDmThinking((current) => ({
+            ...current,
+            turnUsage: data.turn_usage,
           }));
         }
         if (eventName === "turn.error") {
@@ -1850,6 +1858,7 @@ export default function App() {
           retryMessage: "",
           errorMessage: data?.turn_status === "failed" ? data.response : "",
           rollRecords: data?.roll_records || [],
+          turnUsage: data?.token_usage || current.turnUsage || null,
         }));
       },
       onNode: (node) => {
@@ -2361,6 +2370,14 @@ export default function App() {
             </div>
           </div>
           <nav className="menu-items session-nav-actions" aria-label="会话视图切换">
+            <TokenUsageMeter
+              gameId={activeGameId}
+              gameState={gameState}
+              liveTurnUsage={dmThinking?.turnUsage}
+              isStreaming={isLoading}
+              resetDisabled={isGameMutationBusy || localActionsLocked}
+              onSyncGameState={(nextState) => syncGame(activeGameId, nextState)}
+            />
             <span className="menu-active-info">当前游戏：{activeGameId}</span>
             <button onClick={() => setView("chat")} className={view === "chat" ? "active" : ""}>
               对话
@@ -5052,7 +5069,16 @@ export default function App() {
                         }`}
                       >
                         {message.sender === "dm" && (
-                          <RollLedger records={message.rollRecords} recorded={message.rollRecordsRecorded} />
+                          <>
+                            <RollLedger records={message.rollRecords} recorded={message.rollRecordsRecorded} />
+                            <TurnTokenBadge
+                              usage={
+                                Number.isInteger(message.chatIndex)
+                                  ? gameState?.chat_history?.[message.chatIndex]?.token_usage
+                                  : null
+                              }
+                            />
+                          </>
                         )}
                         <div className={`message ${message.sender} anime-pop`}>
                           <div className="avatar">

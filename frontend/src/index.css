@@ -5735,3 +5735,300 @@ button[class^="btn-"] {
     padding-right: 14px;
   }
 }
+
+/* ==========================================================================
+   Token 消耗与 Prompt Cache 缓存命中率仪表（TokenUsageMeter & TurnTokenBadge）
+   ========================================================================== */
+.token-meter-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.token-meter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-brass);
+  background: var(--surface-soft);
+  color: var(--ink-body);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.token-meter-pill:hover,
+.token-meter-pill.is-open {
+  border-color: var(--accent-brass);
+  background: var(--accent-brass-soft);
+  box-shadow: 0 2px 6px rgba(38, 30, 20, 0.06);
+}
+
+.token-meter-pill.is-streaming {
+  border-color: var(--accent-sage);
+}
+
+.token-meter-icon {
+  color: var(--accent-brass-strong);
+  font-size: 0.78rem;
+}
+
+.token-meter-main strong {
+  font-family: var(--utility-font);
+  color: var(--ink-strong);
+  font-weight: 700;
+}
+
+.token-cache-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--utility-font);
+  font-size: 0.71rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-card);
+  color: var(--ink-muted);
+}
+
+.token-cache-chip.is-high {
+  border-color: rgba(61, 114, 92, 0.38);
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-strong);
+}
+
+.token-cache-chip.is-mid {
+  border-color: var(--border-brass);
+  background: var(--accent-brass-soft);
+  color: var(--accent-brass-strong);
+}
+
+.token-meter-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 95;
+  width: min(410px, calc(100vw - 28px));
+  padding: 15px 16px;
+  border: 1px solid var(--border-card);
+  border-top: 3px solid var(--accent-brass);
+  border-radius: var(--radius);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-float);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.token-popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.token-popover-head h4 {
+  margin: 0 0 2px;
+  font-family: var(--display-font);
+  font-size: 1rem;
+  color: var(--ink-strong);
+}
+
+.token-popover-head small {
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+}
+
+.token-popover-close {
+  padding: 2px 6px;
+  font-size: 0.78rem;
+}
+
+.token-cache-hero {
+  padding: 11px 13px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  margin-bottom: 12px;
+}
+
+.token-cache-hero.is-high {
+  border-color: rgba(61, 114, 92, 0.36);
+  background: var(--accent-sage-soft);
+}
+
+.token-cache-hero.is-mid {
+  border-color: var(--border-brass);
+  background: var(--accent-brass-soft);
+}
+
+.token-cache-hero-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.token-cache-hero-top span {
+  font-size: 0.79rem;
+  font-weight: 650;
+  color: var(--ink-body);
+}
+
+.token-cache-hero-top strong {
+  font-family: var(--utility-font);
+  font-size: 1.18rem;
+  color: var(--ink-strong);
+}
+
+.token-cache-hero.is-high .token-cache-hero-top strong {
+  color: var(--accent-sage-strong);
+}
+
+.token-cache-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(44, 36, 26, 0.1);
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+
+.token-cache-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-sage);
+  transition: width 0.22s ease;
+}
+
+.token-cache-hero.is-mid .token-cache-bar-fill {
+  background: var(--accent-brass);
+}
+
+.token-cache-note {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.48;
+  color: var(--ink-muted);
+}
+
+.token-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.token-metric-box {
+  padding: 9px 11px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+
+.token-metric-box span {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--ink-muted);
+  margin-bottom: 2px;
+}
+
+.token-metric-box strong {
+  display: block;
+  font-family: var(--utility-font);
+  font-size: 0.96rem;
+  color: var(--ink-strong);
+  margin-bottom: 2px;
+}
+
+.token-metric-box small {
+  display: block;
+  font-size: 0.71rem;
+  color: var(--ink-faint);
+}
+
+.token-last-turn-box {
+  padding: 9px 11px;
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent-brass);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  margin-bottom: 10px;
+}
+
+.token-last-turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+  margin-bottom: 3px;
+}
+
+.token-last-turn-head span {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.token-last-turn-head strong {
+  font-family: var(--utility-font);
+  color: var(--ink-strong);
+}
+
+.token-last-turn-meta {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
+.token-reset-error {
+  margin: 0 0 8px;
+  font-size: 0.76rem;
+  color: var(--accent-danger);
+}
+
+.token-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.token-popover-foot span {
+  font-size: 0.72rem;
+  color: var(--ink-faint);
+}
+
+.turn-token-strip {
+  width: min(580px, calc(100% - 48px));
+  margin: -2px 0 4px 48px;
+  padding: 3px 11px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--surface-soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 11.6px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-token-total {
+  font-family: var(--utility-font);
+  font-weight: 700;
+  color: var(--accent-brass-strong);
+}
+
+.turn-token-detail {
+  font-size: 11.3px;
+}

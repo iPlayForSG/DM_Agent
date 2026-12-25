@@ -297,6 +297,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
         streamed_structured_text = ""
         streamed_content = ""
         turn_completed = False
+        turn_usage: Dict[str, Any] = {}
         fatal_error = ""
 
         for event in self._iter_codex_json_events(executable, prompt):
@@ -310,6 +311,8 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 raise RuntimeError(f"codex-cli turn failed: {self._safe_error_detail(str(detail or 'unknown error'))}")
             if event_type == "turn.completed":
                 turn_completed = True
+                if isinstance(event.get("usage"), dict):
+                    turn_usage = dict(event["usage"])
                 continue
             if event_type in {"agent_message_delta", "item.agent_message.delta"}:
                 delta_payload = event.get("delta") or ""
@@ -359,9 +362,10 @@ class CodingAgentCLIChatModel(BaseChatModel):
             yield ChatGenerationChunk(message=AIMessageChunk(content=remaining_content))
 
         tool_call_chunks = self._tool_call_chunks(payload)
-        if tool_call_chunks or not final_content:
+        usage_kwargs = self._usage_kwargs_from_raw(turn_usage)
+        if tool_call_chunks or not final_content or usage_kwargs:
             yield ChatGenerationChunk(
-                message=AIMessageChunk(content="", tool_call_chunks=tool_call_chunks)
+                message=AIMessageChunk(content="", tool_call_chunks=tool_call_chunks, **usage_kwargs)
             )
 
     def _stream_antigravity(
@@ -382,6 +386,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
         streamed_structured_text = ""
         streamed_content = ""
         turn_completed = False
+        turn_usage: Dict[str, Any] = {}
         fatal_error = ""
 
         for event in self._iter_antigravity_json_events(executable, prompt):
@@ -391,6 +396,8 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 continue
             if event_type == "turn.completed":
                 turn_completed = True
+                if isinstance(event.get("usage"), dict):
+                    turn_usage = dict(event["usage"])
                 continue
             if event_type == "agent_message_delta":
                 delta_payload = str(event.get("delta") or "")
@@ -423,9 +430,10 @@ class CodingAgentCLIChatModel(BaseChatModel):
             yield ChatGenerationChunk(message=AIMessageChunk(content=remaining_content))
 
         tool_call_chunks = self._tool_call_chunks(payload)
-        if tool_call_chunks or not final_content:
+        usage_kwargs = self._usage_kwargs_from_raw(turn_usage)
+        if tool_call_chunks or not final_content or usage_kwargs:
             yield ChatGenerationChunk(
-                message=AIMessageChunk(content="", tool_call_chunks=tool_call_chunks)
+                message=AIMessageChunk(content="", tool_call_chunks=tool_call_chunks, **usage_kwargs)
             )
 
     def _iter_antigravity_json_events(self, executable: str, prompt: str) -> Iterator[Dict[str, Any]]:
@@ -472,11 +480,31 @@ class CodingAgentCLIChatModel(BaseChatModel):
             raise RuntimeError(self._safe_error_detail(str(exc))) from exc
 
 
+    @staticmethod
+    def _usage_kwargs_from_raw(raw_usage: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        if not isinstance(raw_usage, dict) or not raw_usage:
+            return {}
+        from token_usage import normalize_single_call_usage
+
+        normalized = normalize_single_call_usage(raw_usage=raw_usage)
+        kwargs: Dict[str, Any] = {"response_metadata": {"raw_usage": dict(raw_usage)}}
+        if normalized is not None:
+            kwargs["usage_metadata"] = {
+                "input_tokens": normalized.input_tokens,
+                "output_tokens": normalized.output_tokens,
+                "total_tokens": normalized.total_tokens,
+                "input_token_details": {"cache_read": normalized.cached_input_tokens},
+                "output_token_details": {"reasoning": normalized.reasoning_tokens},
+            }
+        return kwargs
+
     @classmethod
     def _message_from_payload(cls, payload: Dict[str, Any]) -> AIMessage:
+        raw_usage = payload.get("__raw_usage__") if isinstance(payload.get("__raw_usage__"), dict) else None
         return AIMessage(
             content=str(payload.get("content") or ""),
             tool_calls=cls._tool_calls(payload),
+            **cls._usage_kwargs_from_raw(raw_usage),
         )
 
     @classmethod
@@ -484,9 +512,17 @@ class CodingAgentCLIChatModel(BaseChatModel):
         payload = {
             "tool_calls": list(getattr(message, "tool_calls", None) or []),
         }
+        extra_kwargs: Dict[str, Any] = {}
+        resp_meta = getattr(message, "response_metadata", None)
+        usage_meta = getattr(message, "usage_metadata", None)
+        if isinstance(resp_meta, dict) and resp_meta:
+            extra_kwargs["response_metadata"] = dict(resp_meta)
+        if isinstance(usage_meta, dict) and usage_meta:
+            extra_kwargs["usage_metadata"] = dict(usage_meta)
         return AIMessageChunk(
             content=str(getattr(message, "content", "") or ""),
             tool_call_chunks=cls._tool_call_chunks(payload),
+            **extra_kwargs,
         )
 
     @staticmethod
@@ -663,6 +699,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
         if self.provider == OPENCODE_CLI_PROVIDER:
             text_parts: List[str] = []
             parsed_any_event = False
+            oc_usage = {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0, "saw_tokens": False, "saw_cache": False}
             for line in raw.splitlines():
                 line = line.strip()
                 if not line or not line.startswith("{"):
@@ -677,9 +714,26 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 if event.get("type") == "error":
                     detail = event.get("error") or event.get("message") or "opencode error"
                     raise RuntimeError(f"opencode-cli error: {self._safe_error_detail(str(detail))}")
+                part = event.get("part")
+                tok_obj = (
+                    part.get("tokens")
+                    if isinstance(part, dict) and isinstance(part.get("tokens"), dict)
+                    else event.get("tokens")
+                    if isinstance(event.get("tokens"), dict)
+                    else None
+                )
+                if isinstance(tok_obj, dict):
+                    oc_usage["saw_tokens"] = True
+                    oc_usage["input"] += int(tok_obj.get("input") or 0)
+                    oc_usage["output"] += int(tok_obj.get("output") or 0)
+                    oc_usage["reasoning"] += int(tok_obj.get("reasoning") or 0)
+                    cache_obj = tok_obj.get("cache")
+                    if isinstance(cache_obj, dict):
+                        oc_usage["saw_cache"] = True
+                        oc_usage["cache_read"] += int(cache_obj.get("read") or 0)
+                        oc_usage["cache_write"] += int(cache_obj.get("write") or 0)
                 if "content" in event and "tool_calls" in event and isinstance(event.get("tool_calls"), list):
                     return event
-                part = event.get("part")
                 if isinstance(part, dict) and isinstance(part.get("text"), str):
                     text_parts.append(part["text"])
                 elif isinstance(event.get("text"), str):
@@ -688,9 +742,19 @@ class CodingAgentCLIChatModel(BaseChatModel):
                     text_parts.append(event["content"])
             if text_parts:
                 try:
-                    return self._extract_json_dict_from_text("".join(text_parts))
+                    extracted = self._extract_json_dict_from_text("".join(text_parts))
                 except (ValueError, json.JSONDecodeError) as exc:
                     raise RuntimeError(f"{self.provider} returned invalid JSON: {exc}") from exc
+                if oc_usage["saw_tokens"]:
+                    raw_oc: Dict[str, Any] = {
+                        "input": oc_usage["input"],
+                        "output": oc_usage["output"],
+                        "reasoning": oc_usage["reasoning"],
+                    }
+                    if oc_usage["saw_cache"]:
+                        raw_oc["cache"] = {"read": oc_usage["cache_read"], "write": oc_usage["cache_write"]}
+                    extracted = {**extracted, "__raw_usage__": raw_oc}
+                return extracted
             if parsed_any_event:
                 raise RuntimeError(f"{self.provider} returned no text response")
 
@@ -700,10 +764,20 @@ class CodingAgentCLIChatModel(BaseChatModel):
             raise RuntimeError(f"{self.provider} returned invalid JSON: {exc}") from exc
 
         if self.provider == CLAUDE_CODE_PROVIDER:
+            outer_usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else None
             payload = payload.get("structured_output") or payload
+            if isinstance(payload, dict) and outer_usage:
+                payload = {**payload, "__raw_usage__": outer_usage}
         elif self.provider == GEMINI_CLI_PROVIDER:
             if payload.get("error"):
                 raise RuntimeError(f"gemini-cli error: {self._safe_error_detail(str(payload['error']))}")
+            outer_stats = (
+                payload.get("stats")
+                if isinstance(payload.get("stats"), dict)
+                else payload.get("usage")
+                if isinstance(payload.get("usage"), dict)
+                else None
+            )
             if "response" in payload and not ("content" in payload and "tool_calls" in payload):
                 inner = payload.get("response")
                 if isinstance(inner, dict):
@@ -713,6 +787,8 @@ class CodingAgentCLIChatModel(BaseChatModel):
                         payload = self._extract_json_dict_from_text(str(inner or ""))
                     except (ValueError, json.JSONDecodeError) as exc:
                         raise RuntimeError(f"gemini-cli returned invalid inner JSON: {exc}") from exc
+            if isinstance(payload, dict) and outer_stats:
+                payload = {**payload, "__raw_usage__": outer_stats}
 
         if not isinstance(payload, dict):
             raise RuntimeError(f"{self.provider} response was not a JSON object")

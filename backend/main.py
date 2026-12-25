@@ -36,6 +36,7 @@ from models import (
     MonsterTemplate,
     PlayerGameSnapshot,
     SessionEvent,
+    TokenUsageSummary,
     ToolResult,
     TurnResult,
     stable_id,
@@ -43,6 +44,7 @@ from models import (
 from rules_catalog import RuleCatalog, proficiency_bonus_for_level
 from starter_shop import get_shop_item_by_name
 from storage import CharacterStorage, GameStorage, MonsterStorage, StateConflictError, PENDING_TURN_ACTION_MESSAGE
+from token_usage import capture_token_usage, merge_token_usage
 from turn_stream import turn_stream_context, turn_time_budget, remaining_turn_seconds
 from player_projection import PlayerJSONResponse, player_payload
 from roll_capture import capture_rolls, settle_rolls
@@ -298,6 +300,7 @@ def health_payload():
             "llm_profiles": True,
             "reply_length_settings": True,
             "ability_score_generation": True,
+            "token_usage_tracking": True,
         },
     }
 
@@ -1548,6 +1551,19 @@ async def update_game_reply_length(game_id: str, req: ReplyLengthSettingsRequest
     }
 
 
+@app.post("/api/v1/games/{game_id}/token-usage/reset")
+async def reset_game_token_usage(game_id: str):
+    state = _load_mutable_game_or_404(game_id)
+    state.token_usage = TokenUsageSummary()
+    state.last_turn_token_usage = None
+    game_storage.save_game(game_id, state)
+    return {
+        "status": "reset",
+        "token_usage": state.token_usage,
+        "game_state": state,
+    }
+
+
 @app.post("/api/v1/games/{game_id}/select-adventure")
 async def select_adventure(game_id: str, req: SelectAdventureRequest):
     state = _load_mutable_game_or_404(game_id)
@@ -1559,6 +1575,7 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
 
     selected = None
     improv_seed: Dict[str, Any] = {}
+    opening_usage: Optional[TokenUsageSummary] = None
     if is_custom_opening_adventure_id(req.adventure_id):
         scene_text = str(req.custom_opening_scene or "").strip()
         if not scene_text:
@@ -1594,15 +1611,20 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
     elif is_ai_generated_adventure_id(req.adventure_id):
         try:
             gen_improv = getattr(agent, "generate_improv_adventure", None)
-            if callable(gen_improv):
-                try:
-                    selected, improv_seed = await asyncio.to_thread(
-                        gen_improv, state, req.opening_prompt
-                    )
-                except TypeError:
-                    selected, improv_seed = await asyncio.to_thread(gen_improv, state)
-            else:
-                selected = await asyncio.to_thread(agent.generate_adventure_hook, state)
+            with capture_token_usage() as usage_capture:
+                if callable(gen_improv):
+                    try:
+                        selected, improv_seed = await asyncio.to_thread(
+                            gen_improv, state, req.opening_prompt
+                        )
+                    except TypeError:
+                        selected, improv_seed = await asyncio.to_thread(gen_improv, state)
+                else:
+                    selected = await asyncio.to_thread(agent.generate_adventure_hook, state)
+            if usage_capture.delta.llm_calls > 0:
+                opening_usage = usage_capture.summary
+                state.token_usage = merge_token_usage(state.token_usage, usage_capture.delta)
+                state.last_turn_token_usage = opening_usage
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=f"AI 冒险生成失败：{exc}") from exc
 
@@ -1637,6 +1659,7 @@ async def select_adventure(game_id: str, req: SelectAdventureRequest):
         ChatMessage(
             role="assistant",
             content=opening_message,
+            token_usage=opening_usage,
         )
     )
     state.timeline.append(
@@ -1805,8 +1828,9 @@ async def delete_game_message(game_id: str, message_index: int):
             detail="This message does not have a rewind snapshot. Continue playing once, then new messages can be rewound.",
         )
 
-    # 兼容修复前已经落盘、仍携带一次性 pending_turn 的 rewind snapshot。
+    # 兼容修复前已经落盘、仍携带一次性 pending_turn 的 rewind snapshot，并保留已产生的累计 Token 统计。
     snapshot = _rewind_safe_state(snapshot)
+    snapshot.token_usage = state.token_usage.model_copy(deep=True)
     game_storage.save_turn(game_id, snapshot, expected_version=state.state_version,
                            snapshots={}, prune_from=message_index)
     return {
@@ -1839,6 +1863,7 @@ async def rewrite_game_message(game_id: str, message_index: int, req: RewriteMes
         )
 
     snapshot = _rewind_safe_state(snapshot)
+    snapshot.token_usage = state.token_usage.model_copy(deep=True)
     if stream:
         return _stream_turn_response(game_id, snapshot, message, expected_version=state.state_version, preserve_on_failure=True)
     try:
@@ -1875,6 +1900,7 @@ async def retry_game_message(game_id: str, message_index: int, stream: bool = Fa
 
     # retry 是 rewrite 的无编辑快捷入口；服务端解析上一条玩家消息，避免浏览器猜测回滚索引。
     snapshot = _rewind_safe_state(snapshot)
+    snapshot.token_usage = state.token_usage.model_copy(deep=True)
     if stream:
         return _stream_turn_response(game_id, snapshot, visible_messages[player_message_index].content,
                                      expected_version=state.state_version, preserve_on_failure=True)

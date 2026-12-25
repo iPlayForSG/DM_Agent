@@ -74,6 +74,7 @@ class PendingTurnWriteTests(unittest.TestCase):
     def test_every_local_write_route_rejects_pending_without_mutation(self):
         requests = [
             ("reply-length", {"min_chars": 100, "max_chars": 200}),
+            ("token-usage/reset", {}),
             ("select-adventure", {"adventure_id": "missing"}),
             ("encounters/start", {"enemy_names": ["Enemy"]}),
             ("encounters/add-enemy", {"name": "Enemy"}),
