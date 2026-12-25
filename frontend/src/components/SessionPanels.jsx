@@ -193,13 +193,125 @@ export function DmThinkingPanel({ thinking, onToggle }) {
   );
 }
 
-export function TimelinePanel({ timeline, title = "时间线", emptyText = "还没有记录。" }) {
+const CHRONICLE_KIND_LABELS = {
+  adventure_start: "开篇",
+  chapter: "章节",
+  milestone: "里程碑",
+  level_up: "升级",
+  combat: "战果",
+  rest: "休整",
+  event: "纪事",
+};
+
+function CollapsiblePanelCard({ title, countLabel, initialOpen = true, extraClass = "", children }) {
+  const [isOpen, setIsOpen] = useState(initialOpen);
   return (
-    <section className="panel-card timeline-panel">
-      <div className="panel-heading">
-        <h3>{title}</h3>
-        <span>{timeline.length} 条记录</span>
+    <details
+      className={`panel-card timeline-panel collapsible-panel ${extraClass}`.trim()}
+      open={isOpen}
+      onToggle={(event) => setIsOpen(event.currentTarget.open)}
+    >
+      <summary className="panel-heading collapsible-panel-summary">
+        <span className="collapsible-panel-title">
+          <span className="collapsible-chevron" aria-hidden="true">
+            {isOpen ? "▾" : "▸"}
+          </span>
+          <h3>{title}</h3>
+        </span>
+        <span className="collapsible-panel-meta">{countLabel}</span>
+      </summary>
+      <div className="collapsible-panel-body">{children}</div>
+    </details>
+  );
+}
+
+export function CampaignChroniclePanel({ campaign, initialOpen = true }) {
+  const entries = [...(campaign?.chronicle_entries || [])].reverse();
+  const completedChapters = campaign?.completed_chapters || [];
+  const currentChapterTitle = campaign?.current_chapter_title || "";
+  const currentChapterNumber = campaign?.current_chapter_number || 0;
+  const currentChapterSummary = campaign?.current_chapter_summary || "";
+  const currentLocation = campaign?.current_location || "";
+  const activeObjectives = campaign?.active_objectives || [];
+  const milestoneCount = entries.filter((item) => item?.kind === "milestone" || item?.kind === "chapter").length;
+
+  return (
+    <CollapsiblePanelCard
+      title="战役编年史"
+      countLabel={
+        milestoneCount > 0
+          ? `${entries.length} 条纪事 · ${milestoneCount} 项里程碑`
+          : `${entries.length} 条纪事`
+      }
+      initialOpen={initialOpen}
+      extraClass="chronicle-panel"
+    >
+      {(currentChapterTitle || currentLocation || activeObjectives.length > 0) && (
+        <div className="chronicle-chapter-banner">
+          {currentChapterTitle && (
+            <div className="chronicle-chapter-title">
+              <span className="chronicle-kind-badge kind-chapter">
+                {currentChapterNumber ? `第 ${currentChapterNumber} 章` : "当前章节"}
+              </span>
+              <strong>{currentChapterTitle}</strong>
+            </div>
+          )}
+          {currentChapterSummary && <p className="chronicle-chapter-summary">{currentChapterSummary}</p>}
+          {currentLocation && <div className="chronicle-location-line">当前位置：{currentLocation}</div>}
+          {activeObjectives.length > 0 && (
+            <ul className="chronicle-objective-list">
+              {activeObjectives.slice(0, 4).map((obj, idx) => (
+                <li key={`${idx}-${obj}`}>{obj}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {completedChapters.length > 0 && (
+        <div className="chronicle-completed-strip">
+          <span className="chronicle-completed-label">已完结章节（{completedChapters.length}）：</span>
+          {completedChapters.map((ch) => (
+            <span key={ch.chapter_number} className="tag">
+              第 {ch.chapter_number} 章 · {ch.title}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="timeline-list">
+        {entries.length === 0 ? (
+          <p className="empty-text">尚未载入编年史纪事。完成章节、达成剧情里程碑、休整或结束重要战斗后将在此铭刻。</p>
+        ) : (
+          entries.map((entry, idx) => {
+            const kind = entry?.kind || "event";
+            const kindLabel = CHRONICLE_KIND_LABELS[kind] || "纪事";
+            const timeMeta = [
+              entry?.time || "",
+              Number.isFinite(Number(entry?.turn)) ? `回合 #${entry.turn}` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return (
+              <div key={`${entry?.turn || 0}-${entry?.title || "e"}-${idx}`} className={`timeline-item chronicle-entry is-${kind}`}>
+                <div className="chronicle-entry-head">
+                  <span className={`chronicle-kind-badge kind-${kind}`}>{kindLabel}</span>
+                  {timeMeta && <span className="chronicle-entry-time">{timeMeta}</span>}
+                </div>
+                <div className="timeline-summary">{entry?.title || kindLabel}</div>
+                {entry?.summary && <div className="timeline-content">{entry.summary}</div>}
+              </div>
+            );
+          })
+        )}
       </div>
+    </CollapsiblePanelCard>
+  );
+}
+
+export function TimelinePanel({ timeline, title = "时间线", emptyText = "还没有记录。", initialOpen = true }) {
+  return (
+    <CollapsiblePanelCard title={title} countLabel={`${timeline.length} 条记录`} initialOpen={initialOpen}>
       <div className="timeline-list">
         {timeline.length === 0 && <p className="empty-text">{emptyText}</p>}
         {timeline.map((event) => {
@@ -217,17 +329,13 @@ export function TimelinePanel({ timeline, title = "时间线", emptyText = "还�
           );
         })}
       </div>
-    </section>
+    </CollapsiblePanelCard>
   );
 }
 
-export function EvidencePanel({ evidence = [] }) {
+export function EvidencePanel({ evidence = [], initialOpen = true }) {
   return (
-    <section className="panel-card timeline-panel">
-      <div className="panel-heading">
-        <h3>线索与证据</h3>
-        <span>{evidence.length} 条</span>
-      </div>
+    <CollapsiblePanelCard title="线索与证据" countLabel={`${evidence.length} 条`} initialOpen={initialOpen}>
       <div className="timeline-list">
         {evidence.length === 0 && <p className="empty-text">DM 尚未确认需要长期保留的线索。</p>}
         {evidence.map((item) => {
@@ -242,18 +350,14 @@ export function EvidencePanel({ evidence = [] }) {
           );
         })}
       </div>
-    </section>
+    </CollapsiblePanelCard>
   );
 }
 
-export function KnownWorldPanel({ entries = [] }) {
+export function KnownWorldPanel({ entries = [], initialOpen = true }) {
   if (!entries.length) return null;
   return (
-    <section className="panel-card timeline-panel">
-      <div className="panel-heading">
-        <h3>战役见闻</h3>
-        <span>{entries.length} 项</span>
-      </div>
+    <CollapsiblePanelCard title="战役见闻" countLabel={`${entries.length} 项`} initialOpen={initialOpen}>
       <div className="timeline-list">
         {entries.map(({ id, title, summary }) => (
           <div key={id} className="timeline-item">
@@ -262,7 +366,7 @@ export function KnownWorldPanel({ entries = [] }) {
           </div>
         ))}
       </div>
-    </section>
+    </CollapsiblePanelCard>
   );
 }
 
@@ -510,6 +614,10 @@ export function CharacterStatusCard({
   const prepared = spells.prepared || [];
   const slots = Object.entries(spells.slots || {}).filter(([, slot]) => Number(slot?.total ?? slot ?? 0) > 0);
   const pendingLevelUps = Number(actor?.pending_level_ups ?? character?.pending_level_ups ?? 0);
+  const milestoneReasons = actor?.pending_level_up_reasons?.length
+    ? actor.pending_level_up_reasons
+    : character?.pending_level_up_reasons || [];
+  const nextMilestoneReason = milestoneReasons[0] || "";
   const earnedFeats = actor?.feats?.length ? actor.feats : character?.feats || [];
   const canLevelUpLevel = Number(character?.level || 1) < 20;
   const inCombat = Boolean(encounter?.active);
@@ -612,25 +720,26 @@ export function CharacterStatusCard({
             <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} /> {formatSigned(character.initiative_bonus)}
           </span>
         </div>
-        {onOpenLevelUp && canLevelUpLevel && (
-          <div className={`party-level-up-strip ${pendingLevelUps > 0 ? "has-token" : ""}`}>
-            <span className="party-level-up-copy">
-              {pendingLevelUps > 0
-                ? `拥有 ${pendingLevelUps} 次里程碑升级资格`
-                : `当前 ${character.level} 级 · 可手动执行升级`}
-            </span>
+        {onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
+          <div className="party-level-up-strip has-token">
+            <div className="party-level-up-copy-block">
+              <span className="party-level-up-copy">
+                达成里程碑升级资格{pendingLevelUps > 1 ? ` ×${pendingLevelUps}` : ""}
+              </span>
+              {nextMilestoneReason && (
+                <small className="party-level-up-reason">{nextMilestoneReason}</small>
+              )}
+            </div>
             <button
               type="button"
-              className={pendingLevelUps > 0 ? "btn-primary party-level-up-btn" : "mini-action party-level-up-btn"}
+              className="btn-primary party-level-up-btn"
               disabled={levelUpDisabled || inCombat}
               title={inCombat ? "战斗进行中无法升级" : `打开 ${character.name} 的升级卷宗`}
               onClick={() => onOpenLevelUp(character.character_id)}
             >
               {inCombat
                 ? "战后可升级"
-                : pendingLevelUps > 0
-                  ? `领取升至 ${Number(character.level || 1) + 1} 级`
-                  : `升至 ${Number(character.level || 1) + 1} 级`}
+                : `领取升至 ${Number(character.level || 1) + 1} 级`}
             </button>
           </div>
         )}

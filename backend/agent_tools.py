@@ -2296,27 +2296,50 @@ class AgentToolService:
                 return self._error(f"{character.name} 已拥有足够的待领取升级资格（最高 20 级）。")
             character.pending_level_ups = current_pending + 1
             target_level = character.level + character.pending_level_ups
-            summary = f"{character.name} 获得里程碑升级资格（可在角色面板自定义升至 {target_level} 级）"
-            if reason:
-                summary += f" | {self.library.localize_game_terms(reason)}"
-            append_chronicle_entry(state, "milestone", f"{character.name} 获得升级资格", summary)
+            clean_reason = (
+                self.library.localize_game_terms(reason.strip())
+                if str(reason or "").strip()
+                else (
+                    f"完成《{state.campaign.current_chapter_title}》阶段里程碑"
+                    if state.campaign.current_chapter_title
+                    else "达成战役关键剧情里程碑"
+                )
+            )
+            character.pending_level_up_reasons = [
+                *(character.pending_level_up_reasons or []),
+                clean_reason,
+            ][:19]
+            summary = f"{character.name} 达成里程碑并获得升级资格（可升至 {target_level} 级）：{clean_reason}"
+            append_chronicle_entry(
+                state,
+                "milestone",
+                f"里程碑达成 · {character.name} 可升至 {target_level} 级",
+                clean_reason,
+            )
             payload = {
                 "character_id": character.character_id,
                 "character_name": character.name,
                 "current_level": character.level,
                 "target_level": target_level,
                 "pending_level_ups": character.pending_level_ups,
+                "pending_level_up_reasons": list(character.pending_level_up_reasons),
+                "milestone_reason": clean_reason,
                 "deferred_to_player": True,
-                "reason": reason,
+                "reason": clean_reason,
             }
             return self._success(
                 tool_name="character.level_up",
                 summary=summary,
                 payload=payload,
                 event_type="level_up_granted",
-                content=reason,
+                content=clean_reason,
                 state_patch={
-                    "characters": {character.character_id: {"pending_level_ups": character.pending_level_ups}},
+                    "characters": {
+                        character.character_id: {
+                            "pending_level_ups": character.pending_level_ups,
+                            "pending_level_up_reasons": list(character.pending_level_up_reasons),
+                        }
+                    },
                     "campaign": {"chronicle_entries": list(state.campaign.chronicle_entries)},
                 },
             )

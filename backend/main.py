@@ -955,6 +955,7 @@ def action_options_payload(state: GameState):
                 "exhaustion_level": character.exhaustion_level,
                 "inspiration": character.inspiration,
                 "pending_level_ups": character.pending_level_ups,
+                "pending_level_up_reasons": list(character.pending_level_up_reasons or []),
                 "feats": list(character.feats or []),
                 "feats_display": [library.localize_game_terms(f) for f in (character.feats or [])],
                 "expertise_skills": list(character.expertise_skills or []),
@@ -1468,6 +1469,8 @@ async def commit_character_level_up(
         raise HTTPException(status_code=404, detail="角色不存在。")
     if state.encounter and state.encounter.active:
         raise HTTPException(status_code=400, detail="战斗进行中无法升级，请待脱离战斗后再完成角色升级。")
+    if int(character.pending_level_ups or 0) <= 0:
+        raise HTTPException(status_code=400, detail="当前尚未达成升级里程碑；需在完成章节或关键剧情目标后由主持人授予升级资格。")
     if req.state_version and req.state_version != state.state_version:
         raise HTTPException(status_code=409, detail="游戏状态已变化，请刷新后重试。")
 

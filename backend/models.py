@@ -179,6 +179,7 @@ class Character(BaseModel):
     feats: List[str] = Field(default_factory=list)
     feat_choices: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     pending_level_ups: int = Field(default=0, ge=0, le=19)
+    pending_level_up_reasons: List[str] = Field(default_factory=list)
     mystic_arcanum: Dict[str, str] = Field(default_factory=dict)
     class_features: List[Dict[str, Any]] = Field(default_factory=list)
     experience_points: int = 0

@@ -415,7 +415,10 @@ class LevelUpCharacterArgs(BaseModel):
     prepared_spells: Optional[List[str]] = None
     bonus_spells: Optional[List[str]] = None
     mystic_arcanum: Optional[Dict[str, str]] = None
-    reason: str = Field(default="")
+    reason: str = Field(
+        default="",
+        description="达成的具体剧情或章节里程碑事由（将记入战役编年史并展示在玩家升级卷宗上）。",
+    )
 
 
 @dataclass(frozen=True)

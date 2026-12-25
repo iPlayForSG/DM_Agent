@@ -1628,16 +1628,22 @@ class GameLogic:
         if not text:
             return None
 
-        if text not in character.major_experiences:
+        is_new = text not in character.major_experiences
+        if is_new:
             character.major_experiences.append(text)
             character.major_experiences = character.major_experiences[-20:]
+            from chronicle import append_chronicle_entry
+            append_chronicle_entry(self.state, "milestone", f"人物里程碑 · {character.name}", text)
 
         patch = {
             "characters": {
                 character.character_id: {
                     "major_experiences": list(character.major_experiences)
                 }
-            }
+            },
+            "campaign": {
+                "chronicle_entries": list(self.state.campaign.chronicle_entries),
+            },
         }
         return {"character": character, "entry": text, "patch": self._route_actor_patch(patch)}
 
@@ -1672,12 +1678,20 @@ class GameLogic:
             log_entry = f"Chapter {record.chapter_number} complete: {record.title} | {record.summary}"
             self.append_adventure_log(log_entry)
             from chronicle import append_chronicle_entry
-            append_chronicle_entry(self.state, "chapter", f"第 {record.chapter_number} 章：{record.title}", record.summary)
+            append_chronicle_entry(self.state, "chapter", f"完结第 {record.chapter_number} 章：{record.title}", record.summary)
             for character in self.state.characters.values():
                 experience_entry = f"Chapter {record.chapter_number}: {record.title} - {record.summary}"
                 if experience_entry not in character.major_experiences:
                     character.major_experiences.append(experience_entry)
                     character.major_experiences = character.major_experiences[-20:]
+        else:
+            from chronicle import append_chronicle_entry
+            in_prog_title = f"推进第 {record.chapter_number} 章：{record.title}"
+            last_entry = self.state.campaign.chronicle_entries[-1] if self.state.campaign.chronicle_entries else None
+            if last_entry and last_entry.get("kind") == "chapter" and last_entry.get("title") == in_prog_title:
+                last_entry["summary"] = record.summary[:320]
+            else:
+                append_chronicle_entry(self.state, "chapter", in_prog_title, record.summary)
 
         patch = {
             "campaign": {
@@ -1687,6 +1701,7 @@ class GameLogic:
                 "completed_chapters": [
                     chapter.model_dump(mode="json") for chapter in self.state.campaign.completed_chapters
                 ],
+                "chronicle_entries": list(self.state.campaign.chronicle_entries),
             },
             "adventure_log": list(self.state.adventure_log),
         }

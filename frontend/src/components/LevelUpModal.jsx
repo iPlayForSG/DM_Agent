@@ -186,6 +186,8 @@ export default function LevelUpModal({
     return feat.category !== "epic_boon";
   });
   const activeFeat = availableFeats.find((f) => f.id === structuralDraft.feat_id) || null;
+  const milestoneReason =
+    preview?.milestone_reason || character?.pending_level_up_reasons?.[0] || "";
 
   const slotChanges = [];
   if (preview) {
@@ -262,7 +264,7 @@ export default function LevelUpModal({
         bonus_spells: Number(preview.bonus_spell_count || 0) > 0 ? structuralDraft.bonus_spells : undefined,
         mystic_arcanum:
           (preview.arcanum_levels || []).length > 0 ? structuralDraft.mystic_arcanum : undefined,
-        reason: Number(character?.pending_level_ups || 0) > 0 ? "领取里程碑升级" : "角色面板升级",
+        reason: milestoneReason || "领取里程碑升级",
         state_version: stateVersion,
       };
       const result = await commitCharacterLevelUp(gameId, character.character_id, payload);
@@ -331,6 +333,12 @@ export default function LevelUpModal({
             </div>
           ) : (
             <>
+              {milestoneReason && (
+                <div className="level-up-milestone-banner">
+                  <strong>达成里程碑：</strong>
+                  {milestoneReason}
+                </div>
+              )}
               {/* 顶部实时成长对照横幅 */}
               <section className="level-up-delta-strip" aria-label="本级核心数值变化预览">
                 <div className="level-up-delta-cell">

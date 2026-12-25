@@ -6037,6 +6037,193 @@ button[class^="btn-"] {
   color: var(--accent-brass-strong);
 }
 
+.party-level-up-copy-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.party-level-up-reason {
+  color: var(--ink-muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.level-up-milestone-banner {
+  padding: 10px 14px;
+  border: 1px solid var(--border-brass);
+  border-left: 3px solid var(--accent-brass);
+  border-radius: var(--radius-sm);
+  background: var(--accent-brass-soft);
+  color: var(--ink-body);
+  font-size: 0.86rem;
+  line-height: 1.55;
+}
+
+.level-up-milestone-banner strong {
+  color: var(--accent-brass-strong);
+}
+
+/* 可点击折叠面板（战役编年史 / 线索与证据 / 战役见闻 / 时间线） */
+.collapsible-panel > summary.collapsible-panel-summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  margin-bottom: 0;
+}
+
+.collapsible-panel > summary.collapsible-panel-summary::-webkit-details-marker {
+  display: none;
+}
+
+.collapsible-panel[open] > summary.collapsible-panel-summary {
+  margin-bottom: 12px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.collapsible-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.collapsible-panel-title h3 {
+  margin: 0;
+}
+
+.collapsible-chevron {
+  color: var(--accent-brass-strong);
+  font-size: 0.86rem;
+  width: 12px;
+  display: inline-block;
+}
+
+.collapsible-panel-meta {
+  font-family: var(--utility-font);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chronicle-panel {
+  border-top: 3px solid var(--accent-brass);
+}
+
+.chronicle-chapter-banner {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border-brass);
+  border-radius: var(--radius-sm);
+  background: var(--accent-brass-soft);
+}
+
+.chronicle-chapter-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-strong);
+  margin-bottom: 4px;
+}
+
+.chronicle-chapter-summary {
+  margin: 4px 0 0;
+  font-size: 0.83rem;
+  line-height: 1.55;
+  color: var(--ink-body);
+}
+
+.chronicle-location-line {
+  margin-top: 5px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent-brass-strong);
+}
+
+.chronicle-objective-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 0.8rem;
+  color: var(--ink-body);
+}
+
+.chronicle-completed-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chronicle-completed-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.chronicle-entry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.chronicle-entry-time {
+  font-family: var(--utility-font);
+  font-size: 0.72rem;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.chronicle-kind-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--utility-font);
+  font-size: 0.7rem;
+  font-weight: 700;
+  border: 1px solid var(--border-card);
+  background: var(--surface-soft);
+  color: var(--ink-body);
+}
+
+.chronicle-kind-badge.kind-milestone,
+.chronicle-kind-badge.kind-level_up {
+  border-color: rgba(61, 114, 92, 0.4);
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-strong);
+}
+
+.chronicle-kind-badge.kind-chapter,
+.chronicle-kind-badge.kind-adventure_start {
+  border-color: var(--border-brass);
+  background: var(--surface-card);
+  color: var(--accent-brass-strong);
+}
+
+.chronicle-kind-badge.kind-combat {
+  border-color: rgba(155, 56, 46, 0.35);
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+}
+
+.chronicle-kind-badge.kind-rest {
+  border-color: rgba(57, 98, 115, 0.34);
+  background: var(--accent-indigo-soft);
+  color: var(--accent-indigo);
+}
+
+.status-main-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
 .turn-token-detail {
   font-size: 11.3px;
 }

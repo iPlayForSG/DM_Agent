@@ -639,6 +639,8 @@ def build_level_up_preview(
         "old_level": old_level,
         "new_level": new_level,
         "pending_level_ups": int(character.pending_level_ups or 0),
+        "pending_level_up_reasons": list(character.pending_level_up_reasons or []),
+        "milestone_reason": (character.pending_level_up_reasons[0] if character.pending_level_up_reasons else ""),
         "hit_die": hit_die,
         "old_hp_max": character.hp_max,
         "old_con_mod": old_con_mod,
@@ -977,8 +979,15 @@ def apply_character_level_up(
             if new_monk_spd > old_monk_spd:
                 character.speed = int(character.speed or 30) + (new_monk_spd - old_monk_spd)
 
+    consumed_milestone = ""
     if consume_pending_token and int(character.pending_level_ups or 0) > 0:
         character.pending_level_ups = max(0, int(character.pending_level_ups) - 1)
+        if character.pending_level_up_reasons:
+            consumed_milestone = str(character.pending_level_up_reasons.pop(0) or "").strip()
+
+    effective_reason = str(reason or "").strip()
+    if effective_reason in {"", "领取里程碑升级", "角色面板升级"} and consumed_milestone:
+        effective_reason = consumed_milestone
 
     logic = GameLogic(state)
     logic._sync_combatant_from_character(character)
@@ -991,9 +1000,9 @@ def apply_character_level_up(
     )
     if new_feature_names:
         summary += f"，解锁：{', '.join(new_feature_names)}"
-    if reason:
-        summary += f" | {rules.library.localize_game_terms(reason) if rules else reason}"
-    append_chronicle_entry(state, "milestone", f"{character.name} 升至 {new_level} 级", summary)
+    if effective_reason:
+        summary += f" | 里程碑：{rules.library.localize_game_terms(effective_reason) if rules else effective_reason}"
+    append_chronicle_entry(state, "milestone", f"角色升级 · {character.name} 升至 {new_level} 级", summary)
 
     return {
         "character_id": character.character_id,
@@ -1011,6 +1020,7 @@ def apply_character_level_up(
         "gained_feat": gained_feat_display,
         "new_features": new_feature_names,
         "pending_level_ups": character.pending_level_ups,
+        "pending_level_up_reasons": list(character.pending_level_up_reasons),
         "summary": summary,
-        "reason": reason,
+        "reason": effective_reason,
     }

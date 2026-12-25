@@ -80,7 +80,15 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
         bard = self._make_bard_lv1()
         state = self._save_state(bard)
 
-        # 1. DM calls level_up_character(..., defer_to_player=True)
+        # 0. Before DM grants a milestone, UI commit is strictly rejected (400)
+        premature = self.client.post(
+            f"/api/v1/games/{state.game_id}/characters/{bard.character_id}/level-up",
+            json={"hp_method": "average"},
+        )
+        self.assertEqual(premature.status_code, 400)
+        self.assertIn("里程碑", premature.json()["detail"])
+
+        # 1. DM calls level_up_character(..., defer_to_player=True, reason=...) -> records milestone into chronicle
         grant = self.service.level_up_character(
             state,
             bard.character_id,
@@ -90,6 +98,13 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
         self.assertEqual(grant.tool_result.status, "success")
         self.assertEqual(state.characters[bard.character_id].level, 1)
         self.assertEqual(state.characters[bard.character_id].pending_level_ups, 1)
+        self.assertEqual(state.characters[bard.character_id].pending_level_up_reasons, ["破解迷雾剧场第一章"])
+        self.assertTrue(
+            any(
+                entry.get("kind") == "milestone" and "破解迷雾剧场第一章" in entry.get("summary", "")
+                for entry in state.campaign.chronicle_entries
+            )
+        )
         self.storage.save_game(state.game_id, state)
 
         # 2. Read-only preview endpoint inspects Lv.1 -> Lv.2 Bard requirements without mutating disk
@@ -157,6 +172,8 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
             background_name="Criminal",
             origin_feat="Alert",
             level=2,
+            pending_level_ups=2,
+            pending_level_up_reasons=["夺回失窃秘钥", "击退地下宝库伏兵"],
             base_stats=Stats(strength=8, dexterity=15, constitution=13, intelligence=14, wisdom=12, charisma=10),
             stats=Stats(strength=8, dexterity=15, constitution=13, intelligence=14, wisdom=12, charisma=10),
             skill_proficiencies={"Stealth": 2, "Sleight of Hand": 2, "Investigation": 1, "Perception": 1},
@@ -238,6 +255,7 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
             background_name="Guard",
             origin_feat="Alert",
             level=3,
+            pending_level_ups=2,
             subclass_id="battle-master",
             base_stats=Stats(strength=15, dexterity=13, constitution=14, intelligence=10, wisdom=12, charisma=8),
             stats=Stats(strength=15, dexterity=13, constitution=14, intelligence=10, wisdom=12, charisma=8),
@@ -283,6 +301,7 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
             background_name="Sage",
             origin_feat="Magic Initiate (Wizard)",
             level=10,
+            pending_level_ups=1,
             subclass_id="fiend-patron",
             base_stats=Stats(strength=8, dexterity=13, constitution=14, intelligence=12, wisdom=10, charisma=15),
             stats=Stats(strength=8, dexterity=13, constitution=14, intelligence=12, wisdom=10, charisma=19),
@@ -332,6 +351,7 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
             background_name="Soldier",
             origin_feat="Savage Attacker",
             level=18,
+            pending_level_ups=1,
             subclass_id="champion",
             base_stats=Stats(strength=15, dexterity=13, constitution=14, intelligence=10, wisdom=12, charisma=8),
             stats=Stats(strength=20, dexterity=14, constitution=20, intelligence=10, wisdom=12, charisma=8),

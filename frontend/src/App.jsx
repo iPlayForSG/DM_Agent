@@ -16,6 +16,7 @@ import {
 } from "./components/Icons";
 import MarkdownBlock from "./components/MarkdownBlock";
 import {
+  CampaignChroniclePanel,
   CharacterStatusCard,
   CombatantPanel,
   DmThinkingPanel,
@@ -2383,7 +2384,7 @@ export default function App() {
               对话
             </button>
             <button onClick={() => setView("status")} className={view === "status" ? "active" : ""}>
-              时间线
+              编年史
             </button>
             <button className="btn-danger" onClick={leaveGame}>
               返回主页
@@ -5400,9 +5401,13 @@ export default function App() {
                     onClick={() => setSideTab("lore")}
                   >
                     线索与编年
-                    {(evidenceRecords.length > 0 || knownWorldEntries.length > 0) && (
+                    {((gameState?.campaign?.chronicle_entries?.length || 0) > 0 ||
+                      evidenceRecords.length > 0 ||
+                      knownWorldEntries.length > 0) && (
                       <span className="tab-count-badge">
-                        {evidenceRecords.length + knownWorldEntries.length}
+                        {(gameState?.campaign?.chronicle_entries?.length || 0) +
+                          evidenceRecords.length +
+                          knownWorldEntries.length}
                       </span>
                     )}
                   </button>
@@ -6021,6 +6026,7 @@ export default function App() {
                   </>
                 ) : (
                   <>
+                    <CampaignChroniclePanel campaign={gameState?.campaign} />
                     <EvidencePanel evidence={evidenceRecords} />
                     <KnownWorldPanel entries={knownWorldEntries} />
                     <TimelinePanel
@@ -6038,7 +6044,14 @@ export default function App() {
         {view === "status" && (
           <div className="status-screen anime-fade-in">
             <div className="status-layout">
-              <TimelinePanel timeline={timeline} title="时间线" emptyText="这局游戏还没有时间线记录。" />
+              <div className="status-main-stack">
+                <CampaignChroniclePanel campaign={gameState?.campaign} />
+                <TimelinePanel
+                  timeline={timeline}
+                  title="近期行动时间线"
+                  emptyText="这局游戏还没有时间线记录。"
+                />
+              </div>
               <div className="status-side-stack">
                 <EvidencePanel evidence={evidenceRecords} />
                 <KnownWorldPanel entries={knownWorldEntries} />
