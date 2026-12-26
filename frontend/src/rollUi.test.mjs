@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeRollRecords, rollSettlementLabel, rollOutcomeLabel, rollOutcomeTone } from "./rollUi.js";
+import { formatRollDetail, mergeRollRecords, rollSettlementLabel, rollOutcomeLabel, rollOutcomeTone } from "./rollUi.js";
 
 test("identical dice results are distinct, while updates replace only their own record", () => {
   const first = { record_id: "a", total: 5, visibility: "hidden", settlement: "pending" };
@@ -41,4 +41,15 @@ test("critical annotations survive stream merging and settlement labels remain s
   assert.equal(merged.length,1);
   assert.equal(rollOutcomeLabel(merged[0]),"自然20 · 重击");
   assert.equal(rollSettlementLabel(merged[0]),"本轮未提交");
+});
+
+test("multi-die summed rolls display explicit plus notation instead of ambiguous comma pairs", () => {
+  assert.equal(
+    formatRollDetail({ expression: "2d4+2", dice: [2, 1], kept: [2, 1], modifier: 2, detail: "[2,1]+2", total: 5 }),
+    "[2 + 1] + 2",
+  );
+  assert.equal(
+    formatRollDetail({ expression: "2d20+4", dice: [14, 5], kept: [14], modifier: 4, detail: "[14,5] -> [14]+4", roll_mode: "advantage", total: 18 }),
+    "[14, 5] → [14] + 4",
+  );
 });

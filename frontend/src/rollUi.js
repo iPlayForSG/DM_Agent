@@ -60,3 +60,27 @@ export function rollOutcomeLabel(record) {
   if (record.kind === "damage" && record.critical) return "重击伤害";
   return record.success == null ? "" : record.success ? "成功" : "失败";
 }
+
+export function formatRollDetail(record) {
+  if (!record) return "";
+  const raw = String(record.detail || "").trim();
+  const dice = Array.isArray(record.dice) ? record.dice : [];
+  const kept = Array.isArray(record.kept) ? record.kept : [];
+  const isPureSumRoll =
+    dice.length > 0 &&
+    (kept.length === 0 || kept.length === dice.length) &&
+    !raw.includes("->") &&
+    (!raw || /^\[[\d,+\s]+\](?:[+-]\d+)?$/.test(raw));
+  if (isPureSumRoll) {
+    const mod = Number(record.modifier || 0);
+    const modPart = mod > 0 ? ` + ${mod}` : mod < 0 ? ` - ${Math.abs(mod)}` : "";
+    return `[${dice.join(" + ")}]${modPart}`;
+  }
+  if (!raw) {
+    return dice.length ? `[${dice.join(", ")}]` : "";
+  }
+  return raw
+    .replace(/\[(\d+(?:,\d+)+)\]/g, (_m, inner) => `[${inner.split(",").join(", ")}]`)
+    .replace(/\s*->\s*/g, " → ")
+    .replace(/\]([+-])(\d+)/g, (_m, sign, num) => `] ${sign} ${num}`);
+}

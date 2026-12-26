@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import DescriptionTooltip from "../DescriptionTooltip";
-import { rollOutcomeLabel, rollOutcomeTone, rollSettlementLabel } from "../rollUi";
+import { formatRollDetail, rollOutcomeLabel, rollOutcomeTone, rollSettlementLabel } from "../rollUi";
 import { SpellNames } from "./CharacterSheetDetail";
 import { IconD20, IconSpark, IconSwords } from "./Icons";
 import MarkdownBlock from "./MarkdownBlock";
@@ -88,10 +88,14 @@ export function RollLedger({ records = [], recorded = true }) {
                     {record.kind === "skill" ? (
                       <DescriptionTooltip {...getSkillTooltip(record.label)} />
                     ) : record.kind === "save" ? (
-                      <DescriptionTooltip
-                        {...getAbilityTooltip(record.label)}
-                        label={`${localizeStat(record.label)}豁免`}
-                      />
+                      String(record.label || "").endsWith("豁免") ? (
+                        record.label
+                      ) : (
+                        <DescriptionTooltip
+                          {...getAbilityTooltip(record.label)}
+                          label={`${localizeStat(record.label)}豁免`}
+                        />
+                      )
                     ) : record.kind === "initiative" ? (
                       <DescriptionTooltip {...getTermTooltip("先攻加值", record.label || "先攻")} />
                     ) : (
@@ -105,7 +109,7 @@ export function RollLedger({ records = [], recorded = true }) {
                 {record.target && <div className="roll-record-context">目标：{record.target}</div>}
                 <div className="roll-equation">
                   <code>{record.expression}</code>
-                  <span>{record.detail || `[${record.dice.join(", ")}]`}</span>
+                  <span>{formatRollDetail(record)}</span>
                   <strong>= {record.total}</strong>
                 </div>
                 <div className="roll-record-context">

@@ -53,7 +53,7 @@ class DiceRoller:
         rolls, record_id = draw(count, sides)
         total = sum(rolls) + modifier
 
-        detail = f"[{','.join(map(str, rolls))}]"
+        detail = f"[{'+'.join(map(str, rolls))}]"
         if modifier:
             detail += f"{modifier:+d}"
         record_roll(record_id=record_id, expression=expression, dice=rolls, kept=rolls, modifier=modifier, total=total, detail=detail)
