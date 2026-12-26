@@ -90,8 +90,8 @@ export const ANTIGRAVITY_REASONING_EFFORTS = ["low", "medium", "high", "xhigh"];
 export const ANTIGRAVITY_MODEL_PRESETS = [
   { id: "gemini-4-neon", label: "Gemini 4 Neon（旗舰推理）", effort: "high" },
   { id: "gemini-4-carbon", label: "Gemini 4 Carbon（前沿主力）", effort: "high" },
-  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen（高速响应）", effort: "high" },
-  { id: "gemini-helium", label: "Gemini Helium", effort: "high" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen（高速响应）", effort: "medium" },
+  { id: "gemini-helium", label: "Gemini Helium（轻量极速）", effort: "low" },
   { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", effort: "high" },
   { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", effort: "medium" },
   { id: "claude-opus-5-5", label: "Claude Opus 5.5", effort: "medium" },

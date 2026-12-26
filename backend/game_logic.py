@@ -2256,8 +2256,15 @@ class GameLogic:
         self.state.campaign.phase = "exploration"
         return encounter
 
-    def get_recent_history(self, limit: int = 12) -> str:
-        visible_history = self.state.chat_history[-limit:]
+    def get_recent_history(self, limit: int = 12, *, anchored: bool = False) -> str:
+        raw_visible = [msg for msg in self.state.chat_history if msg.kind != "tool_result"]
+        if anchored:
+            from chronicle import compute_anchored_history_start
+
+            start_idx = compute_anchored_history_start(len(raw_visible))
+            visible_history = raw_visible[start_idx:]
+        else:
+            visible_history = raw_visible[-limit:]
         if not visible_history:
             return "No previous visible conversation."
 
@@ -2266,6 +2273,40 @@ class GameLogic:
             role = message.role.upper()
             lines.append(f"{role}: {message.content}")
         return "\n".join(lines)
+
+    def get_live_tactical_delta(self) -> str:
+        """为回合内工具步生成紧凑的尾部实时战术快照，避免重写首部 SystemMessage 破坏 KV Cache。"""
+        from chronicle import format_campaign_time
+
+        parts = [f"场景={self.state.scene} | 时间={format_campaign_time(self.state.rules_time_seconds)}"]
+        for char in self.state.characters.values():
+            conds = ", ".join(self._library.localize_game_terms(s) for s in char.status_effects) if char.status_effects else "正常"
+            if char.hiding:
+                conds += f", 躲藏(DC {char.hiding.stealth_total})"
+            if char.concentration_spell:
+                conds += f", 专注:{char.concentration_spell}"
+            slots = ",".join(
+                f"{lvl}环:{max(0, s.total - s.used)}/{s.total}"
+                for lvl, s in sorted(char.spells.slots.items(), key=lambda x: int(x[0]))
+                if s.total > 0
+            )
+            slot_str = f" | 法术位[{slots}]" if slots else ""
+            parts.append(f"- {char.name}: HP {char.hp_current}/{char.hp_max}, AC {char.ac}, 状态[{conds}]{slot_str}")
+        if self.state.encounter and self.state.encounter.active:
+            enc = self.state.encounter
+            cur = enc.get_current_combatant()
+            cur_label = f"{cur.name}({cur.side})" if cur else "未定"
+            parts.append(
+                f"- 战斗第 {enc.round_number} 轮 | 当前行动者={cur_label} | 本回合主动作已用={enc.turn_action_used}"
+            )
+            for cid in enc.initiative_order:
+                c = enc.combatants.get(cid)
+                if c and not c.linked_character_id:
+                    c_cond = ",".join(c.status_effects) if c.status_effects else "正常"
+                    parts.append(
+                        f"  · {c.name}[{c.combatant_id}]({c.side}): HP {c.hp_current}/{c.hp_max}, AC {c.ac}, 先攻 {c.initiative}, {c.defeat_state}, {c_cond}"
+                    )
+        return "\n".join(parts)
 
     def get_state_summary(self) -> str:
         # The DM prompt gets a compact but stateful snapshot instead of raw JSON.
@@ -2285,9 +2326,9 @@ class GameLogic:
         selected_adventure = self.state.campaign.selected_adventure()
         if selected_adventure:
             lines.append(f"Selected Adventure: {selected_adventure.title}")
-            if selected_adventure.summary:
+            if selected_adventure.summary and self.state.turn_number == 0:
                 lines.append(f"Adventure Summary: {selected_adventure.summary}")
-            if selected_adventure.opening_scene:
+            if selected_adventure.opening_scene and self.state.turn_number == 0:
                 lines.append(f"Opening Scene Cue: {selected_adventure.opening_scene}")
         if self.state.campaign.current_chapter_title:
             lines.append(

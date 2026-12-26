@@ -167,8 +167,29 @@ class CampaignWorld(WorldModel):
             parts.append(f" [玩家已知: {entry.discovery.title}]")
         return "".join(parts)
 
+    def focus_ids(self, user_input: str, limit: int = 8) -> list[str]:
+        """提取本轮玩家输入直接提及及 1-hop 关联的世界档案条目 ID，供提示词尾部做近因注意力引导。"""
+        if not self.entries:
+            return []
+        query = (user_input or "").casefold()
+        if not query:
+            return []
+        mentioned = {
+            key for key, entry in self.entries.items()
+            if (
+                key in query
+                or entry.fact.title.casefold() in query
+                or (entry.discovery and entry.discovery.title.casefold() in query)
+            )
+        }
+        if not mentioned:
+            return []
+        hop1 = self._neighbors(mentioned)
+        ordered = [*sorted(mentioned), *sorted(hop1 - mentioned)]
+        return ordered[: max(1, int(limit or 8))]
+
     def context(self, user_input: str, max_chars: int, *, separate_active_clocks: bool = False) -> str:
-        # 2-hop 联想检索：优先命中当前点名实体 -> 1-hop 关联 -> 2-hop 关联 -> 开放任务 -> 最近更新。
+        # 2-hop 联想检索：按相关性挑选预算内的条目，再在各分组内按稳定 entry_id 排序输出，避免每轮发言打乱顺序导致 KV Cache 失效。
         if not self.entries or max_chars <= 0:
             return ""
         query = (user_input or "").casefold()
@@ -195,7 +216,7 @@ class CampaignWorld(WorldModel):
             )
 
         ordered = sorted(self.entries.items(), key=rank, reverse=True)
-        groups: dict[str, list[str]] = {
+        groups: dict[str, list[tuple[str, str]]] = {
             "【开放任务】": [],
             "【势力与人物】": [],
             "【地点、秘密与线索】": [],
@@ -203,7 +224,6 @@ class CampaignWorld(WorldModel):
         }
 
         remaining = max_chars
-        selected: list[tuple[str, str]] = []
         for entry_id, entry in ordered:
             fact = entry.fact
             if separate_active_clocks and isinstance(fact, Clock) and (entry.progress or 0) < fact.segments:
@@ -221,14 +241,14 @@ class CampaignWorld(WorldModel):
             header_cost = (len(bucket) + 1) if not groups[bucket] else 0
             line_cost = len(line) + 1 + header_cost
             if line_cost <= remaining:
-                groups[bucket].append(line)
-                selected.append((bucket, line))
+                groups[bucket].append((entry_id, line))
                 remaining -= line_cost
 
         sections: list[str] = []
         for title in ("【开放任务】", "【势力与人物】", "【地点、秘密与线索】", "【私有时钟】"):
             if groups[title]:
-                sections.append(title + "\n" + "\n".join(groups[title]))
+                sorted_lines = [line for _eid, line in sorted(groups[title], key=lambda item: item[0])]
+                sections.append(title + "\n" + "\n".join(sorted_lines))
         return "\n".join(sections)
 
 

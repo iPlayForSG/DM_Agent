@@ -264,7 +264,18 @@ def normalize_single_call_usage(
         cache_write = _first_int(opencode_cache, "write", "creation") or 0
     else:
         for src_dict, keys in (
-            (merged, ("cachedInputTokens", "cached_input_tokens", "cached_tokens", "cachedContentTokenCount", "cached")),
+            (
+                merged,
+                (
+                    "cachedInputTokens",
+                    "cachedReadTokens",
+                    "cached_read_tokens",
+                    "cached_input_tokens",
+                    "cached_tokens",
+                    "cachedContentTokenCount",
+                    "cached",
+                ),
+            ),
             (prompt_details, ("cached_tokens", "cache_read")),
             (in_details, ("cache_read", "priority_cache_read", "flex_cache_read")),
         ):
@@ -273,6 +284,7 @@ def normalize_single_call_usage(
                     cache_reported = True
                     cached_read = max(cached_read, int(_as_nonneg_int(src_dict.get(k)) or 0))
         for src_dict, keys in (
+            (merged, ("cachedWriteTokens", "cached_write_tokens", "cache_write_tokens")),
             (in_details, ("cache_creation", "cache_write")),
             (prompt_details, ("cache_creation_tokens",)),
         ):
@@ -292,6 +304,8 @@ def normalize_single_call_usage(
             "reasoning_output_tokens",
             "reasoning_tokens",
             "thoughtsTokenCount",
+            "thoughtTokens",
+            "thought_tokens",
             "reasoning",
         )
         or _first_int(comp_details, "reasoning_tokens", "reasoning")

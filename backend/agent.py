@@ -393,9 +393,10 @@ class DMAgent:
                 return
         elif not milestone and world_count >= 10 and committed.turn_number % 6 != 0:
             return
+        prep_model_builder = getattr(engine, "_create_background_prep_model", engine._create_model)
         engine.world_prep.schedule(
             committed,
-            model=engine._create_model(),
+            model=prep_model_builder(),
             monster_storage=self.monster_storage,
         )
 

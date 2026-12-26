@@ -494,7 +494,7 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
 }
 
 
-# 无随机掷骰、无交互中断、无阶段跳变且不改变战斗生命/状态的只读查询与纯记账工具，允许同批安全串行。
+# 无随机掷骰、无交互中断、无阶段跳变且不改变战斗生命/状态的只读查询、场景切换与纯记账工具，允许同批安全串行。
 BATCH_SAFE_TOOLS: FrozenSet[str] = frozenset({
     # 只读查询与预检
     "lookup_rules",
@@ -506,6 +506,11 @@ BATCH_SAFE_TOOLS: FrozenSet[str] = frozenset({
     "check_spell_sequence",
     "estimate_encounter_difficulty",
     "estimate_monster_cr",
+    # 确定性场景/焦点切换与无掷骰状态收尾
+    "set_scene",
+    "set_active_character",
+    "end_hiding",
+    "end_concentration",
     # 确定性编年史、世界账本与战利品记账
     "record_world_entry",
     "advance_world_clock",
@@ -520,6 +525,25 @@ BATCH_SAFE_TOOLS: FrozenSet[str] = frozenset({
     "save_monster_template",
     "register_scene_actor",
     "set_inspiration",
+})
+
+# 非战斗探索下的并行技能/潜行/搜索检定，允许同批一次性掷骰结算（随后立即停下供 DM 依据点数裁定后果）。
+SIMULTANEOUS_CHECK_TOOLS: FrozenSet[str] = frozenset({
+    "roll_skill_check",
+    "hide_actor",
+    "search_hidden",
+})
+
+# 允许先执行场景/时钟前置准备、紧接着在同一批结算非战斗检定的轻量前置工具。
+PRE_CHECK_PREP_TOOLS: FrozenSet[str] = frozenset({
+    "set_scene",
+    "set_active_character",
+    "advance_time",
+    "end_hiding",
+    "end_concentration",
+    "register_scene_actor",
+    "lookup_rules",
+    "lookup_world_entry",
 })
 
 

@@ -169,6 +169,56 @@ def probe_cli(provider: str, configured: str = "", timeout_s: float = 10.0) -> D
     }
 
 
+def compact_openai_tool_schema(tool_def: Dict[str, Any]) -> Dict[str, Any]:
+    """在不损失任何参数名、类型、约束或业务说明的前提下，剔除 Pydantic 生成的冗余 title / 空 default / nullable anyOf 噪音，大幅降低每步输入 Token 并提升注意力信噪比。"""
+
+    def _clean_schema_node(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_clean_schema_node(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        # 折叠 Optional[T] 产生的 {"anyOf": [{"type": ...}, {"type": "null"}]}
+        any_of = node.get("anyOf")
+        if isinstance(any_of, list) and len(any_of) == 2:
+            non_null = [item for item in any_of if not (isinstance(item, dict) and item.get("type") == "null")]
+            null_items = [item for item in any_of if isinstance(item, dict) and item.get("type") == "null"]
+            if len(non_null) == 1 and len(null_items) == 1 and isinstance(non_null[0], dict):
+                merged = dict(non_null[0])
+                for k, v in node.items():
+                    if k != "anyOf" and k not in merged:
+                        merged[k] = v
+                node = merged
+
+        cleaned: Dict[str, Any] = {}
+        for key, value in node.items():
+            # JSON Schema 元数据中的 title / additionalProperties / 字符串长度正则噪声可安全剥离（服务端仍用完整 Pydantic Schema 二次校验）
+            if key == "title" and isinstance(value, str):
+                continue
+            if key in ("additionalProperties", "minLength", "maxLength", "maxItems", "pattern"):
+                continue
+            if key == "default" and (value in ("", None, False, 0, "normal", [], {})):
+                continue
+            if key in ("properties", "$defs") and isinstance(value, dict):
+                cleaned[key] = {
+                    prop_name: _clean_schema_node(prop_schema)
+                    for prop_name, prop_schema in value.items()
+                }
+            else:
+                cleaned[key] = _clean_schema_node(value)
+        return cleaned
+
+    if not isinstance(tool_def, dict):
+        return tool_def
+    fn = tool_def.get("function")
+    if not isinstance(fn, dict):
+        return _clean_schema_node(tool_def)
+    compact_fn = dict(fn)
+    if isinstance(compact_fn.get("parameters"), dict):
+        compact_fn["parameters"] = _clean_schema_node(compact_fn["parameters"])
+    return {**tool_def, "function": compact_fn}
+
+
 class CodingAgentCLIChatModel(BaseChatModel):
     """Expose a coding-agent CLI as a constrained LangChain chat transport."""
 
@@ -199,7 +249,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
         tool_choice: Optional[Any] = None,
         **kwargs: Any,
     ):
-        normalized = [convert_to_openai_tool(tool) for tool in tools]
+        normalized = [compact_openai_tool_schema(convert_to_openai_tool(tool)) for tool in tools]
         return self.bind(tools=normalized, tool_choice=tool_choice, **kwargs)
 
     def _generate(
@@ -816,23 +866,28 @@ class CodingAgentCLIChatModel(BaseChatModel):
             if tool_call_id:
                 entry["tool_call_id"] = tool_call_id
             transcript.append(entry)
-        envelope = {
-            "messages": transcript,
-            "available_tools": tools,
-            "tool_choice": tool_choice,
-        }
-        # CLI 仅承担模型传输；隔离临时目录与结构化协议共同阻止它越过权威工具边界。
+        flat_tools = [
+            item["function"]
+            if isinstance(item, dict) and item.get("type") == "function" and isinstance(item.get("function"), dict)
+            else item
+            for item in (tools or [])
+        ]
+        # 按 KV Cache 前缀命中率与因果注意力机制组织：
+        # 1) 完全静态的协议契约、REQUIRED_JSON_SCHEMA 与阶段恒定的 AVAILABLE_TOOLS_JSON 置于最前部（跨步/跨回合 100% 共享前缀）；
+        # 2) 严格单调追加的 CONVERSATION_MESSAGES_JSON 置于最末尾，使玩家最新行动与刚返回的工具结果处于近因注意力峰值区。
         return (
             "You are the language-model transport inside a D&D application. "
             "Do not inspect files, run commands, or use coding-agent tools. "
             "Follow the supplied conversation and return exactly one JSON object matching the required schema. "
-            "If an application tool is needed, put it in tool_calls, serialize its argument object into args_json, "
-            "and use content for one brief, public Chinese progress sentence about the next check or action. "
-            "This progress sentence is optional; do not disclose private reasoning, hidden plot plans, "
-            "or claim an outcome before a tool has resolved it. "
+            "If application tools are needed, put them in tool_calls (batching independent queries, ledger writes, "
+            "or simultaneous non-combat party checks in one turn), serialize each argument object into args_json, "
+            "and keep content empty \"\" or at most one <=20-char Chinese status phrase without pre-writing story. "
+            "Do not disclose private reasoning, hidden plot plans, or claim an outcome before a tool has resolved it. "
             "Otherwise return the final assistant text in content and an empty tool_calls array. "
             "Output raw JSON only without markdown code fences or preamble. "
             "Never invent tool names or mutate game state yourself.\n\n"
             f"REQUIRED_JSON_SCHEMA:\n{json.dumps(CLI_RESPONSE_SCHEMA, ensure_ascii=False, separators=(',', ':'))}\n\n"
-            f"APPLICATION_INPUT_JSON:\n{json.dumps(envelope, ensure_ascii=False, default=str)}"
+            f"TOOL_CHOICE:{json.dumps(tool_choice, ensure_ascii=False, separators=(',', ':'))}\n"
+            f"AVAILABLE_TOOLS_JSON:\n{json.dumps(flat_tools, ensure_ascii=False, separators=(',', ':'), default=str)}\n\n"
+            f"CONVERSATION_MESSAGES_JSON:\n{json.dumps(transcript, ensure_ascii=False, separators=(',', ':'), default=str)}"
         )

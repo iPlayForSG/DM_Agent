@@ -19,7 +19,8 @@ from codex_transport import TransientModelConnectionError, _stop_process
 logger = logging.getLogger(__name__)
 
 _SESSION_POOL_LOCK = threading.Lock()
-_WARM_SESSIONS: dict[str, "_WarmAntigravitySession"] = {}
+_WARM_SESSIONS: dict[str, List["_WarmAntigravitySession"]] = {}
+_MAX_WARM_SESSIONS_PER_KEY = 2
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")
 _TRANSIENT_MARKERS = (
@@ -149,7 +150,7 @@ def _cleanup_conversations_async(executable: str, session_ids: List[str], env: d
 def close_antigravity_sessions() -> None:
     """关闭所有热驻留的 Antigravity ACP 进程并清理临时会话。"""
     with _SESSION_POOL_LOCK:
-        sessions = list(_WARM_SESSIONS.values())
+        sessions = [sess for bucket in _WARM_SESSIONS.values() for sess in bucket]
         _WARM_SESSIONS.clear()
     for session in sessions:
         session.close()
@@ -316,8 +317,11 @@ class _WarmAntigravitySession:
                 return
             try:
                 with _SESSION_POOL_LOCK:
-                    if _WARM_SESSIONS.get(self.pool_key) is self:
-                        _WARM_SESSIONS.pop(self.pool_key, None)
+                    bucket = _WARM_SESSIONS.get(self.pool_key)
+                    if bucket and self in bucket:
+                        bucket.remove(self)
+                        if not bucket:
+                            _WARM_SESSIONS.pop(self.pool_key, None)
                 self.close()
             finally:
                 self.lock.release()
@@ -393,17 +397,21 @@ class _WarmAntigravitySession:
             if not session_id:
                 raise RuntimeError("Antigravity ACP did not return a sessionId")
 
+            models_meta = session_info.get("models") or {}
+            current_model_id = str(models_meta.get("currentModelId") or "")
             available_models = [
                 str(m.get("modelId") or "")
-                for m in ((session_info.get("models") or {}).get("availableModels") or [])
+                for m in (models_meta.get("availableModels") or [])
                 if isinstance(m, dict) and m.get("modelId")
             ]
+            modes_meta = session_info.get("modes") or {}
+            current_mode_id = str(modes_meta.get("currentModeId") or "")
             available_modes = {
                 str(m.get("id") or "")
-                for m in ((session_info.get("modes") or {}).get("availableModes") or [])
+                for m in (modes_meta.get("availableModes") or [])
                 if isinstance(m, dict) and m.get("id")
             }
-            if "plan" in available_modes:
+            if "plan" in available_modes and current_mode_id != "plan":
                 self._request(
                     "session/set_mode",
                     {"sessionId": session_id, "modeId": "plan"},
@@ -413,7 +421,7 @@ class _WarmAntigravitySession:
                 )
 
             resolved_model = resolve_acp_model_id(model, effort, available_models)
-            if resolved_model:
+            if resolved_model and resolved_model != current_model_id:
                 self._request(
                     "session/set_model",
                     {"sessionId": session_id, "modelId": resolved_model},
@@ -469,7 +477,13 @@ class _WarmAntigravitySession:
                 if params.get("sessionId") != session_id:
                     continue
                 update = params.get("update") or {}
-                upd_usage = update.get("usage") or update.get("usageMetadata") or params.get("usage")
+                meta_agy = ((update.get("_meta") or {}).get("antigravity") or {}) if isinstance(update.get("_meta"), dict) else {}
+                upd_usage = (
+                    update.get("usage")
+                    or update.get("usageMetadata")
+                    or meta_agy.get("turnUsage")
+                    or params.get("usage")
+                )
                 if isinstance(upd_usage, dict) and upd_usage:
                     latest_usage = dict(upd_usage)
                 if update.get("sessionUpdate") == "agent_message_chunk":
@@ -499,8 +513,11 @@ class _WarmAntigravitySession:
                 self._schedule_idle_timer()
             else:
                 with _SESSION_POOL_LOCK:
-                    if _WARM_SESSIONS.get(self.pool_key) is self:
-                        _WARM_SESSIONS.pop(self.pool_key, None)
+                    bucket = _WARM_SESSIONS.get(self.pool_key)
+                    if bucket and self in bucket:
+                        bucket.remove(self)
+                        if not bucket:
+                            _WARM_SESSIONS.pop(self.pool_key, None)
                 self.close()
 
 
@@ -543,22 +560,23 @@ def stream_antigravity_events(
         acquired = False
         reused = False
         with _SESSION_POOL_LOCK:
-            existing = _WARM_SESSIONS.get(pool_key)
-            if existing is not None:
-                if not existing.is_alive():
-                    _WARM_SESSIONS.pop(pool_key, None)
-                    existing.close()
-                elif existing.lock.acquire(blocking=False):
-                    session = existing
+            bucket = _WARM_SESSIONS.setdefault(pool_key, [])
+            dead_sessions = [item for item in bucket if not item.is_alive()]
+            for dead in dead_sessions:
+                bucket.remove(dead)
+            for candidate in bucket:
+                if candidate.lock.acquire(blocking=False):
+                    session = candidate
                     acquired = True
                     reused = True
-                else:
-                    session = None
-            if session is None and existing is None:
+                    break
+            if session is None and len(bucket) < _MAX_WARM_SESSIONS_PER_KEY:
                 session = _WarmAntigravitySession(pool_key, executable, env, timeout_s)
                 session.lock.acquire()
                 acquired = True
-                _WARM_SESSIONS[pool_key] = session
+                bucket.append(session)
+        for dead in dead_sessions:
+            dead.close()
 
         if session is None:
             yield from _stream_antigravity_oneshot(
@@ -575,8 +593,11 @@ def stream_antigravity_events(
         except (BrokenPipeError, OSError, RuntimeError) as exc:
             if reused and not yielded_any and attempt == 0 and not isinstance(exc, TransientModelConnectionError):
                 with _SESSION_POOL_LOCK:
-                    if _WARM_SESSIONS.get(pool_key) is session:
-                        _WARM_SESSIONS.pop(pool_key, None)
+                    bucket = _WARM_SESSIONS.get(pool_key)
+                    if bucket and session in bucket:
+                        bucket.remove(session)
+                        if not bucket:
+                            _WARM_SESSIONS.pop(pool_key, None)
                 session.close()
                 continue
             raise

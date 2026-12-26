@@ -39,12 +39,45 @@ def _compact_line(text: str, limit: int = 180) -> str:
     return cleaned[: limit - 1].rstrip() + "…"
 
 
-def _episodic_digest(state: GameState, recent_chat_window: int) -> List[str]:
+def compute_anchored_history_start(
+    total_messages: int,
+    *,
+    min_window: int = 8,
+    block_step: int = 6,
+) -> int:
+    """按固定块步长锚定近期对话窗口起点，避免每回合滑动 2 条消息冲刷全部历史 KV Cache。"""
+    total = max(0, int(total_messages or 0))
+    step = max(2, int(block_step or 6))
+    floor_win = max(2, int(min_window or 8))
+    if total <= floor_win + step - 1:
+        return 0
+    return max(0, ((total - floor_win) // step) * step)
+
+
+def _episodic_digest(
+    state: GameState,
+    recent_chat_window: int,
+    *,
+    anchored_cutoff: int | None = None,
+) -> List[str]:
     """将滑出近期对话窗口的旧轮次压缩为结构化剧集摘要，避免长跑团失忆。"""
-    history = state.chat_history or []
-    if len(history) <= recent_chat_window:
+    history = [
+        msg
+        for msg in (state.chat_history or [])
+        if (msg.get("kind") if isinstance(msg, dict) else getattr(msg, "kind", "")) != "tool_result"
+    ]
+    cutoff = (
+        max(0, min(len(history), int(anchored_cutoff)))
+        if anchored_cutoff is not None
+        else (
+            compute_anchored_history_start(len(history))
+            if recent_chat_window == 12
+            else max(0, len(history) - max(0, int(recent_chat_window or 0)))
+        )
+    )
+    if cutoff <= 0:
         return []
-    older = history[:-recent_chat_window]
+    older = history[:cutoff]
     if not older:
         return []
 
@@ -66,19 +99,23 @@ def compile_campaign_chronicle(
     state: GameState,
     max_chars: int = 4200,
     recent_chat_window: int = 12,
+    *,
+    anchored_cutoff: int | None = None,
 ) -> str:
-    """编译三层长流程战役记忆：战役主线与章节、编年史里程碑、滑出窗口的剧情摘要、证据与重大经历。"""
+    """编译三层长流程战役记忆：战役主线与章节、编年史里程碑、滑出窗口的剧情摘要、证据与重大经历。
+    注意：实时钟点与回合号放在尾部 state_summary，不在编年史首行输出，以保证跨回合 KV Cache 前缀稳定。
+    """
     sections: List[str] = []
 
-    # 1. 战役主线、时间与章节
-    arc_lines: List[str] = [
-        f"当前战役时间：{format_campaign_time(state.rules_time_seconds)} | 回合 #{state.turn_number}"
-    ]
+    # 1. 战役主线与章节（不含每轮递增的 turn_number / 秒数）
+    arc_lines: List[str] = []
     adventure = state.campaign.selected_adventure()
     if adventure:
         arc_lines.append(f"当前冒险：《{adventure.title}》")
         if adventure.summary:
             arc_lines.append(f"冒险前提：{_compact_line(adventure.summary, 240)}")
+    else:
+        arc_lines.append(f"当前战役：{state.title or state.game_id or '未命名战役'}")
     if state.campaign.current_location:
         arc_lines.append(f"当前位置：{state.campaign.current_location}")
     if state.campaign.active_objectives:
@@ -106,7 +143,7 @@ def compile_campaign_chronicle(
         sections.append("【战役编年史】\n" + "\n".join(milestones))
 
     # 3. 滑出近期对话窗口的历史摘要
-    digest_lines = _episodic_digest(state, recent_chat_window)
+    digest_lines = _episodic_digest(state, recent_chat_window, anchored_cutoff=anchored_cutoff)
     if digest_lines:
         sections.append("【更早剧情摘要】\n" + "\n".join(digest_lines))
 

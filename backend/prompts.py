@@ -79,6 +79,15 @@ PLAYER_OUTPUT_FORMAT = """
 """.strip()
 
 
+DM_TOOL_DISCIPLINE = """
+工具调用与回合效率准则：
+- 合并独立调用，拒绝碎片化单步循环：当同一时刻需要查询多条档案或规则、登记多项线索/日志/世界条目，或非战斗下队伍多名角色同时进行互不依赖的技能/躲藏检定时，应在同一次 `tool_calls` 中一并提交，禁止拆成多次串行往返。
+- 检定先于结果落盘：凡依赖检定成败才能确立的线索揭露（`reveal_world_entry`）、搜索战果（`record_search_outcome`）或状态变更，必须等检定工具返回真实骰点后再在下一步决定是否调用。
+- 工具步极简输出：当本次响应包含 `tool_calls` 时，`content` 保持为空字符串 `""` 或不超过 20 字的简短进度提示，严禁在工具尚未返回前预先撰写剧情段落。
+- 善用内建规则：上方已载明的 D&D 2024 核心规则与角色卡已知效果直接裁定，仅在遇到冷门具体条文或未知怪物数值时才调用 `lookup_rules`。
+""".strip()
+
+
 def build_dm_instruction(
     state_summary: str,
     recent_history: str,
@@ -92,8 +101,15 @@ def build_dm_instruction(
     pacing_scope: str = "story",
     world_context: str = "",
     agenda_context: str = "",
+    world_focus_hint: str = "",
     **legacy_kwargs,
 ) -> str:
+    """按 KV Cache 前缀单调稳定性与 Transformer 首尾注意力分布组装系统提示词：
+    1. 首部（Primacy Sink，跨全战役恒定）：核心信条、D&D 2024 裁定规则、工具纪律、输出格式与节奏准则。
+    2. 中前部（跨回合准静态）：编年史里程碑与按稳定 ID 排序的世界档案（仅在里程碑/世界写入时变化）。
+    3. 中后部（块锚定追加前缀）：按块对齐的近期可见对话（连续多回合保持严格追加，最大化历史 KV 命中）。
+    4. 尾部（Recency Attention 焦点区，紧邻本轮玩家输入）：当前阶段、篇幅目标、私有时钟议程、实时战术状态与按需规则片段。
+    """
     chronicle_text = campaign_chronicle or str(legacy_kwargs.get("campaign_memory") or "")
     rag_status = (
         "规则库检索已就绪：需要精确条文或冷门怪物资料时可调用 `lookup_rules`。"
@@ -103,7 +119,7 @@ def build_dm_instruction(
     retrieved_block = (
         f"本回合已检索到的规则参考：\n{retrieved_context}\n若以上内容已足够解答，请直接采用，无需重复调用 `lookup_rules`。"
         if retrieved_context
-        else "本回合预检索规则片段：无。"
+        else ""
     )
 
     length_targets = []
@@ -118,22 +134,38 @@ def build_dm_instruction(
         "- 通过真实推进场景细节、人物互动与局面变化满足篇幅偏好，不要注水或提及字数限制。"
     )
 
+    # Tier 0: 100% static primacy prefix
     sections = [
         DM_CORE_DOCTRINE,
         DND_2024_ADJUDICATION_RULES,
         LONG_CAMPAIGN_WORLD_RULES,
+        DM_TOOL_DISCIPLINE,
         PLAYER_OUTPUT_FORMAT,
         NARRATIVE_PACING,
-        f"当前阶段：{phase_name or 'exploration'}\n阶段目标：{phase_objective or '结合当前局势公正回应玩家行动并推进故事。'}",
-        length_block,
-        f"规则检索状态：{rag_status}\n{retrieved_block}",
-        f"当前权威游戏状态：\n{state_summary}",
+        f"规则检索状态：{rag_status}",
     ]
+
+    # Tier 1: Semi-static campaign chronicle & canonical-order world archive
     if chronicle_text:
         sections.append(f"长流程战役记忆与编年史：\n{chronicle_text}")
     if world_context:
         sections.append(f"DM 私有世界档案（严禁向玩家泄露未揭露内容）：\n{world_context}")
+
+    # Tier 2: Block-anchored append-only recent conversation history
+    if str(recent_history or "").strip():
+        sections.append(f"近期可见对话：\n{recent_history}")
+
+    # Tier 3: High-attention recency tail (live tactical state, active clocks, turn constraints, RAG)
+    sections.append(
+        f"当前阶段：{phase_name or 'exploration'}\n阶段目标：{phase_objective or '结合当前局势公正回应玩家行动并推进故事。'}"
+    )
+    sections.append(length_block)
     if agenda_context:
         sections.append(f"DM 私有议程与时钟：\n{agenda_context}")
-    sections.append(f"近期可见对话：\n{recent_history}")
+    if world_focus_hint:
+        sections.append(f"本轮关联世界档案焦点：{world_focus_hint}")
+    sections.append(f"当前权威游戏状态：\n{state_summary}")
+    if retrieved_block:
+        sections.append(retrieved_block)
+
     return "\n\n".join(part.strip() for part in sections if str(part or "").strip())
