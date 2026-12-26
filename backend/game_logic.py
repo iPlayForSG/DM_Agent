@@ -738,6 +738,8 @@ class GameLogic:
         encounter.turn_action_key = turn_key
         encounter.turn_action_used = False
         encounter.turn_action_tool = ""
+        encounter.turn_attacks_used = 0
+        encounter.turn_attacks_max = 0
         encounter.turn_bonus_action_key = turn_key
         encounter.turn_bonus_action_used = False
         encounter.turn_bonus_action_tool = ""
@@ -753,6 +755,8 @@ class GameLogic:
                 "turn_action_key": encounter.turn_action_key,
                 "turn_action_used": encounter.turn_action_used,
                 "turn_action_tool": encounter.turn_action_tool,
+                "turn_attacks_used": encounter.turn_attacks_used,
+                "turn_attacks_max": encounter.turn_attacks_max,
                 "turn_bonus_action_key": encounter.turn_bonus_action_key,
                 "turn_bonus_action_used": encounter.turn_bonus_action_used,
                 "turn_bonus_action_tool": encounter.turn_bonus_action_tool,
@@ -790,6 +794,127 @@ class GameLogic:
             return "reaction"
         return "action"
 
+    @staticmethod
+    def _max_attacks_from_template(tmpl: Optional[MonsterTemplate]) -> int:
+        if tmpl is None:
+            return 1
+        multi = next(
+            (
+                a
+                for a in (tmpl.actions or [])
+                if "多重攻击" in str(a.name or "") or "multiattack" in str(a.name or "").casefold()
+            ),
+            None,
+        )
+        if multi is None:
+            return 1
+        raw = str(multi.description or "").strip()
+        if not raw:
+            return 2
+        cn_num = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+
+        def _parse_num(tok: str) -> int:
+            return int(tok) if tok.isdigit() else cn_num.get(tok, 1)
+
+        first_sent = re.split(r"[。.\n]", raw, maxsplit=1)[0]
+        first_sent = re.sub(r"[，,；;]?[^，,；;]*(?:替换|改为|代替)[^，,；;]*", "", first_sent)
+        atk_names = [
+            re.split(r"[\s（(]", str(a.name or "").strip())[0]
+            for a in (tmpl.actions or [])
+            if a is not multi
+            and re.search(r"攻击检定|武器攻击|法术攻击|to hit|命中\s*[+-]\d+", str(a.description or ""), re.IGNORECASE)
+        ]
+        before_colon = re.split(r"[：:]", first_sent, maxsplit=1)[0]
+        tokens = list(re.finditer(r"([一二两三四五六1-6])\s*次\s*([^，,；;：:和与以及并]+)", before_colon))
+        if tokens:
+            total = 0
+            for match in tokens:
+                n = _parse_num(match.group(1))
+                noun = match.group(2).strip()
+                if (
+                    "攻击" in noun
+                    or "打击" in noun
+                    or any(an and an in noun for an in atk_names)
+                    or any(
+                        kw in noun
+                        for kw in ("啃咬", "啮咬", "爪击", "尾击", "猛击", "触手", "挥击", "突刺", "射击", "射线", "鞭击")
+                    )
+                ):
+                    total += n
+            if total > 0:
+                return max(1, min(6, total))
+        en_lead = re.search(r"makes?\s+(one|two|three|four|five|six|\d+)\s+[^\.;:]*?attacks?", first_sent, re.IGNORECASE)
+        if en_lead:
+            en_map = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+            tok = en_lead.group(1).lower()
+            return max(1, min(6, en_map.get(tok, int(tok) if tok.isdigit() else 1)))
+        return 2
+
+    def max_attacks_per_action(self, combatant: Optional[Combatant] = None) -> int:
+        """解析当前行动者单次【攻击 / 多重攻击】主动作可执行的权威攻击检定上限（支持怪物多重攻击、角色额外攻击与 2024 迅击双持）。"""
+        target_cmb = combatant
+        if target_cmb is None and self.state.encounter:
+            target_cmb = self.state.encounter.get_current_combatant()
+        if target_cmb is None:
+            return 1
+
+        if target_cmb.linked_character_id:
+            character = self.state.characters.get(target_cmb.linked_character_id)
+            if not character:
+                return 1
+            base = 1
+            cls_low = str(character.class_name or "").strip().casefold()
+            lvl = int(character.level or 1)
+            if cls_low in {"fighter", "战士"}:
+                if lvl >= 20:
+                    base = 4
+                elif lvl >= 11:
+                    base = 3
+                elif lvl >= 5:
+                    base = 2
+            has_weapon_mastery = False
+            for feat in getattr(character, "class_features", None) or []:
+                fname = str((feat.get("name") if isinstance(feat, dict) else getattr(feat, "name", "")) or "").strip().casefold()
+                if "three extra attacks" in fname:
+                    base = max(base, 4)
+                elif "two extra attacks" in fname:
+                    base = max(base, 3)
+                elif any(k in fname for k in ("extra attack", "额外攻击", "thirsting blade", "渴血魔刃")):
+                    base = max(base, 2)
+                if "weapon mastery" in fname or "武器精通" in fname:
+                    has_weapon_mastery = True
+            for feat_name in getattr(character, "feats", None) or []:
+                fl = str(feat_name or "").strip().casefold()
+                if "weapon master" in fl or "武器大师" in fl:
+                    has_weapon_mastery = True
+            if has_weapon_mastery:
+                from starter_shop import get_shop_item_by_name
+
+                light_weapon_count = 0
+                has_nick_weapon = False
+                for item in character.inventory:
+                    qty = int(item.quantity or 0)
+                    if qty <= 0 or item.type != "weapon":
+                        continue
+                    shop_def = get_shop_item_by_name(item.rules_name or item.name) or {}
+                    props = set(shop_def.get("properties") or item.properties or [])
+                    if "Light" in props or "轻型" in props:
+                        light_weapon_count += qty
+                        if "精通词条：迅击" in str(shop_def.get("description") or ""):
+                            has_nick_weapon = True
+                if light_weapon_count >= 2 and has_nick_weapon:
+                    base += 1
+            return max(1, min(6, base))
+
+        mid = str(target_cmb.monster_template_id or "").strip()
+        if mid:
+            tmpl = self.state.monster_templates.get(mid)
+            if tmpl is None:
+                from storage import MonsterStorage
+                tmpl = MonsterStorage().load_monster(mid)
+            return self._max_attacks_from_template(tmpl)
+        return 1
+
     def require_turn_slot_available(self, action_cost: str, action_name: str) -> None:
         encounter = self.state.encounter
         if not encounter or not encounter.active:
@@ -798,14 +923,25 @@ class GameLogic:
         if not current:
             return
         turn_key = self._turn_action_key(encounter)
-        key_field, used_field, tool_field = self._turn_slot_fields(action_cost)
+        normalized_cost = self._normalize_turn_action_cost(action_cost)
+        key_field, used_field, tool_field = self._turn_slot_fields(normalized_cost)
         slot_key = getattr(encounter, key_field)
         if slot_key and slot_key != turn_key:
             self._reset_turn_action_state(encounter)
         if getattr(encounter, used_field) and getattr(encounter, key_field) == turn_key:
-            used_tool = getattr(encounter, tool_field) or f"a {self._turn_slot_label(action_cost)}"
+            used_tool = getattr(encounter, tool_field) or f"a {self._turn_slot_label(normalized_cost)}"
             raise ValueError(
-                f"{current.name} has already used their {self._turn_slot_label(action_cost)} this turn: {used_tool}"
+                f"{current.name} has already used their {self._turn_slot_label(normalized_cost)} this turn: {used_tool}"
+            )
+        if (
+            normalized_cost == "action"
+            and encounter.turn_action_key == turn_key
+            and int(encounter.turn_attacks_used or 0) > 0
+            and action_name != "attack_target"
+        ):
+            raise ValueError(
+                f"{current.name} has already committed their action to Attack this turn "
+                f"({encounter.turn_attacks_used}/{max(1, int(encounter.turn_attacks_max or 1))})"
             )
 
     def require_turn_action_available(self, action_name: str) -> None:
@@ -818,9 +954,34 @@ class GameLogic:
         current = encounter.get_current_combatant()
         if not current:
             return {}
-        self.require_turn_slot_available(action_cost, action_name)
-        key_field, used_field, tool_field = self._turn_slot_fields(action_cost)
-        setattr(encounter, key_field, self._turn_action_key(encounter))
+        normalized_cost = self._normalize_turn_action_cost(action_cost)
+        self.require_turn_slot_available(normalized_cost, action_name)
+        turn_key = self._turn_action_key(encounter)
+        if normalized_cost == "action" and action_name == "attack_target":
+            max_atks = (
+                int(encounter.turn_attacks_max)
+                if encounter.turn_action_key == turn_key and int(encounter.turn_attacks_max or 0) > 0
+                else self.max_attacks_per_action(current)
+            )
+            max_atks = max(1, max_atks)
+            used_atks = (int(encounter.turn_attacks_used or 0) if encounter.turn_action_key == turn_key else 0) + 1
+            encounter.turn_action_key = turn_key
+            encounter.turn_action_tool = "attack_target"
+            encounter.turn_attacks_max = max_atks
+            encounter.turn_attacks_used = used_atks
+            encounter.turn_action_used = bool(used_atks >= max_atks)
+            return {
+                "encounter": {
+                    "turn_action_key": encounter.turn_action_key,
+                    "turn_action_used": encounter.turn_action_used,
+                    "turn_action_tool": encounter.turn_action_tool,
+                    "turn_attacks_used": encounter.turn_attacks_used,
+                    "turn_attacks_max": encounter.turn_attacks_max,
+                }
+            }
+
+        key_field, used_field, tool_field = self._turn_slot_fields(normalized_cost)
+        setattr(encounter, key_field, turn_key)
         setattr(encounter, used_field, True)
         setattr(encounter, tool_field, action_name)
         return {
@@ -2569,8 +2730,14 @@ class GameLogic:
             enc = self.state.encounter
             cur = enc.get_current_combatant()
             cur_label = f"{cur.name}({cur.side})" if cur else "未定"
+            max_atks = self.max_attacks_per_action(cur) if cur else 1
+            atk_progress = (
+                f" | 本回合攻击次数={enc.turn_attacks_used}/{max(max_atks, int(enc.turn_attacks_max or 1))}"
+                if (max_atks > 1 or int(enc.turn_attacks_used or 0) > 0)
+                else ""
+            )
             parts.append(
-                f"- 战斗第 {enc.round_number} 轮 | 当前行动者={cur_label} | 本回合主动作已用={enc.turn_action_used}"
+                f"- 战斗第 {enc.round_number} 轮 | 当前行动者={cur_label} | 本回合主动作已用={enc.turn_action_used}{atk_progress}"
             )
             for cid in enc.initiative_order:
                 c = enc.combatants.get(cid)

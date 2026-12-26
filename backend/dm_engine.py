@@ -520,6 +520,9 @@ class DMEngine:
     def _allowed_tools_for_state(self, state: GameState) -> List[str]:
         names = ToolCatalog.allowed_tool_names(state)
         if state.encounter and state.encounter.active:
+            partial_attack_in_progress = bool(
+                int(state.encounter.turn_attacks_used or 0) > 0 and not state.encounter.turn_action_used
+            )
             if state.encounter.turn_action_used:
                 spent_action_tools = {"hide_actor", "search_hidden", "roll_skill_check"}
                 if state.encounter.turn_bonus_action_used:
@@ -527,6 +530,11 @@ class DMEngine:
                 if not state.pending_spell_attacks:
                     spent_action_tools.add("attack_target")
                 names = [n for n in names if n not in spent_action_tools]
+            elif partial_attack_in_progress:
+                non_attack_actions = {"hide_actor", "search_hidden", "roll_skill_check"}
+                if state.encounter.turn_bonus_action_used:
+                    non_attack_actions.add("use_item")
+                names = [n for n in names if n not in non_attack_actions]
             logic = GameLogic(state)
             party_can_act = any(
                 c.side == "party" and logic._combatant_can_take_turn(c)
@@ -833,7 +841,7 @@ class DMEngine:
         must_end_or_advance = False
 
         for tc in tool_calls:
-            if len(selected) >= 5:
+            if len(selected) >= 6:
                 break
             name = str(tc.get("name") or "")
             args = tc.get("args") if isinstance(tc.get("args"), dict) else {}

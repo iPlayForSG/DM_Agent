@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -434,6 +435,15 @@ class _WarmAntigravitySession:
         self._active_last_world_context = ""
 
     @staticmethod
+    def _prose_fingerprint(text: str) -> str:
+        """剥离后处理补入的行内骰点/战斗/特性/物品标记与空白后提取正文指纹，避免同会话跨回合重复回灌模型自己刚写出的长正文。"""
+        if not text:
+            return ""
+        cleaned = re.sub(r"\*\*[^*\n]+｜[^*\n]+\*\*", "", str(text))
+        cleaned = re.sub(r"\*[^*\n]+｜[^*\n]+\*", "", cleaned)
+        return re.sub(r"\s+", "", cleaned)
+
+    @staticmethod
     def _parse_tools_catalog(tools_json: str) -> Optional[tuple[List[str], Dict[str, tuple[Dict[str, Any], str]]]]:
         if not tools_json:
             return [], {}
@@ -648,7 +658,10 @@ class _WarmAntigravitySession:
                     parts.append(f"UPDATED_CAMPAIGN_CHRONICLE:\n{next_chronicle}")
                 if next_world and next_world != self._active_last_world_context:
                     parts.append(f"UPDATED_WORLD_ARCHIVE:\n{next_world}")
-                if committed_prev_reply and committed_prev_reply != self._active_last_assistant_text:
+                if committed_prev_reply and (
+                    self._prose_fingerprint(committed_prev_reply)
+                    != self._prose_fingerprint(self._active_last_assistant_text)
+                ):
                     parts.append(f"COMMITTED_PREVIOUS_TURN_FINAL_TEXT:\n{committed_prev_reply}")
                 if turn_tail:
                     parts.append(f"NEW_PLAYER_TURN_AUTHORITATIVE_STATE:\n{turn_tail}")

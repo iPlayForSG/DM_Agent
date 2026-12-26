@@ -620,6 +620,8 @@ class EncounterState(BaseModel):
     turn_action_key: str = ""
     turn_action_used: bool = False
     turn_action_tool: str = ""
+    turn_attacks_used: int = 0
+    turn_attacks_max: int = 0
     turn_bonus_action_key: str = ""
     turn_bonus_action_used: bool = False
     turn_bonus_action_tool: str = ""

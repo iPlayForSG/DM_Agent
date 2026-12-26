@@ -204,6 +204,7 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             for e in state.active_spell_effects
             if character.character_id in {e.caster_id, e.target_id}
         ]
+        max_atks = GameLogic(state).max_attacks_per_action(current)
         sheet = {
             "actor_ref": character.character_id,
             "name": character.name,
@@ -214,6 +215,7 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             **({"status_effects": character.status_effects} if character.status_effects else {}),
             **({"ongoing_spell_effects": ongoing_effects} if ongoing_effects else {}),
             **({"resources": compact_resources} if compact_resources else {}),
+            **({"attacks_used": encounter.turn_attacks_used, "attacks_max": max_atks} if (max_atks > 1 or encounter.turn_attacks_used > 0) else {}),
             "action_used": encounter.turn_action_used,
             "bonus_action_used": encounter.turn_bonus_action_used,
         }
@@ -224,6 +226,7 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             from storage import MonsterStorage
             tmpl = MonsterStorage().load_monster(current.monster_template_id)
         if tmpl is not None:
+            max_atks = GameLogic(state).max_attacks_per_action(current)
             ally_sheet = {
                 "actor_ref": current.combatant_id,
                 "name": current.name,
@@ -232,6 +235,7 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
                 **({"traits": [t.model_dump(mode="json") for t in tmpl.traits]} if tmpl.traits else {}),
                 **({"actions": [a.model_dump(mode="json") for a in tmpl.actions]} if tmpl.actions else {}),
                 **({"bonus_actions": [b.model_dump(mode="json") for b in tmpl.bonus_actions]} if tmpl.bonus_actions else {}),
+                **({"attacks_used": encounter.turn_attacks_used, "attacks_max": max_atks} if (max_atks > 1 or encounter.turn_attacks_used > 0) else {}),
                 "action_used": encounter.turn_action_used,
                 "bonus_action_used": encounter.turn_bonus_action_used,
             }
