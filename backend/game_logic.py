@@ -594,10 +594,45 @@ class GameLogic:
         character = self.get_character(identifier)
         if character:
             return character.name
-        combatant = self.get_combatant(identifier)
+        try:
+            combatant = self.get_combatant(identifier)
+        except ValueError:
+            combatant = None
         if combatant:
             return combatant.name
         return identifier
+
+    def resolve_display_label(self, ref: str) -> str:
+        """将传入的角色/场景单位/地点/证物内部 ID（如 npc-xxx、loc-xxx）反解为面向玩家的中文显示名，杜绝裸 UUID 写入账本或背包。"""
+        clean = str(ref or "").strip()
+        if not clean:
+            return ""
+        character = self.get_character(clean)
+        if character:
+            return character.name
+        try:
+            combatant = self.get_combatant(clean)
+        except ValueError:
+            combatant = None
+        if combatant:
+            return combatant.name
+        world_entry = (self.state.world.entries or {}).get(clean)
+        if world_entry is not None:
+            if world_entry.discovery and world_entry.discovery.title:
+                return world_entry.discovery.title
+            fact_kind = getattr(world_entry.fact, "kind", "")
+            if fact_kind in {"location", "npc", "faction", "quest", "clue"} and world_entry.fact.title:
+                return world_entry.fact.title
+            return ""
+        for ev in self.state.evidence_records or []:
+            if ev.evidence_id == clean:
+                return ev.title
+        tmpl = (self.state.monster_templates or {}).get(clean)
+        if tmpl is not None:
+            return tmpl.name
+        if re.fullmatch(r"(?:npc|cmb|char|enc|evi|srch|sec|clk|mon)-[0-9a-f]{6,}", clean, re.IGNORECASE):
+            return ""
+        return clean
 
     def get_current_combatant(self) -> Optional[Combatant]:
         if not self.state.encounter or not self.state.encounter.active:
@@ -1272,6 +1307,7 @@ class GameLogic:
             item = next(i for i in character.inventory if i.name == COINS[coin][0])
             return {'character': character, 'item': item, 'patch': result['patch']}
 
+        normalized_source = self.resolve_display_label(source) if source else ""
         existing = next((entry for entry in character.inventory if entry.name == normalized_name), None)
         previous = existing
         if existing:
@@ -1283,8 +1319,8 @@ class GameLogic:
                 existing.type = item_type
             if notes:
                 existing.notes = notes
-            if source:
-                existing.source = source
+            if normalized_source:
+                existing.source = normalized_source
             if tags:
                 existing.tags = list(dict.fromkeys([*existing.tags, *tags]))
             if attack_bonus is not None:
@@ -1305,7 +1341,7 @@ class GameLogic:
                 is_equipped=is_equipped,
                 type=item_type or "misc",
                 notes=notes,
-                source=source,
+                source=normalized_source,
                 tags=list(tags or []),
                 attack_bonus=attack_bonus,
                 damage_expression=damage_expression,
@@ -1547,11 +1583,13 @@ class GameLogic:
     ) -> Dict[str, Any]:
         normalized_title = title.strip()
         normalized_summary = summary.strip()
+        resolved_source = self.resolve_display_label(source_ref)
+        resolved_location = self.resolve_display_label(location)
         record = EvidenceRecord(
             title=normalized_title,
             summary=normalized_summary,
-            source_ref=source_ref.strip(),
-            location=location.strip(),
+            source_ref=resolved_source,
+            location=resolved_location,
             tags=list(tags or []),
         )
 
@@ -1599,17 +1637,19 @@ class GameLogic:
         if not searcher:
             raise ValueError(f"Character not found for search: {searcher_ref}")
 
+        resolved_target = self.resolve_display_label(target_ref)
+        resolved_location = self.resolve_display_label(location)
         record = SearchRecord(
             searcher_character_id=searcher.character_id,
-            target_ref=target_ref.strip(),
-            location=location.strip(),
+            target_ref=resolved_target,
+            location=resolved_location,
             summary=summary.strip(),
             recovered_items=list(recovered_items or []),
             recovered_evidence_ids=[
                 self._resolve_evidence_ref(
                     evidence_ref,
                     holder_character_id=searcher.character_id,
-                    location=location,
+                    location=resolved_location,
                 )
                 for evidence_ref in (recovered_evidence_ids or [])
             ],
@@ -1617,7 +1657,7 @@ class GameLogic:
         self.state.search_records.append(record)
         self.state.search_records = self.state.search_records[-50:]
         self.append_adventure_log(
-            f"{searcher.name} searched {record.target_ref or 'target'} | {record.summary}"
+            f"{searcher.name} 搜查了 {record.target_ref or record.location or '现场'}：{record.summary}"
         )
         patch = {
             "search_records": [item.model_dump(mode="json") for item in self.state.search_records],

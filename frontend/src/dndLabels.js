@@ -399,9 +399,28 @@ export const CREATOR_STEPS = [
 export const EQUIPMENT_TYPE_LABELS = {
   currency: "货币",
   armor: "防具",
+  shield: "盾牌",
   ammo: "弹药",
+  ammunition: "弹药",
   book: "书籍",
   clothing: "服饰",
+  evidence: "证物",
+  clue: "线索",
+  quest: "任务物品",
+  quest_item: "任务物品",
+  key: "钥匙",
+  document: "文书",
+  note: "字条",
+  letter: "信件",
+  treasure: "财宝",
+  trinket: "饰品",
+  wondrous: "奇物",
+  wondrous_item: "奇物",
+  magic: "魔法物品",
+  magic_item: "魔法物品",
+  kit: "工具包",
+  container: "容器",
+  rations: "口粮",
   focus: "法器",
   gear: "装备",
   misc: "杂项",
@@ -695,7 +714,8 @@ export const localizeName = (entry) => (typeof entry === "string" ? entry : entr
 export const localizeSpellcastingMode = (mode) =>
   mode === "prepared" ? "预备施法" : mode === "known" ? "已知施法" : mode || "未说明";
 export const formatActorLabel = (actor) => (actor.side ? `${actor.name}（${localizeSide(actor.side)}）` : actor.name);
-export const localizeEquipmentType = (type) => EQUIPMENT_TYPE_LABELS[type] || type || "物品";
+export const localizeEquipmentType = (type) =>
+  EQUIPMENT_TYPE_LABELS[type] || EQUIPMENT_TYPE_LABELS[normalizeLookupKey(type)] || type || "物品";
 export const localizeDefeatState = (state) => DEFEAT_STATE_LABELS[state] || state || "正常";
 
 export const formatEquipmentLine = (item) => {

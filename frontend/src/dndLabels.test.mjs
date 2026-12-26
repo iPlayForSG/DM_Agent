@@ -5,6 +5,7 @@ import {
   formatAbilityModifier,
   formatEquipmentLine,
   localizeClassName,
+  localizeEquipmentType,
   localizeSceneText,
   mapMessages,
   resolveStarterPreviewItems,
@@ -63,6 +64,9 @@ test("formatEquipmentLine and resolveStarterPreviewItems preserve currency, weap
     }),
     "数量 25 · 货币",
   );
+  assert.equal(localizeEquipmentType("evidence"), "证物");
+  assert.equal(localizeEquipmentType("Quest-Item"), "任务物品");
+  assert.equal(formatEquipmentLine({ type: "evidence", quantity: 1 }), "证物");
   const resolved = resolveStarterPreviewItems(
     {
       items: [{ name: "法术书" }],

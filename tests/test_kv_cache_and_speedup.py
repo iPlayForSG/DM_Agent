@@ -654,6 +654,33 @@ class KvCacheAndSpeedupTests(unittest.TestCase):
         self.assertTrue(cast_res.ok, cast_res.error)
         self.assertTrue(any("目标不是类人生物" in str(ev.get("summary", "")) for ev in cast_res.payload.get("effect_events", [])))
 
+        # 验证 record_evidence 传入 npc-xxx / loc-xxx 内部 ID 时自动反解为中文显示名，且背包证物类型本地化为“证物”
+        from player_projection import player_payload
+
+        npc_id = reg.payload["actor"]["combatant_id"]
+        ev_res = service.record_evidence(
+            state,
+            title="黑羽剑客透露的劫掠去向",
+            summary="人质被拖入了石渠下水道。",
+            holder_ref=hero.character_id,
+            source_ref=npc_id,
+            location="loc-dock-warehouse",
+            add_to_inventory=True,
+        )
+        self.assertTrue(ev_res.ok, ev_res.error)
+        self.assertEqual(ev_res.payload["source_ref"], "领头的黑羽剑客")
+        self.assertEqual(ev_res.payload["location"], "码头区烛巷旧仓库")
+        updated_hero = state.characters[hero.character_id]
+        inv_item = next(it for it in updated_hero.inventory if it.name == "黑羽剑客透露的劫掠去向")
+        self.assertEqual(inv_item.source, "领头的黑羽剑客")
+        self.assertEqual(service.library.localize_game_terms(inv_item.type), "证物")
+
+        # 读投影兜底：即使旧存档中残留了 npc-xxx，player_payload 也会在输出给前端前自动反解为中文名称
+        legacy_dump = state.model_dump(mode="json")
+        legacy_dump["evidence_records"][0]["source_ref"] = npc_id
+        projected = player_payload(legacy_dump)
+        self.assertEqual(projected["evidence_records"][0]["source_ref"], "领头的黑羽剑客")
+
 
 if __name__ == "__main__":
     unittest.main()

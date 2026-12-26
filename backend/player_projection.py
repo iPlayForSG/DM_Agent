@@ -1,6 +1,73 @@
 """将内部权威记录投影为玩家响应；不改变用于存档和 DM 推理的原始状态。"""
 
 from typing import Any
+import re
+
+_INTERNAL_ID_RE = re.compile(r"^(?:npc|cmb|char|enc|evi|srch|sec|clk|mon)-[0-9a-f]{6,}$", re.IGNORECASE)
+
+
+def _build_state_display_map(state_dict: dict) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for cid, char in (state_dict.get("characters") or {}).items():
+        if isinstance(char, dict) and char.get("name"):
+            mapping[str(cid)] = str(char["name"])
+    for aid, actor in (state_dict.get("scene_actors") or {}).items():
+        if isinstance(actor, dict) and actor.get("name"):
+            mapping[str(aid)] = str(actor["name"])
+    enc = state_dict.get("encounter")
+    if isinstance(enc, dict):
+        for cid, cmb in (enc.get("combatants") or {}).items():
+            if isinstance(cmb, dict) and cmb.get("name"):
+                mapping[str(cid)] = str(cmb["name"])
+    world = state_dict.get("world")
+    if isinstance(world, dict):
+        for eid, entry in (world.get("entries") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            disc = entry.get("discovery")
+            fact = entry.get("fact") if isinstance(entry.get("fact"), dict) else {}
+            if isinstance(disc, dict) and disc.get("title"):
+                mapping[str(eid)] = str(disc["title"])
+            elif fact.get("kind") in {"location", "npc", "faction", "quest", "clue"} and fact.get("title"):
+                mapping[str(eid)] = str(fact["title"])
+            elif fact.get("kind") in {"secret", "clock"}:
+                mapping[str(eid)] = ""
+    for ev in state_dict.get("evidence_records") or []:
+        if isinstance(ev, dict) and ev.get("evidence_id") and ev.get("title"):
+            mapping[str(ev["evidence_id"])] = str(ev["title"])
+    return mapping
+
+
+def _sanitize_ref_label(raw: Any, mapping: dict[str, str]) -> Any:
+    if not isinstance(raw, str):
+        return raw
+    clean = raw.strip()
+    if not clean:
+        return clean
+    if clean in mapping:
+        return mapping[clean]
+    if _INTERNAL_ID_RE.match(clean):
+        return ""
+    return raw
+
+
+def _sanitize_public_game_state(public: dict, raw_state: dict) -> None:
+    mapping = _build_state_display_map(raw_state)
+    for ev in public.get("evidence_records") or []:
+        if isinstance(ev, dict):
+            ev["source_ref"] = _sanitize_ref_label(ev.get("source_ref"), mapping)
+            ev["location"] = _sanitize_ref_label(ev.get("location"), mapping)
+    for sr in public.get("search_records") or []:
+        if isinstance(sr, dict):
+            sr["target_ref"] = _sanitize_ref_label(sr.get("target_ref"), mapping)
+            sr["location"] = _sanitize_ref_label(sr.get("location"), mapping)
+    chars = public.get("characters")
+    if isinstance(chars, dict):
+        for char in chars.values():
+            if isinstance(char, dict):
+                for inv in char.get("inventory") or []:
+                    if isinstance(inv, dict) and "source" in inv:
+                        inv["source"] = _sanitize_ref_label(inv.get("source"), mapping)
 
 from fastapi.responses import JSONResponse
 from models import RollRecord
@@ -50,6 +117,8 @@ def player_payload(value: Any) -> Any:
                     ]
                 elif (result := project(child, key)) is not omitted:
                     public[key] = result
+            if field == "game_state" or ("game_id" in item and "campaign" in item):
+                _sanitize_public_game_state(public, item)
             return public
         if isinstance(item, list):
             return [result for child in item if (result := project(child)) is not omitted]
