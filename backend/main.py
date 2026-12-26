@@ -1314,6 +1314,31 @@ async def select_llm_config(req: LLMProfileSelectRequest):
     return {"status": "selected", "llm": payload}
 
 
+def _delete_llm_profile_payload(profile_id: str) -> Dict[str, Any]:
+    try:
+        payload = agent.delete_llm_profile(profile_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"删除模型档案失败：{exc}") from exc
+    return {"status": "deleted", "deleted_profile_id": profile_id, "llm": payload}
+
+
+@app.post("/api/v1/llm/config/delete")
+async def delete_llm_config(req: LLMProfileSelectRequest):
+    return _delete_llm_profile_payload(req.profile_id)
+
+
+@app.delete("/api/v1/llm/profiles/{profile_id}")
+async def delete_llm_profile_by_id(profile_id: str):
+    return _delete_llm_profile_payload(profile_id)
+
+
+@app.post("/api/v1/llm/profiles/{profile_id}/delete")
+async def delete_llm_profile_post(profile_id: str):
+    return _delete_llm_profile_payload(profile_id)
+
+
 @app.get("/api/v1/config")
 async def get_config():
     return {

@@ -140,6 +140,118 @@ class LLMProfileTests(unittest.TestCase):
                 persist=False,
             )
 
+    def test_deleting_inactive_profile_keeps_active_engine_untouched(self) -> None:
+        agent = profile_agent()
+        sentinel_engine = object()
+        agent.dm_engine = sentinel_engine
+        agent.llm_profiles.append({
+            "profile_id": "outdated-api",
+            "label": "gpt-5.5 @ 1.14.180.235:8088",
+            "provider": "openai-compatible",
+            "model_name": "gpt-5.5",
+            "reasoning_effort": "",
+            "raw_base_url": "http://1.14.180.235:8088/v1",
+            "api_key": "stale",
+            "cli_command": "",
+            "cli_timeout_s": 300,
+        })
+
+        payload = agent.delete_llm_profile("outdated-api", persist=False)
+
+        self.assertEqual(payload["active_profile_id"], "api-profile")
+        self.assertEqual([item["profile_id"] for item in payload["profiles"]], ["api-profile"])
+        self.assertIs(agent.dm_engine, sentinel_engine)
+
+    def test_deleting_active_profile_switches_to_remaining_profile_and_persists(self) -> None:
+        import tempfile
+
+        agent = profile_agent()
+        agent._create_dm_engine = lambda: _Runner()
+        agent.llm_profiles.append({
+            "profile_id": "agy-hydrogen",
+            "label": "Antigravity · Gemini 4 Hydrogen",
+            "provider": "antigravity-cli",
+            "model_name": "gemini-4-hydrogen",
+            "reasoning_effort": "high",
+            "raw_base_url": "",
+            "api_key": "",
+            "cli_command": "agy",
+            "cli_timeout_s": 300,
+        })
+
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False, encoding="utf-8") as tmp:
+            temp_env_path = tmp.name
+        try:
+            with patch("agent.env_path", temp_env_path):
+                payload = agent.delete_llm_profile("api-profile", persist=True)
+            self.assertEqual(payload["active_profile_id"], "agy-hydrogen")
+            self.assertEqual(payload["provider"], "antigravity-cli")
+            self.assertEqual(payload["model_name"], "gemini-4-hydrogen")
+            self.assertEqual([item["profile_id"] for item in payload["profiles"]], ["agy-hydrogen"])
+            with open(temp_env_path, "r", encoding="utf-8") as handle:
+                persisted_text = handle.read()
+            self.assertIn("LLM_ACTIVE_PROFILE_ID=agy-hydrogen", persisted_text)
+        finally:
+            if os.path.exists(temp_env_path):
+                os.remove(temp_env_path)
+
+    def test_deleting_sole_remaining_profile_is_rejected(self) -> None:
+        agent = profile_agent()
+        with self.assertRaisesRegex(ValueError, "至少需要保留一个模型档案"):
+            agent.delete_llm_profile("api-profile", persist=False)
+
+    def test_deleting_missing_profile_is_rejected(self) -> None:
+        agent = profile_agent()
+        with self.assertRaisesRegex(ValueError, "未找到要删除的模型档案"):
+            agent.delete_llm_profile("non-existent", persist=False)
+
+    def test_delete_profile_http_handlers_support_post_and_delete_routes(self) -> None:
+        import asyncio
+        from fastapi import HTTPException
+        import main
+
+        stub_agent = profile_agent()
+        stub_agent.llm_profiles.append({
+            "profile_id": "stale-1",
+            "label": "Old Stale Profile",
+            "provider": "openai-compatible",
+            "model_name": "gpt-4",
+            "reasoning_effort": "",
+            "raw_base_url": "https://old.example.test/v1",
+            "api_key": "secret",
+            "cli_command": "",
+            "cli_timeout_s": 300,
+        })
+        stub_agent.llm_profiles.append({
+            "profile_id": "stale-2",
+            "label": "Old Stale Profile 2",
+            "provider": "codex-cli",
+            "model_name": DEFAULT_CODEX_MODEL,
+            "reasoning_effort": DEFAULT_CODEX_REASONING_EFFORT,
+            "raw_base_url": "",
+            "api_key": "",
+            "cli_command": "codex",
+            "cli_timeout_s": 300,
+        })
+
+        orig_delete = stub_agent.delete_llm_profile
+        stub_agent.delete_llm_profile = lambda pid, persist=False: orig_delete(pid, persist=False)
+
+        with patch.object(main, "agent", stub_agent):
+            res1 = asyncio.run(main.delete_llm_profile_post("stale-1"))
+            self.assertEqual(res1["status"], "deleted")
+            self.assertEqual(res1["deleted_profile_id"], "stale-1")
+            self.assertEqual(len(res1["llm"]["profiles"]), 2)
+
+            res2 = asyncio.run(main.delete_llm_profile_by_id("stale-2"))
+            self.assertEqual(res2["status"], "deleted")
+            self.assertEqual([p["profile_id"] for p in res2["llm"]["profiles"]], ["api-profile"])
+
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(main.delete_llm_config(main.LLMProfileSelectRequest(profile_id="api-profile")))
+            self.assertEqual(ctx.exception.status_code, 400)
+            self.assertIn("至少需要保留一个模型档案", ctx.exception.detail)
+
 
 if __name__ == "__main__":
     unittest.main()

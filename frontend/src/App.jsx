@@ -27,6 +27,7 @@ import {
   TimelinePanel,
 } from "./components/SessionPanels";
 import EquipmentShopWorkbench, { ChoiceButton, SpellChoiceButton } from "./components/ShopCarousel";
+import ModelSettingsPanel from "./components/ModelSettingsPanel";
 import {
   computeSkillModifier,
   getAbilityTooltip,
@@ -46,24 +47,19 @@ import {
   CUSTOM_OPENING_ADVENTURE_ID,
   ANTIGRAVITY_DEFAULT_MODEL,
   ANTIGRAVITY_DEFAULT_REASONING_EFFORT,
-  ANTIGRAVITY_MODEL_PRESETS,
-  ANTIGRAVITY_REASONING_EFFORTS,
   ATTACK_RESOLUTION_OPTIONS,
   CLASS_RECOMMENDED_STAT_ORDER,
   CODEX_DEFAULT_MODEL,
   CODEX_DEFAULT_REASONING_EFFORT,
-  CODEX_REASONING_EFFORTS,
   CREATOR_STEPS,
   DEFAULT_CLI_COMMANDS,
   DEFAULT_STATS,
-  DIRECT_API_PRESETS,
   EMPTY_ACTIONS,
   EMPTY_CHAR,
   EMPTY_ENCOUNTER_DRAFT,
   EMPTY_LLM_DRAFT,
   EMPTY_MON,
   EMPTY_PENDING_ITEM,
-  MODEL_PROVIDER_LABELS,
   POINT_BUY_COSTS,
   SHOW_DM_CONTROLS_IN_PLAYER_SESSION,
   SHOW_DM_ENCOUNTER_TEMPLATE_TOOLS,
@@ -118,6 +114,7 @@ import {
   projectMessagesWithInFlightTurn,
 } from "./inFlightTurnUi";
 import { mergeRollRecords } from "./rollUi";
+import { buildNewProfileDraft, draftFromProfile } from "./modelProfileUi";
 import {
   addEncounterEnemy,
   advanceTurn,
@@ -129,6 +126,7 @@ import {
   deleteGame,
   deleteGameMessage,
   deleteGames,
+  deleteModelConfig,
   endEncounter,
   generateAbilityScores,
   loadActionOptions,
@@ -661,11 +659,11 @@ export default function App() {
     ? "读取中"
     : llmHealth?.ready
       ? llmConfig?.provider === "openai-compatible"
-        ? "可用"
-        : "CLI 已安装"
+        ? "接口可用"
+        : "CLI 就绪"
       : llmConfig?.configured
-        ? "连接失败"
-        : "未完整配置";
+        ? "连接异常"
+        : "待补全配置";
   const llmAuthorizationFailed = Number(llmHealth?.status_code) === 401;
 
   useEffect(() => {
@@ -742,15 +740,15 @@ export default function App() {
     }
   }
 
-  async function saveLlmConfig(event) {
-    event.preventDefault();
+  async function saveLlmConfig(event, { activate = true } = {}) {
+    event?.preventDefault?.();
     const profileLabel = llmDraft.profile_label.trim();
     const provider = llmDraft.provider || "openai-compatible";
     const modelName = llmDraft.model_name.trim();
     const baseUrl = llmDraft.base_url.trim();
-    if (!profileLabel) return setLlmStatusMessage("请填写条目名称。");
-    if (provider === "openai-compatible" && !modelName) return setLlmStatusMessage("请填写模型名称。");
-    if (provider === "openai-compatible" && !baseUrl) return setLlmStatusMessage("请填写 Base URL。");
+    if (!profileLabel) return setLlmStatusMessage("请先填写档案名称。");
+    if (provider === "openai-compatible" && !modelName) return setLlmStatusMessage("请填写模型 ID。");
+    if (provider === "openai-compatible" && !baseUrl) return setLlmStatusMessage("请填写接口地址（Base URL）。");
 
     setIsLlmSaving(true);
     setLlmStatusMessage("");
@@ -765,21 +763,37 @@ export default function App() {
         base_url: baseUrl,
         cli_command: llmDraft.cli_command.trim(),
         cli_timeout_s: Number(llmDraft.cli_timeout_s) || 300,
-        activate: true,
+        activate: Boolean(activate),
       };
       const nextKey = llmDraft.api_key.trim();
       if (nextKey) payload.api_key = nextKey;
       const result = await updateModelConfig(payload);
-      applyLlmConfig(result.llm || result);
-      const health = await loadModelHealth();
-      setLlmHealth(health);
-      setLlmStatusMessage(
-        health.ready
-          ? provider === "openai-compatible"
-            ? "模型档案已保存并启用，连接验证成功。"
-            : "模型档案已保存并启用，CLI 安装检查成功；登录态将在首次调用时验证。"
-          : `模型档案已保存，但${formatLlmHealthMessage(health)}`,
-      );
+      const nextLlm = result.llm || result;
+
+      if (activate) {
+        applyLlmConfig(nextLlm);
+        const health = await loadModelHealth();
+        setLlmHealth(health);
+        setLlmStatusMessage(
+          health.ready
+            ? provider === "openai-compatible"
+              ? `档案「${profileLabel}」已保存并启用，接口连接正常。`
+              : `档案「${profileLabel}」已保存并启用，本机 CLI 已就绪。`
+            : `档案「${profileLabel}」已保存，但${formatLlmHealthMessage(health)}`,
+        );
+      } else {
+        setLlmConfig(nextLlm);
+        const savedProfile =
+          (nextLlm.profiles || []).find(
+            (item) =>
+              (llmDraft.profile_id && item.profile_id === llmDraft.profile_id) ||
+              item.label === profileLabel,
+          ) || null;
+        if (savedProfile) {
+          setLlmDraft(draftFromProfile(savedProfile));
+        }
+        setLlmStatusMessage(`档案「${profileLabel}」已保存为备用档案，当前启用模型保持不变。`);
+      }
     } catch (err) {
       setLlmStatusMessage(err.message || "保存模型配置失败。");
     } finally {
@@ -794,15 +808,19 @@ export default function App() {
     setError("");
     try {
       const result = await selectModelConfig(profileId);
-      applyLlmConfig(result.llm || result);
+      const nextLlm = result.llm || result;
+      applyLlmConfig(nextLlm);
+      const switched =
+        (nextLlm.profiles || []).find((item) => item.profile_id === nextLlm.active_profile_id) || null;
       const health = await loadModelHealth();
       setLlmHealth(health);
+      const switchedTitle = switched?.label ? `「${switched.label}」` : "所选模型档案";
       setLlmStatusMessage(
         health.ready
           ? health.provider === "openai-compatible"
-            ? "模型档案已切换，连接验证成功。"
-            : "模型档案已切换，CLI 安装检查成功；登录态将在首次调用时验证。"
-          : `模型档案已切换，但${formatLlmHealthMessage(health)}`,
+            ? `已启用${switchedTitle}，接口连接正常。`
+            : `已启用${switchedTitle}，本机 CLI 已就绪。`
+          : `已切换至${switchedTitle}，但${formatLlmHealthMessage(health)}`,
       );
     } catch (err) {
       setLlmStatusMessage(err.message || "切换模型档案失败。");
@@ -811,10 +829,75 @@ export default function App() {
     }
   }
 
-  function beginNewLlmProfile() {
-    setLlmDraft({ ...EMPTY_LLM_DRAFT });
-    setLlmStatusMessage("正在创建新模型档案。");
+  async function probeCurrentLlmHealth() {
+    if (isLlmSaving) return;
+    setIsLlmSaving(true);
+    setLlmStatusMessage("");
+    try {
+      const health = await loadModelHealth();
+      setLlmHealth(health);
+      setLlmStatusMessage(
+        health.ready
+          ? health.provider === "openai-compatible"
+            ? "连接检测通过：当前模型接口响应正常。"
+            : "连接检测通过：本机 CLI 命令可正常启动。"
+          : formatLlmHealthMessage(health),
+      );
+    } catch (err) {
+      setLlmStatusMessage(err.message || "连接检测失败。");
+    } finally {
+      setIsLlmSaving(false);
+    }
+  }
+
+  function editLlmProfile(profile) {
+    if (!profile) return;
+    setLlmDraft(draftFromProfile(profile));
+    setLlmStatusMessage("");
     setIsModelPanelOpen(true);
+  }
+
+  function beginNewLlmProfile() {
+    setLlmDraft(buildNewProfileDraft(llmConfig?.provider || "antigravity-cli"));
+    setLlmStatusMessage("");
+    setIsModelPanelOpen(true);
+  }
+
+  async function removeLlmProfile(profile) {
+    if (!profile?.profile_id || isLlmSaving) return false;
+    setIsLlmSaving(true);
+    setLlmStatusMessage("");
+    setError("");
+    try {
+      const wasActive = Boolean(profile.active || profile.profile_id === llmConfig?.active_profile_id);
+      const wasEditingTarget = llmDraft.profile_id === profile.profile_id;
+      const result = await deleteModelConfig(profile.profile_id);
+      const nextLlm = result.llm || result;
+      if (wasActive || wasEditingTarget) {
+        applyLlmConfig(nextLlm);
+      } else {
+        setLlmConfig(nextLlm);
+      }
+      if (wasActive) {
+        const health = await loadModelHealth();
+        setLlmHealth(health);
+        const fallbackProfile =
+          (nextLlm.profiles || []).find((item) => item.profile_id === nextLlm.active_profile_id) || null;
+        setLlmStatusMessage(
+          fallbackProfile
+            ? `已删除「${profile.label}」，并自动切换至「${fallbackProfile.label}」。`
+            : `已删除档案「${profile.label}」。`,
+        );
+      } else {
+        setLlmStatusMessage(`已删除档案「${profile.label}」。`);
+      }
+      return true;
+    } catch (err) {
+      setLlmStatusMessage(err.message || "删除模型档案失败。");
+      return false;
+    } finally {
+      setIsLlmSaving(false);
+    }
   }
 
   async function openCreator() {
@@ -2837,313 +2920,27 @@ export default function App() {
               </div>
             </section>
 
-            <section className="lobby-panel model-settings-panel" aria-label="模型配置">
-              <div className="panel-heading panel-heading-actions model-bar-header">
-                <div className="model-bar-title">
-                  <span className="model-bar-icon">
-                    <IconEngine size={18} />
-                  </span>
-                  <div>
-                    <h3>模型设置</h3>
-                    <p className="info-text">
-                      选择或保存本地模型档案，后续回合会使用当前启用的档案。
-                    </p>
-                  </div>
-                </div>
-                <div className="panel-actions">
-                  <span className={`connection-badge ${modelReady ? "is-ready" : "is-warn"}`}>
-                    <span className="status-dot" />
-                    {llmConnectionLabel}
-                  </span>
-                  <span className="profile-badge">
-                    {isLobbyLoading ? "正在加载模型档案" : activeLlmProfile?.label || "无当前档案"}
-                  </span>
-                  <button
-                    type="button"
-                    className="mini-action"
-                    aria-expanded={shouldExpandModelPanel}
-                    onClick={() => setIsModelPanelOpen((open) => !open)}
-                  >
-                    {shouldExpandModelPanel ? "收起配置" : "展开配置"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="model-profile-selector">
-                <div className="form-group">
-                  <label>选择模型档案</label>
-                  <select
-                    value={llmDraft.profile_id || ""}
-                    onChange={(e) => {
-                      if (e.target.value === "__new__") beginNewLlmProfile();
-                      else chooseLlmProfile(e.target.value);
-                    }}
-                    disabled={isLlmSaving}
-                  >
-                    <option value="" disabled>
-                      {llmProfiles.length === 0 ? "暂无已保存档案" : "选择一个模型档案"}
-                    </option>
-                    {llmProfiles.map((profile) => (
-                      <option key={profile.profile_id} value={profile.profile_id}>
-                        {profile.label}
-                        {profile.active ? "（当前）" : ""}
-                        {profile.provider === "openai-compatible" && !profile.api_key_configured
-                          ? " · 未保存密钥"
-                          : ""}
-                      </option>
-                    ))}
-                    <option value="__new__">新建模型档案...</option>
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={beginNewLlmProfile}
-                  disabled={isLlmSaving}
-                >
-                  新建档案
-                </button>
-              </div>
-
-              <div className={`model-workbench-collapse ${shouldExpandModelPanel ? "is-open" : ""}`}>
-                <form className="model-settings-form" onSubmit={saveLlmConfig}>
-                  <div className="model-settings-grid">
-                    <div className="form-group">
-                      <label>条目名称</label>
-                      <input
-                        value={llmDraft.profile_label}
-                        onChange={(e) => setLlmDraft((prev) => ({ ...prev, profile_label: e.target.value }))}
-                        placeholder="例如：DeepSeek 主账号"
-                        disabled={isLlmSaving}
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label>接入方式</label>
-                      <select
-                        value={llmDraft.provider}
-                        onChange={(e) =>
-                          setLlmDraft((prev) => {
-                            const provider = e.target.value;
-                            return {
-                              ...prev,
-                              provider,
-                              profile_label:
-                                !prev.profile_label && provider === "antigravity-cli"
-                                  ? "Google AI Plan · Gemini 4 Neon"
-                                  : prev.profile_label,
-                              model_name:
-                                provider === "codex-cli"
-                                  ? CODEX_DEFAULT_MODEL
-                                  : provider === "antigravity-cli"
-                                    ? ANTIGRAVITY_DEFAULT_MODEL
-                                    : "",
-                              reasoning_effort:
-                                provider === "codex-cli"
-                                  ? CODEX_DEFAULT_REASONING_EFFORT
-                                  : provider === "antigravity-cli"
-                                    ? ANTIGRAVITY_DEFAULT_REASONING_EFFORT
-                                    : "",
-                              cli_command: DEFAULT_CLI_COMMANDS[provider] || "",
-                            };
-                          })
-                        }
-                        disabled={isLlmSaving}
-                      >
-                        {Object.entries(MODEL_PROVIDER_LABELS).map(([value, label]) => (
-                          <option key={value} value={value}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {llmDraft.provider === "openai-compatible" && (
-                      <div className="form-group api-preset-group">
-                        <label>常用直连 API 快捷预设</label>
-                        <div className="api-preset-bar">
-                          {DIRECT_API_PRESETS.map((preset) => {
-                            const isActivePreset =
-                              llmDraft.base_url.trim().replace(/\/+$/, "") === preset.base_url.replace(/\/+$/, "");
-                            return (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                className={`api-preset-pill ${isActivePreset ? "active" : ""}`}
-                                disabled={isLlmSaving}
-                                onClick={() =>
-                                  setLlmDraft((prev) => {
-                                    const knownPresetLabels = new Set(DIRECT_API_PRESETS.map((p) => p.label));
-                                    const nextLabel =
-                                      !prev.profile_label || knownPresetLabels.has(prev.profile_label)
-                                        ? preset.label
-                                        : prev.profile_label;
-                                    return {
-                                      ...prev,
-                                      profile_label: nextLabel,
-                                      base_url: preset.base_url,
-                                      model_name: preset.model_name,
-                                      api_key: preset.requires_key ? prev.api_key : "",
-                                    };
-                                  })
-                                }
-                              >
-                                {preset.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                    {llmDraft.provider === "antigravity-cli" && (
-                      <div className="form-group api-preset-group">
-                        <label>Google AI Plan 模型快捷预设（agy acp）</label>
-                        <div className="api-preset-bar">
-                          {ANTIGRAVITY_MODEL_PRESETS.map((preset) => {
-                            const isActivePreset = llmDraft.model_name.trim() === preset.id;
-                            return (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                className={`api-preset-pill ${isActivePreset ? "active" : ""}`}
-                                disabled={isLlmSaving}
-                                onClick={() =>
-                                  setLlmDraft((prev) => {
-                                    const knownAgyLabels = new Set([
-                                      "Google AI Plan · Gemini 4 Neon",
-                                      ...ANTIGRAVITY_MODEL_PRESETS.map((p) => `Antigravity · ${p.label}`),
-                                    ]);
-                                    const nextLabel =
-                                      !prev.profile_label || knownAgyLabels.has(prev.profile_label)
-                                        ? `Antigravity · ${preset.label}`
-                                        : prev.profile_label;
-                                    return {
-                                      ...prev,
-                                      profile_label: nextLabel,
-                                      model_name: preset.id,
-                                      reasoning_effort: preset.effort || prev.reasoning_effort || ANTIGRAVITY_DEFAULT_REASONING_EFFORT,
-                                    };
-                                  })
-                                }
-                              >
-                                {preset.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                    <div className="form-group">
-                      <label>模型名称</label>
-                      <input
-                        value={llmDraft.model_name}
-                        onChange={(e) => setLlmDraft((prev) => ({ ...prev, model_name: e.target.value }))}
-                        placeholder={
-                          llmDraft.provider === "openai-compatible"
-                            ? "deepseek-chat / gpt-5.4 / gemini-2.5-pro"
-                            : llmDraft.provider === "codex-cli"
-                              ? CODEX_DEFAULT_MODEL
-                              : llmDraft.provider === "antigravity-cli"
-                                ? ANTIGRAVITY_DEFAULT_MODEL
-                                : llmDraft.provider === "opencode-cli"
-                                  ? "如 openai/gpt-5 或留空使用默认"
-                                  : "可留空，使用 CLI 默认模型"
-                        }
-                        disabled={isLlmSaving}
-                      />
-                    </div>
-                    {llmDraft.provider === "openai-compatible" ? (
-                      <>
-                        <div className="form-group">
-                          <label>Base URL</label>
-                          <input
-                            value={llmDraft.base_url}
-                            onChange={(e) => setLlmDraft((prev) => ({ ...prev, base_url: e.target.value }))}
-                            placeholder="https://api.deepseek.com/v1"
-                            disabled={isLlmSaving}
-                          />
-                        </div>
-                        <div className="form-group">
-                          <label>API Key</label>
-                          <input
-                            type="password"
-                            value={llmDraft.api_key}
-                            onChange={(e) => setLlmDraft((prev) => ({ ...prev, api_key: e.target.value }))}
-                            placeholder={
-                              editingLlmProfile?.api_key_configured
-                                ? "留空保持该档案密钥"
-                                : /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(llmDraft.base_url || "")
-                                  ? "本地 Ollama/vLLM 可留空"
-                                  : "填写 API Key"
-                            }
-                            autoComplete="new-password"
-                            disabled={isLlmSaving}
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="form-group">
-                          <label>CLI 命令</label>
-                          <input
-                            value={llmDraft.cli_command}
-                            onChange={(e) => setLlmDraft((prev) => ({ ...prev, cli_command: e.target.value }))}
-                            placeholder={DEFAULT_CLI_COMMANDS[llmDraft.provider] || "codex"}
-                            disabled={isLlmSaving}
-                          />
-                        </div>
-                        <div className="form-group">
-                          <label>每轮处理超时（秒）</label>
-                          <input
-                            type="number"
-                            min="10"
-                            max="1800"
-                            value={llmDraft.cli_timeout_s}
-                            onChange={(e) => setLlmDraft((prev) => ({ ...prev, cli_timeout_s: e.target.value }))}
-                            disabled={isLlmSaving}
-                          />
-                        </div>
-                        {(llmDraft.provider === "codex-cli" || llmDraft.provider === "antigravity-cli") && (
-                          <div className="form-group">
-                            <label>推理强度</label>
-                            <select
-                              value={llmDraft.reasoning_effort}
-                              onChange={(e) =>
-                                setLlmDraft((prev) => ({ ...prev, reasoning_effort: e.target.value }))
-                              }
-                              disabled={isLlmSaving}
-                            >
-                              {(llmDraft.provider === "antigravity-cli"
-                                ? ANTIGRAVITY_REASONING_EFFORTS
-                                : CODEX_REASONING_EFFORTS
-                              ).map((effort) => (
-                                <option key={effort} value={effort}>
-                                  {effort}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  <div className="model-settings-footer">
-                    <p className="info-text">
-                      {llmStatusMessage ||
-                        llmHealthMessage ||
-                        (llmDraft.provider === "openai-compatible"
-                          ? "直连 API 支持原生 Tool Calling 与最低延迟流式输出；本地 Ollama/vLLM 可留空 API Key。"
-                          : llmDraft.provider === "codex-cli"
-                            ? "Codex CLI 已启用热驻留 app-server 加速，默认 gpt-5.6-terra / high；仅复用本机订阅登录态并隔离只读运行。"
-                            : llmDraft.provider === "antigravity-cli"
-                              ? "Antigravity CLI 已启用 Paseo 同款热驻留 agy acp 传输加速，直接复用本机 Google AI Plan 登录态（Neon / Carbon / Hydrogen 等），全程只读沙箱与空 MCP 隔离。"
-                              : `${MODEL_PROVIDER_LABELS[llmDraft.provider] || "CLI"} 仅复用本机登录态，并在隔离临时只读目录中运行。`)}
-                    </p>
-                    <button type="submit" className="btn-primary" disabled={isLlmSaving}>
-                      {isLlmSaving ? "保存中..." : "保存并启用"}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </section>
+            <ModelSettingsPanel
+              isLobbyLoading={isLobbyLoading}
+              modelReady={modelReady}
+              llmConnectionLabel={llmConnectionLabel}
+              llmProfiles={llmProfiles}
+              activeLlmProfile={activeLlmProfile}
+              editingLlmProfile={editingLlmProfile}
+              llmDraft={llmDraft}
+              setLlmDraft={setLlmDraft}
+              isLlmSaving={isLlmSaving}
+              shouldExpandModelPanel={shouldExpandModelPanel}
+              setIsModelPanelOpen={setIsModelPanelOpen}
+              llmStatusMessage={llmStatusMessage}
+              llmHealthMessage={llmHealthMessage}
+              onSelectProfile={chooseLlmProfile}
+              onEditProfile={editLlmProfile}
+              onBeginNewProfile={beginNewLlmProfile}
+              onDeleteProfile={removeLlmProfile}
+              onSaveConfig={saveLlmConfig}
+              onProbeHealth={probeCurrentLlmHealth}
+            />
 
             <section className="lobby-grid">
               <div className="lobby-panel">

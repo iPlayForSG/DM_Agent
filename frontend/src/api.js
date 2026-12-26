@@ -283,6 +283,12 @@ export async function selectModelConfig(profileId) {
   });
 }
 
+export async function deleteModelConfig(profileId) {
+  return request(`/llm/profiles/${encodeURIComponent(profileId)}/delete`, {
+    method: "POST",
+  });
+}
+
 export async function selectAdventure(gameId, adventureId, options = {}) {
   return request(`/games/${encodeURIComponent(gameId)}/select-adventure`, {
     method: "POST",

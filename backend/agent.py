@@ -551,8 +551,54 @@ class DMAgent:
         normalized_profile_id = self._validate_env_value("profile_id", profile_id)
         profile = self._find_llm_profile(normalized_profile_id)
         if not profile:
-            raise ValueError("Model profile was not found.")
+            raise ValueError("未找到对应的模型档案。")
         return self._activate_llm_profile(profile, persist=persist)
+
+    def delete_llm_profile(self, profile_id: str, persist: bool = True) -> Dict[str, Any]:
+        normalized_profile_id = self._validate_env_value("profile_id", profile_id)
+        target = self._find_llm_profile(normalized_profile_id)
+        if not target:
+            raise ValueError("未找到要删除的模型档案。")
+        if len(self.llm_profiles) <= 1:
+            raise ValueError("至少需要保留一个模型档案；可直接修改当前档案，或先新建档案再删除旧档案。")
+
+        was_active = normalized_profile_id == self.active_profile_id
+        remaining_profiles = [
+            profile
+            for profile in self.llm_profiles
+            if profile.get("profile_id") != normalized_profile_id
+        ]
+        self.llm_profiles = remaining_profiles
+
+        if was_active:
+            for candidate in remaining_profiles:
+                try:
+                    return self._activate_llm_profile(candidate, persist=persist)
+                except ValueError:
+                    continue
+
+            fallback = remaining_profiles[0]
+            provider = self._validate_provider(fallback.get("provider", OPENAI_COMPATIBLE_PROVIDER))
+            raw_base_url = fallback.get("raw_base_url", "")
+            self.close()
+            self.active_profile_id = fallback.get("profile_id", "")
+            self.model_provider = provider
+            self.api_key = fallback.get("api_key", "")
+            self.raw_base_url = raw_base_url
+            self.base_url = normalize_openai_base_url(raw_base_url)
+            self.model_name = fallback.get("model_name", "") or default_model_name(provider)
+            self.reasoning_effort = self._validate_reasoning_effort(
+                provider,
+                fallback.get("reasoning_effort", ""),
+            )
+            self.cli_command = fallback.get("cli_command", "") or default_cli_command(provider)
+            self.cli_timeout_s = self._parse_cli_timeout(fallback.get("cli_timeout_s", 300))
+            self._apply_llm_environment()
+            self.dm_engine = self._create_dm_engine()
+
+        if persist:
+            self._persist_current_llm_config()
+        return self.llm_runtime_payload()
 
     def upsert_llm_profile(
         self,
