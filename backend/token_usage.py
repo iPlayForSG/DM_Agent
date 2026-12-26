@@ -316,9 +316,10 @@ def normalize_single_call_usage(
     inp = raw_input or 0
     out = raw_output or 0
 
-    # Reconcile additive schemas (Anthropic raw JSON & OpenCode raw step_finish) where `input_tokens`/`input` excludes cache_read
-    if has_anthropic_cache_keys and "prompt_tokens" not in merged:
-        # Check if LangChain already summed them into `input_tokens` (e.g. if `total_tokens == inp + out` and `inp >= cached_read + cache_write`)
+    # Reconcile additive schemas (Anthropic raw JSON, Antigravity ACP raw usage, & OpenCode raw step_finish)
+    # where `input_tokens`/`inputTokens`/`input` reports uncached input tokens separately from `cachedReadTokens`.
+    has_agy_additive_cache = ("cachedReadTokens" in merged or "cachedWriteTokens" in merged)
+    if (has_anthropic_cache_keys or has_agy_additive_cache) and "prompt_tokens" not in merged:
         if raw_total is None or raw_total >= inp + cached_read + cache_write + out:
             inp = inp + cached_read + cache_write
         elif inp < cached_read:

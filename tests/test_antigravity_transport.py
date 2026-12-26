@@ -198,12 +198,11 @@ class AntigravityTransportTests(unittest.TestCase):
         methods = [r.get("method") for r in fake_proc.requests if "method" in r]
         self.assertEqual(
             methods,
-            ["initialize", "session/new", "session/set_mode", "session/set_model", "session/prompt", "session/close"],
+            ["initialize", "session/new", "session/set_model", "session/prompt", "session/close"],
         )
         new_req = next(r for r in fake_proc.requests if r.get("method") == "session/new")
         self.assertEqual(new_req["params"]["mcpServers"], [])
-        mode_req = next(r for r in fake_proc.requests if r.get("method") == "session/set_mode")
-        self.assertEqual(mode_req["params"]["modeId"], "plan")
+        self.assertFalse(any(r.get("method") == "session/set_mode" for r in fake_proc.requests))
         model_req = next(r for r in fake_proc.requests if r.get("method") == "session/set_model")
         self.assertEqual(model_req["params"]["modelId"], "gemini-4-carbon-high")
         clean_mock.assert_called_once()

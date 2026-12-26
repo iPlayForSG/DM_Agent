@@ -77,7 +77,7 @@ except Exception:  # pragma: no cover
 
 
 PROMPT_CONTEXT_MAX_CHARS = 4200
-MAX_TOOL_STEPS = 10
+MAX_TOOL_STEPS = 18
 MAX_SAFE_BATCH_SIZE = 6
 MAX_SIMULTANEOUS_CHECKS = 3
 CANCEL_INPUTS = {"取消", "算了", "暂不决定", "cancel"}

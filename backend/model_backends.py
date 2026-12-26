@@ -432,6 +432,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
 
         tools = list(kwargs.get("tools") or [])
         prompt = self._build_prompt(messages, tools, kwargs.get("tool_choice"))
+        turn_envelope = self._build_turn_envelope(messages, tools, kwargs.get("tool_choice"))
         final_agent_text = ""
         streamed_structured_text = ""
         streamed_content = ""
@@ -439,7 +440,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
         turn_usage: Dict[str, Any] = {}
         fatal_error = ""
 
-        for event in self._iter_antigravity_json_events(executable, prompt):
+        for event in self._iter_antigravity_json_events(executable, prompt, turn_envelope=turn_envelope):
             event_type = str(event.get("type") or "")
             if event_type == "error":
                 fatal_error = str(event.get("message") or "antigravity-cli event stream failed")
@@ -486,7 +487,13 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 message=AIMessageChunk(content="", tool_call_chunks=tool_call_chunks, **usage_kwargs)
             )
 
-    def _iter_antigravity_json_events(self, executable: str, prompt: str) -> Iterator[Dict[str, Any]]:
+    def _iter_antigravity_json_events(
+        self,
+        executable: str,
+        prompt: str,
+        *,
+        turn_envelope: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[Dict[str, Any]]:
         from antigravity_transport import stream_antigravity_events
         from codex_transport import TransientModelConnectionError
 
@@ -502,6 +509,7 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 effort=self.reasoning_effort,
                 timeout_s=remaining_turn_seconds(self.timeout_s),
                 reuse_session=reuse,
+                turn_envelope=turn_envelope,
             )
         except TransientModelConnectionError:
             raise
@@ -852,7 +860,10 @@ class CodingAgentCLIChatModel(BaseChatModel):
         return detail
 
     @staticmethod
-    def _build_prompt(messages: Sequence[BaseMessage], tools: List[Dict[str, Any]], tool_choice: Any) -> str:
+    def _serialize_transcript_and_tools(
+        messages: Sequence[BaseMessage],
+        tools: List[Dict[str, Any]],
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         transcript = []
         for message in messages:
             entry: Dict[str, Any] = {
@@ -872,6 +883,25 @@ class CodingAgentCLIChatModel(BaseChatModel):
             else item
             for item in (tools or [])
         ]
+        return transcript, flat_tools
+
+    @classmethod
+    def _build_turn_envelope(
+        cls,
+        messages: Sequence[BaseMessage],
+        tools: List[Dict[str, Any]],
+        tool_choice: Any,
+    ) -> Dict[str, Any]:
+        transcript, flat_tools = cls._serialize_transcript_and_tools(messages, tools)
+        return {
+            "transcript": transcript,
+            "tools_json": json.dumps(flat_tools, ensure_ascii=False, separators=(",", ":"), default=str),
+            "tool_choice": tool_choice,
+        }
+
+    @classmethod
+    def _build_prompt(cls, messages: Sequence[BaseMessage], tools: List[Dict[str, Any]], tool_choice: Any) -> str:
+        transcript, flat_tools = cls._serialize_transcript_and_tools(messages, tools)
         # 按 KV Cache 前缀命中率与因果注意力机制组织：
         # 1) 完全静态的协议契约、REQUIRED_JSON_SCHEMA 与阶段恒定的 AVAILABLE_TOOLS_JSON 置于最前部（跨步/跨回合 100% 共享前缀）；
         # 2) 严格单调追加的 CONVERSATION_MESSAGES_JSON 置于最末尾，使玩家最新行动与刚返回的工具结果处于近因注意力峰值区。

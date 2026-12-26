@@ -143,9 +143,16 @@ export function DmThinkingPanel({ thinking, onToggle }) {
   const activity = thinking.waitingForModel
     ? `正在等待主持模型${thinking.segmentCount > 1 ? `的第 ${thinking.segmentCount} 次响应` : "响应"}，继续判断和组织剧情。`
     : "正在处理行动和规则结算。";
+  const liveEventSummaries = (thinking.events || [])
+    .filter((ev) => ev?.summary && ev.node_name !== "turn_started")
+    .map((ev) => `- ${ev.summary}`);
   const body =
     thinking.output ||
-    (isRunning ? "模型尚未输出公开的过程说明或剧情文本。" : "本轮没有额外的公开过程文本。");
+    (liveEventSummaries.length > 0
+      ? `已完成步骤：\n${liveEventSummaries.join("\n")}`
+      : isRunning
+        ? "正在建立回合上下文并等待首步规则裁定…"
+        : "本轮没有额外的公开过程文本。");
 
   return (
     <section className={`dm-thinking-panel thinking-${thinking.status}`} aria-label="主持人的思考过程">

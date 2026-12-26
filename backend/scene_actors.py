@@ -6,6 +6,32 @@ TYPE_ALIASES = {"类人": "humanoid", "类人生物": "humanoid", "妖精": "fey
                 "异怪": "aberration", "天界": "celestial", "邪魔": "fiend", "元素": "elemental",
                 "植物": "plant", "软泥": "ooze", "怪兽": "monstrosity"}
 
+ABILITY_KEY_ALIASES = {
+    "str": "strength",
+    "dex": "dexterity",
+    "con": "constitution",
+    "int": "intelligence",
+    "wis": "wisdom",
+    "cha": "charisma",
+    "力量": "strength",
+    "敏捷": "dexterity",
+    "体质": "constitution",
+    "智力": "intelligence",
+    "感知": "wisdom",
+    "魅力": "charisma",
+}
+
+
+def _normalize_ability_map(mapping):
+    if not isinstance(mapping, dict):
+        return {}
+    normalized = {}
+    for raw_key, value in mapping.items():
+        clean_key = str(raw_key or "").strip().casefold()
+        canonical = ABILITY_KEY_ALIASES.get(clean_key, clean_key)
+        normalized[canonical] = value
+    return normalized
+
 
 def creature_type(value):
     text = str(value or "").strip().casefold()
@@ -27,22 +53,24 @@ def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=
         if supplied_type and not existing.creature_type:
             existing.creature_type = supplied_type
         return existing, True
+    normalized_saves = _normalize_ability_map(saving_throws)
     if template:
         stats = template.stats.model_copy(deep=True)
         creature = template.creature_type
         hp_max, ac = template.hp_max, template.ac
-        saving_throws, condition_immunities = template.saving_throws, template.condition_immunities
+        normalized_saves, condition_immunities = dict(template.saving_throws or {}), template.condition_immunities
     else:
-        if set(Stats.model_fields) - set(ability_scores or {}):
+        normalized_abilities = _normalize_ability_map(ability_scores)
+        if set(Stats.model_fields) - set(normalized_abilities):
             raise ValueError("无模板NPC需要明确六项属性，不能以默认属性代替目标的豁免资料")
-        stats = Stats(**ability_scores)
+        stats = Stats(**{k: normalized_abilities[k] for k in Stats.model_fields})
     if any(not 1 <= score <= 30 for score in stats.model_dump().values()) or hp_max <= 0 or ac <= 0:
         raise ValueError("场景人物的属性、生命或护甲数据无效")
     if not creature_type(creature):
         raise ValueError("场景人物需要明确生物类型")
     actor = Combatant(combatant_id=random_id("npc"), name=name, side="neutral", stats=stats,
                       creature_type=creature_type(creature), hp_max=hp_max, hp_current=hp_max, ac=ac,
-                      saving_throws=dict(saving_throws or {}), condition_immunities=list(condition_immunities or []),
+                      saving_throws=normalized_saves, condition_immunities=list(condition_immunities or []),
                       monster_template_id=template.monster_id if template else None, source=source)
     logic.state.scene_actors[actor.combatant_id] = actor
     return actor, False

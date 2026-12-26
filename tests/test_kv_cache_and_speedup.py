@@ -212,6 +212,107 @@ class KvCacheAndSpeedupTests(unittest.TestCase):
         self.assertEqual(summary.reasoning_tokens, 900)
         self.assertEqual(summary.cache_hit_rate, 75.0)
 
+        # 实测 agy acp 同会话增量调用回传的累加型账单：inputTokens(未命中)=2468, cachedReadTokens=29865, outputTokens=704, totalTokens=33037
+        additive = normalize_single_call_usage(
+            raw_usage={
+                "inputTokens": 2468,
+                "outputTokens": 704,
+                "cachedReadTokens": 29865,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 524,
+                "totalTokens": 33037,
+            }
+        )
+        self.assertIsNotNone(additive)
+        self.assertEqual(additive.input_tokens, 32333)
+        self.assertEqual(additive.cached_input_tokens, 29865)
+        self.assertEqual(additive.reasoning_tokens, 524)
+        self.assertEqual(additive.cache_hit_rate, 92.4)
+
+    def test_antigravity_reuses_same_acp_session_across_intra_turn_steps_then_rotates_on_new_turn(self) -> None:
+        from test_antigravity_transport import FakeAcpProcess
+
+        fake_proc = FakeAcpProcess()
+        with patch("antigravity_transport.subprocess.Popen", return_value=fake_proc), patch(
+            "antigravity_transport._stop_process"
+        ), patch("antigravity_transport._cleanup_conversations_async"), patch(
+            "model_backends.resolve_cli_command", return_value="/fake/agy"
+        ):
+            cli_model = CodingAgentCLIChatModel(
+                provider=ANTIGRAVITY_CLI_PROVIDER,
+                command="agy",
+                model_name="gemini-4-hydrogen",
+                reasoning_effort="medium",
+                timeout_s=30,
+            )
+            sys_m = SystemMessage(content="DM 静态与当前回合指令")
+            usr_m = HumanMessage(content="解除隐匿并施展交友术")
+            # Step 1: 新建 ACP session 发送完整提示词
+            _ = cli_model.invoke([sys_m, usr_m])
+            # Step 2: 同一回合追加 AI tool_call + ToolMessage -> 复用同一 sessionId 仅发送增量
+            ai_m = AIMessage(content="", tool_calls=[{"id": "c1", "name": "end_hiding", "args": {"actor_ref": "a", "reason": "现身"}}])
+            tool_m = ToolMessage(content='{"ok":true}', tool_call_id="c1", name="end_hiding")
+            _ = cli_model.invoke([sys_m, usr_m, ai_m, tool_m])
+
+            methods_so_far = [r.get("method") for r in fake_proc.requests if "method" in r]
+            self.assertEqual(methods_so_far.count("session/new"), 1)
+            self.assertEqual(methods_so_far.count("session/prompt"), 2)
+            prompt_reqs = [r for r in fake_proc.requests if r.get("method") == "session/prompt"]
+            self.assertIn("INCREMENTAL_CONVERSATION_APPEND_JSON:", prompt_reqs[1]["params"]["prompt"][0]["text"])
+
+            # 下一轮新玩家发言：自动关闭旧 sessionId 并开启新 session
+            _ = cli_model.invoke([sys_m, HumanMessage(content="下一回合全新的玩家行动")])
+            methods_after = [r.get("method") for r in fake_proc.requests if "method" in r]
+            self.assertEqual(methods_after.count("session/close"), 1)
+            self.assertEqual(methods_after.count("session/new"), 2)
+
+    def test_register_scene_actor_accepts_3letter_stats_and_save_monster_accepts_numeric_action_fields(self) -> None:
+        state = build_test_state(True)
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+        engine = DMEngine(DummyRAGEngine(), tool_service=service, enable_model=False, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+        allowed = engine._allowed_tools_for_state(state)
+
+        reg = engine._execute_single_tool(
+            state,
+            "register_scene_actor",
+            {
+                "name": "黑羽剑客",
+                "source": "scene",
+                "creature_type": "Monstrosity",
+                "hp_max": 13,
+                "ac": 13,
+                "ability_scores": {"str": 10, "dex": 16, "con": 10, "int": 11, "wis": 10, "cha": 10},
+                "saving_throws": {"dex": 3, "wis": 0},
+            },
+            allowed,
+        )
+        self.assertTrue(reg.ok, reg.error)
+
+        tmpl = engine._execute_single_tool(
+            state,
+            "save_monster_template",
+            {
+                "name": "黑羽剑客",
+                "creature_type": "Monstrosity",
+                "challenge_rating": "1/4",
+                "hp_max": 13,
+                "ac": 13,
+                "actions": [
+                    {
+                        "name": "影之刃",
+                        "attack_bonus": 5,
+                        "reach": 5,
+                        "range": 60,
+                        "damage": "1d6+3",
+                        "description": "近战或远程攻击检定：+5，命中 1d6+3 暗蚀伤害。",
+                    }
+                ],
+            },
+            allowed,
+        )
+        self.assertTrue(tmpl.ok, tmpl.error)
+
     def test_antigravity_warm_pool_supports_two_concurrent_sessions_without_cold_oneshot(self) -> None:
         from test_antigravity_transport import FakeAcpProcess
 

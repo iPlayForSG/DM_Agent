@@ -196,10 +196,10 @@ class SaveMonsterTemplateArgs(BaseModel):
     alignment: str = Field(default="Unaligned")
     speed: Union[int, str] = Field(default=30)
     notes: str = Field(default="")
-    traits: Optional[List[Union[Dict[str, str], str]]] = None
-    actions: Optional[List[Union[Dict[str, str], str]]] = None
-    reactions: Optional[List[Union[Dict[str, str], str]]] = None
-    bonus_actions: Optional[List[Union[Dict[str, str], str]]] = None
+    traits: Optional[List[Union[Dict[str, Any], str]]] = None
+    actions: Optional[List[Union[Dict[str, Any], str]]] = None
+    reactions: Optional[List[Union[Dict[str, Any], str]]] = None
+    bonus_actions: Optional[List[Union[Dict[str, Any], str]]] = None
 
 
 class SpawnMonsterFromTemplateArgs(BaseModel):
