@@ -436,6 +436,24 @@ class KvCacheAndSpeedupTests(unittest.TestCase):
         selected = engine._select_executable_tool_batch(batch_calls, state=state)
         self.assertEqual([c["name"] for c in selected], ["end_hiding", "register_scene_actor", "cast_spell"])
 
+        # 若同批前置 register_scene_actor 缺少必填六维属性失败，后续依赖它的 cast_spell 自动跳过且整步仅记 1 次连续错误，不连带爆掉 3 次上限
+        model = RecordingMessagesModel([
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "b1", "name": "register_scene_actor", "args": {"name": "无属性暗哨", "creature_type": "Humanoid"}},
+                    {"id": "b2", "name": "cast_spell", "args": {"caster_ref": hero.name, "spell_name": "交友术", "target_ref": "无属性暗哨"}},
+                ],
+            ),
+            AIMessage(content="收到前置错误提示后正常收尾。"),
+        ])
+        engine._model = model
+        turn_out = engine.run_turn(state, "对暗哨施展交友术。")
+        self.assertEqual(turn_out.turn_status, "completed")
+        step2_tools = [m for m in model.captured_messages[1] if isinstance(m, ToolMessage)]
+        self.assertEqual(len(step2_tools), 2)
+        self.assertIn("已跳过本次调用", json.loads(step2_tools[1].content)["error"])
+
     def test_isolated_gemini_home_copies_only_auth_files_and_excludes_global_mcp_and_skills(self) -> None:
         import tempfile
 

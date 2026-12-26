@@ -1137,6 +1137,9 @@ class DMEngine:
         tool_messages: List[ToolMessage] = []
         last_error_text = ""
         batch_changed_state = False
+        batch_had_success = False
+        batch_had_error = False
+        batch_prep_failed = False
 
         with decision_context(graph_decision), replay_pending_rolls(replay_draws):
             for idx, call_item in enumerate(pending_calls):
@@ -1144,10 +1147,14 @@ class DMEngine:
                 cur_args = dict(call_item.get("args") or {})
                 cur_id = str(call_item.get("id") or f"call-{uuid4().hex[:8]}")
 
-                if consecutive_errors >= 3:
+                if batch_prep_failed and (cur_name == "cast_spell" or cur_name in SIMULTANEOUS_CHECK_TOOLS):
                     tool_messages.append(
                         ToolMessage(
-                            content=json.dumps({"ok": False, "error": "前序工具连续失败，已中止本批后续调用。"}, ensure_ascii=False, separators=(",", ":")),
+                            content=json.dumps(
+                                {"ok": False, "error": f"同批前置工具执行失败（{last_error_text}），已跳过本次调用，请修正前置工具后一并重试。"},
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
                             tool_call_id=cur_id,
                             name=cur_name,
                         )
@@ -1159,7 +1166,7 @@ class DMEngine:
                 execution = self._execute_single_tool(state, cur_name, cur_args, cur_allowed)
 
                 if execution.ok:
-                    consecutive_errors = 0
+                    batch_had_success = True
                     if execution.state_patch or before_state != state:
                         batch_changed_state = True
                     combat_flow = update_combat_flow(before_state, state, combat_flow, cur_name)
@@ -1199,14 +1206,16 @@ class DMEngine:
                     if execution.tool_result is not None:
                         payload_out["summary"] = execution.tool_result.summary
                 else:
-                    consecutive_errors += 1
+                    batch_had_error = True
+                    if cur_name in PRE_CHECK_PREP_TOOLS:
+                        batch_prep_failed = True
                     last_error_text = execution.error or "工具执行失败"
                     payload_out = {"ok": False, "error": last_error_text}
                     if execution.payload:
                         payload_out["detail"] = execution.payload
 
                 in_active_combat = bool(combat_flow.get("combat") or (state.encounter and state.encounter.active))
-                if idx == len(pending_calls) - 1 and consecutive_errors < 3 and (batch_changed_state or in_active_combat):
+                if idx == len(pending_calls) - 1 and (batch_changed_state or in_active_combat):
                     live_sync = GameLogic(state).get_live_tactical_delta()
                     if in_active_combat:
                         live_sync += "\n" + combat_guidance(state, combat_flow, graph_state.get("initial_game_state"))
@@ -1227,6 +1236,11 @@ class DMEngine:
                 ).model_dump(mode="json")
                 node_traces.append(trace)
                 emit_turn_stream_event("turn.node", {"node_name": "execute_tool", "status": trace["status"], "metadata": trace["metadata"]})
+
+        if batch_had_error and not batch_had_success:
+            consecutive_errors += 1
+        elif batch_had_success and not batch_had_error:
+            consecutive_errors = 0
 
         out: Dict[str, Any] = {
             "game_state": state.model_dump(mode="json"),

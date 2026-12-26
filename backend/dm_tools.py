@@ -138,9 +138,12 @@ class EndHidingArgs(BaseModel):
 
 class RegisterSceneActorArgs(BaseModel):
     name: str
-    source: str = Field(default="scene")
-    creature_type: str = Field(default="Humanoid")
-    ability_scores: Optional[Dict[str, int]] = None
+    source: str = Field(default="scene", description="场景人物的出处说明。")
+    creature_type: str = Field(default="Humanoid", description="生物类型（如 Humanoid、Monstrosity、Beast、Undead、Fiend）。")
+    ability_scores: Optional[Dict[str, int]] = Field(
+        default=None,
+        description="未指定 template_ref 时必填完整六维属性，如 {'str':10,'dex':16,'con':10,'int':11,'wis':10,'cha':10}。",
+    )
     template_ref: str = Field(default="")
     hp_max: int = Field(default=10, ge=1)
     ac: int = Field(default=10, ge=1)
