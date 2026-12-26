@@ -2747,6 +2747,35 @@ class GameLogic:
                         f"Defeat State: {combatant.defeat_state} | Status: {statuses}"
                     )
                 )
+            if encounter.active:
+                seen_template_ids: set[str] = set()
+                monster_store = None
+                for combatant in encounter.combatants.values():
+                    if combatant.linked_character_id or combatant.defeat_state != "active" or combatant.hp_current <= 0:
+                        continue
+                    mid = str(combatant.monster_template_id or "").strip()
+                    if not mid or mid in seen_template_ids:
+                        continue
+                    seen_template_ids.add(mid)
+                    tmpl = self.state.monster_templates.get(mid)
+                    if tmpl is None:
+                        if monster_store is None:
+                            from storage import MonsterStorage
+                            monster_store = MonsterStorage()
+                        tmpl = monster_store.load_monster(mid)
+                    if tmpl is None:
+                        continue
+                    sec_parts: List[str] = []
+                    for label_cn, field_name in (("动作", "actions"), ("附赠", "bonus_actions"), ("特性", "traits")):
+                        entries = getattr(tmpl, field_name, None) or []
+                        if entries:
+                            brief = "; ".join(
+                                f"{e.name}({str(e.description).strip()[:90]})" if getattr(e, "description", "") else e.name
+                                for e in entries[:3]
+                            )
+                            sec_parts.append(f"{label_cn}[{brief}]")
+                    if sec_parts:
+                        lines.append(f"  Statblock [{tmpl.monster_id}] ({tmpl.name}): {' | '.join(sec_parts)}")
 
         if self.state.active_spell_effects:
             lines.append("Authoritative ongoing spell effects (repeat saves are automatic):")

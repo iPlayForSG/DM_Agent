@@ -24,7 +24,8 @@ _SESSION_POOL_LOCK = threading.Lock()
 _WARM_SESSIONS: dict[str, List["_WarmAntigravitySession"]] = {}
 _MAX_WARM_SESSIONS_PER_KEY = 2
 _MAX_REUSED_TURNS_PER_SESSION = 6
-_MAX_REUSED_STEPS_PER_SESSION = 20
+_MAX_CROSS_TURN_STEPS_PER_SESSION = 24
+_MAX_INTRA_TURN_STEPS_PER_SESSION = 64
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")
 _TRANSIENT_MARKERS = (
@@ -224,6 +225,8 @@ class _WarmAntigravitySession:
         self._active_session_id: str = ""
         self._active_model_key: tuple[str, str] = ("", "")
         self._active_tools_json: str = ""
+        self._active_known_tool_schemas: Dict[str, str] = {}
+        self._active_tool_names: List[str] = []
         self._active_sent_non_sys: List[str] = []
         self._active_sent_count: int = 0
         self._active_prompt_steps: int = 0
@@ -417,6 +420,8 @@ class _WarmAntigravitySession:
         self._active_session_id = ""
         self._active_model_key = ("", "")
         self._active_tools_json = ""
+        self._active_known_tool_schemas = {}
+        self._active_tool_names = []
         self._active_sent_non_sys = []
         self._active_sent_count = 0
         self._active_prompt_steps = 0
@@ -427,6 +432,73 @@ class _WarmAntigravitySession:
         self._active_last_assistant_text = ""
         self._active_last_chronicle = ""
         self._active_last_world_context = ""
+
+    @staticmethod
+    def _parse_tools_catalog(tools_json: str) -> Optional[tuple[List[str], Dict[str, tuple[Dict[str, Any], str]]]]:
+        if not tools_json:
+            return [], {}
+        try:
+            parsed = json.loads(tools_json)
+        except Exception:
+            return None
+        if not isinstance(parsed, list):
+            return None
+        names: List[str] = []
+        by_name: Dict[str, tuple[Dict[str, Any], str]] = {}
+        for item in parsed:
+            if not isinstance(item, dict):
+                return None
+            tname = str(item.get("name") or "").strip()
+            if not tname:
+                return None
+            names.append(tname)
+            by_name[tname] = (item, json.dumps(item, ensure_ascii=False, separators=(",", ":"), default=str))
+        return names, by_name
+
+    def _build_tools_delta_block(self, next_tools_json: str) -> tuple[str, Dict[str, str], List[str]]:
+        """在热驻留会话内仅发送新增工具的 Schema 与禁用/恢复的工具名列表，避免每步重复传输 2.3 万字符完整工具表。"""
+        if not next_tools_json or next_tools_json == self._active_tools_json:
+            return "", dict(self._active_known_tool_schemas), list(self._active_tool_names)
+        parsed = self._parse_tools_catalog(next_tools_json)
+        if parsed is None or not self._active_known_tool_schemas:
+            next_known = dict(self._active_known_tool_schemas)
+            next_names = list(self._active_tool_names)
+            if parsed is not None:
+                p_names, p_map = parsed
+                next_names = p_names
+                next_known.update({k: raw_j for k, (_, raw_j) in p_map.items()})
+            return f"UPDATED_AVAILABLE_TOOLS_JSON:\n{next_tools_json}", next_known, next_names
+
+        next_names, next_map = parsed
+        prev_active = set(self._active_tool_names)
+        added_schemas: List[Dict[str, Any]] = []
+        re_enabled: List[str] = []
+        for tname in next_names:
+            tool_obj, raw_j = next_map[tname]
+            if self._active_known_tool_schemas.get(tname) != raw_j:
+                added_schemas.append(tool_obj)
+            elif tname not in prev_active:
+                re_enabled.append(tname)
+        disabled = [tname for tname in self._active_tool_names if tname not in next_map]
+        merged_known = {
+            **self._active_known_tool_schemas,
+            **{tname: raw_j for tname, (_, raw_j) in next_map.items()},
+        }
+        if not added_schemas and not re_enabled and not disabled:
+            return "", merged_known, next_names
+
+        delta_payload: Dict[str, Any] = {}
+        if added_schemas:
+            delta_payload["added_tool_schemas"] = added_schemas
+        if re_enabled:
+            delta_payload["re_enabled_tools"] = re_enabled
+        if disabled:
+            delta_payload["disabled_tools"] = disabled
+        block = (
+            "AVAILABLE_TOOLS_DELTA_JSON（前序已声明且未列入 disabled_tools 的工具继续可用；严禁调用 disabled_tools）：\n"
+            + json.dumps(delta_payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        )
+        return block, merged_known, next_names
 
     def _close_session_id(self, session_id: str) -> bool:
         if not session_id:
@@ -523,7 +595,7 @@ class _WarmAntigravitySession:
 
         can_reuse_intra_turn = (
             bool(self._active_session_id)
-            and self._active_prompt_steps < _MAX_REUSED_STEPS_PER_SESSION
+            and self._active_prompt_steps < _MAX_INTRA_TURN_STEPS_PER_SESSION
             and requested_model_key == self._active_model_key
             and len(transcript) > self._active_sent_count >= 2
             and len(serialized_non_sys) > len(self._active_sent_non_sys) >= 1
@@ -534,7 +606,7 @@ class _WarmAntigravitySession:
             not can_reuse_intra_turn
             and bool(self._active_session_id)
             and self._active_turn_count < _MAX_REUSED_TURNS_PER_SESSION
-            and self._active_prompt_steps < (_MAX_REUSED_STEPS_PER_SESSION - 2)
+            and self._active_prompt_steps < _MAX_CROSS_TURN_STEPS_PER_SESSION
             and requested_model_key == self._active_model_key
             and len(transcript) == 2
             and isinstance(session_ctx, dict)
@@ -545,15 +617,18 @@ class _WarmAntigravitySession:
             and str(session_ctx.get("prev_user_input") or "") == self._active_turn_user_input
         )
 
+        next_known_schemas = dict(self._active_known_tool_schemas)
+        next_active_tool_names = list(self._active_tool_names)
+
         try:
             if can_reuse_intra_turn:
                 session_id = self._active_session_id
                 raw_delta = transcript[self._active_sent_count :]
                 # 模型自身的上一条 AIMessage 已在同会话上下文中，仅回传实际执行的 ToolMessage / 系统追问增量，避免重复传输大体积工具入参
                 compact_delta = [entry for entry in raw_delta if entry.get("role") != "ai"] or raw_delta
-                tools_changed = bool(next_tools_json and next_tools_json != self._active_tools_json)
+                tools_block, next_known_schemas, next_active_tool_names = self._build_tools_delta_block(next_tools_json)
                 effective_prompt = (
-                    (f"UPDATED_AVAILABLE_TOOLS_JSON:\n{next_tools_json}\n\n" if tools_changed else "")
+                    (f"{tools_block}\n\n" if tools_block else "")
                     + "INCREMENTAL_CONVERSATION_APPEND_JSON:\n"
                     + json.dumps(compact_delta, ensure_ascii=False, separators=(",", ":"), default=str)
                     + "\n\n请基于上方刚执行完毕的工具结果继续裁定本轮 D&D 5e 2024 回合（本批仅执行了上方返回的 tool_call_id；若仍需后续工具请继续调用，否则输出纯简体中文最终剧情正文，严禁夹杂任何英文单词）。"
@@ -561,14 +636,14 @@ class _WarmAntigravitySession:
                 )
             elif can_reuse_cross_turn and session_ctx is not None:
                 session_id = self._active_session_id
-                tools_changed = bool(next_tools_json and next_tools_json != self._active_tools_json)
+                tools_block, next_known_schemas, next_active_tool_names = self._build_tools_delta_block(next_tools_json)
                 next_chronicle = str(session_ctx.get("chronicle") or "")
                 next_world = str(session_ctx.get("world_context") or "")
                 turn_tail = str(session_ctx.get("turn_tail") or "")
                 committed_prev_reply = str(session_ctx.get("prev_assistant_reply") or "")
                 parts: List[str] = []
-                if tools_changed:
-                    parts.append(f"UPDATED_AVAILABLE_TOOLS_JSON:\n{next_tools_json}")
+                if tools_block:
+                    parts.append(tools_block)
                 if next_chronicle and next_chronicle != self._active_last_chronicle:
                     parts.append(f"UPDATED_CAMPAIGN_CHRONICLE:\n{next_chronicle}")
                 if next_world and next_world != self._active_last_world_context:
@@ -620,6 +695,14 @@ class _WarmAntigravitySession:
                         expired=expired,
                     )
                 effective_prompt = prompt
+                parsed_initial_tools = self._parse_tools_catalog(next_tools_json)
+                if parsed_initial_tools is not None:
+                    init_names, init_map = parsed_initial_tools
+                    next_active_tool_names = init_names
+                    next_known_schemas = {tname: raw_j for tname, (_, raw_j) in init_map.items()}
+                else:
+                    next_active_tool_names = []
+                    next_known_schemas = {}
 
             prompt_req_id = self._alloc_id()
             self._send({
@@ -665,6 +748,8 @@ class _WarmAntigravitySession:
                         self._active_session_id = session_id
                         self._active_model_key = requested_model_key
                         self._active_tools_json = next_tools_json
+                        self._active_known_tool_schemas = next_known_schemas
+                        self._active_tool_names = next_active_tool_names
                         self._active_sent_non_sys = serialized_non_sys
                         self._active_sent_count = len(transcript)
                         reused_any = can_reuse_intra_turn or can_reuse_cross_turn

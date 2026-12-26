@@ -84,7 +84,33 @@ def narrative_scope(state, flow, initial_payload=None):
     return "combat" if started else "mixed" if seen_combat else "story"
 
 
-def guidance(state, flow, initial_payload=None):
+def _extract_weapon_mastery_hint(item_name: str) -> str:
+    from starter_shop import get_shop_item_by_name
+
+    shop_entry = get_shop_item_by_name(item_name) or {}
+    desc = str(shop_entry.get("description") or "")
+    marker = "精通词条："
+    idx = desc.find(marker)
+    if idx < 0:
+        return ""
+    tail = desc[idx + len(marker) :].strip()
+    end_dot = tail.find("。")
+    return (tail[:end_dot] if end_dot >= 0 else tail).strip()
+
+
+def _character_has_weapon_mastery(character) -> bool:
+    for feat in getattr(character, "class_features", None) or []:
+        fname = str((feat.get("name") if isinstance(feat, dict) else getattr(feat, "name", "")) or "").strip().casefold()
+        if "weapon mastery" in fname or "武器精通" in fname:
+            return True
+    for feat_name in getattr(character, "feats", None) or []:
+        f_low = str(feat_name or "").strip().casefold()
+        if "weapon master" in f_low or "武器大师" in f_low:
+            return True
+    return False
+
+
+def guidance(state, flow, initial_payload=None, *, compact: bool = False):
     pacing = narrative_pacing_context(narrative_scope(state, flow, initial_payload))
     if not flow.get("combat") and not (state.encounter and state.encounter.active):
         return pacing
@@ -93,9 +119,14 @@ def guidance(state, flow, initial_payload=None):
         if comp.is_companion:
             ctrl_list.append(f"{comp.name}(同行盟友): {'player' if state.is_player_controlled(comp.combatant_id) else 'DM'}")
     controllers = ", ".join(ctrl_list)
-    common = (pacing + "\n" + f"Combat controllers: {controllers}. Use real registered tools and dice for ALL DM actors. "
-              "Resolve only the input player's declared action, advance that turn, then resolve DM turns in initiative order until the NEXT player decision. "
-              "Never reuse the old instruction for that next player. Narrate resolved events with the scene-aware pacing policy. ")
+    if compact:
+        common = f"Controllers: {controllers}. "
+    else:
+        common = (
+            pacing + "\n" + f"Combat controllers: {controllers}. Use real registered tools and dice for ALL DM actors. "
+            "Resolve only the input player's declared action, advance that turn, then resolve DM turns in initiative order until the NEXT player decision. "
+            "Never reuse the old instruction for that next player. Narrate resolved events with the scene-aware pacing policy. "
+        )
     encounter = state.encounter
     current = encounter.get_current_combatant() if encounter and encounter.active else None
     character = state.characters.get(current.linked_character_id) if (current and current.linked_character_id) else None
@@ -106,9 +137,31 @@ def guidance(state, flow, initial_payload=None):
 
         lib = Library()
         catalog = RuleCatalog()
+        has_mastery = _character_has_weapon_mastery(character)
+        weapons = []
         usable_items = []
         for raw_item in character.inventory:
-            if int(raw_item.quantity or 0) <= 0 or raw_item.type in {"weapon", "armor", "currency", "focus"}:
+            if int(raw_item.quantity or 0) <= 0:
+                continue
+            if raw_item.type == "weapon":
+                enriched_w = catalog.enrich_inventory_item(character, raw_item)
+                w_info = {
+                    "name": enriched_w.name,
+                    "name_display": lib.localize_game_terms(enriched_w.name),
+                    "quantity": enriched_w.quantity,
+                    "is_equipped": enriched_w.is_equipped,
+                    "damage_expression": enriched_w.damage_expression,
+                    "damage_type": enriched_w.damage_type,
+                }
+                if enriched_w.properties:
+                    w_info["properties"] = list(enriched_w.properties)
+                if has_mastery:
+                    mastery_hint = _extract_weapon_mastery_hint(enriched_w.rules_name or enriched_w.name)
+                    if mastery_hint:
+                        w_info["mastery"] = mastery_hint
+                weapons.append(w_info)
+                continue
+            if raw_item.type in {"armor", "currency", "focus"}:
                 continue
             enriched = catalog.enrich_inventory_item(character, raw_item)
             entry_info = {
@@ -124,16 +177,43 @@ def guidance(state, flow, initial_payload=None):
                 if enriched.damage_type:
                     entry_info["damage_type"] = enriched.damage_type
             usable_items.append(entry_info)
+
+        compact_slots = {
+            lvl: f"{max(0, slot.total - slot.used)}/{slot.total}"
+            for lvl, slot in character.spells.slots.items()
+            if int(slot.total or 0) > 0
+        }
+        compact_spells = {}
+        if character.spells.cantrips:
+            compact_spells["cantrips"] = list(character.spells.cantrips)
+        if character.spells.prepared:
+            compact_spells["prepared"] = list(character.spells.prepared)
+        if compact_slots:
+            compact_spells["slots"] = compact_slots
+
+        compact_resources = {
+            name: {
+                "current": pool.current_value,
+                "max": pool.max_value,
+                **({"display_name": pool.display_name} if pool.display_name else {}),
+            }
+            for name, pool in character.resources.items()
+        }
+        ongoing_effects = [
+            {"spell_name": e.spell_name, "caster_id": e.caster_id, "target_id": e.target_id, "conditions": e.conditions}
+            for e in state.active_spell_effects
+            if character.character_id in {e.caster_id, e.target_id}
+        ]
         sheet = {
             "actor_ref": character.character_id,
             "name": character.name,
-            "weapons": [item.model_dump(mode="json") for item in character.inventory if item.type == "weapon" and item.quantity > 0],
-            "usable_items": usable_items,
-            "spells": character.spells.model_dump(mode="json"),
-            "concentration_spell": character.concentration_spell,
-            "status_effects": character.status_effects,
-            "ongoing_spell_effects": [e.model_dump(mode="json") for e in state.active_spell_effects if character.character_id in {e.caster_id,e.target_id}],
-            "resources": {name: pool.model_dump(mode="json") for name, pool in character.resources.items()},
+            "weapons": weapons,
+            **({"usable_items": usable_items} if usable_items else {}),
+            **({"spells": compact_spells} if compact_spells else {}),
+            **({"concentration_spell": character.concentration_spell} if character.concentration_spell else {}),
+            **({"status_effects": character.status_effects} if character.status_effects else {}),
+            **({"ongoing_spell_effects": ongoing_effects} if ongoing_effects else {}),
+            **({"resources": compact_resources} if compact_resources else {}),
             "action_used": encounter.turn_action_used,
             "bonus_action_used": encounter.turn_bonus_action_used,
         }
@@ -149,9 +229,9 @@ def guidance(state, flow, initial_payload=None):
                 "name": current.name,
                 "side": current.side,
                 "template_id": tmpl.monster_id,
-                "traits": [t.model_dump(mode="json") for t in tmpl.traits],
-                "actions": [a.model_dump(mode="json") for a in tmpl.actions],
-                "bonus_actions": [b.model_dump(mode="json") for b in tmpl.bonus_actions],
+                **({"traits": [t.model_dump(mode="json") for t in tmpl.traits]} if tmpl.traits else {}),
+                **({"actions": [a.model_dump(mode="json") for a in tmpl.actions]} if tmpl.actions else {}),
+                **({"bonus_actions": [b.model_dump(mode="json") for b in tmpl.bonus_actions]} if tmpl.bonus_actions else {}),
                 "action_used": encounter.turn_action_used,
                 "bonus_action_used": encounter.turn_bonus_action_used,
             }

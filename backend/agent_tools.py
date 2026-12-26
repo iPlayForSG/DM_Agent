@@ -830,10 +830,35 @@ class AgentToolService:
         }
         if state.monster_templates:
             patch["monster_templates"] = {k: v.model_dump(mode="json") for k, v in state.monster_templates.items()}
+        reg_payload: Dict[str, Any] = {"actor": actor.model_dump(mode="json"), "reused": reused}
+        tmpl_summary = self._compact_monster_template_summary(template)
+        if tmpl_summary:
+            reg_payload["template_summary"] = tmpl_summary
         return self._success(tool_name="scene.register_actor", summary=f"已确认场景人物：{actor.name}",
-            payload={"actor": actor.model_dump(mode="json"), "reused": reused},
+            payload=reg_payload,
             state_patch=patch,
             event_type="scene_actor_registered")
+
+    @staticmethod
+    def _compact_monster_template_summary(template: Optional[MonsterTemplate]) -> Optional[Dict[str, Any]]:
+        if template is None:
+            return None
+        summary: Dict[str, Any] = {
+            "monster_id": template.monster_id,
+            "name": template.name,
+            "creature_type": template.creature_type,
+            "challenge_rating": template.challenge_rating,
+            "hp_max": template.hp_max,
+            "ac": template.ac,
+        }
+        for field in ("traits", "actions", "bonus_actions", "reactions"):
+            entries = getattr(template, field, None) or []
+            if entries:
+                summary[field] = [
+                    f"{e.name}: {e.description}" if getattr(e, "description", "") else str(getattr(e, "name", e))
+                    for e in entries[:4]
+                ]
+        return summary
 
     def recruit_companion(
         self,
@@ -1071,6 +1096,16 @@ class AgentToolService:
         state.characters, state.encounter, state.scene, state.campaign = work.characters, work.encounter, work.scene, work.campaign
         state.active_character_id = work.active_character_id
 
+        combatant_statblocks: Dict[str, Any] = {}
+        for cmb in encounter.combatants.values():
+            mid = str(cmb.monster_template_id or "").strip()
+            if not mid or mid in combatant_statblocks:
+                continue
+            tmpl_obj = self._load_monster_template(state, mid)
+            tmpl_summary = self._compact_monster_template_summary(tmpl_obj)
+            if tmpl_summary:
+                combatant_statblocks[mid] = tmpl_summary
+
         payload = {
             "encounter_id": encounter.encounter_id,
             "enemy_names": enemy_names,
@@ -1082,6 +1117,7 @@ class AgentToolService:
             "approach_reason": approach_reason,
             "surprise_basis": surprise_basis,
             "current_combatant_id": state.encounter.current_combatant_id if state.encounter else None,
+            **({"combatant_statblocks": combatant_statblocks} if combatant_statblocks else {}),
         }
         return self._success(
             tool_name="encounter.start",

@@ -521,7 +521,9 @@ class DMEngine:
         names = ToolCatalog.allowed_tool_names(state)
         if state.encounter and state.encounter.active:
             if state.encounter.turn_action_used:
-                spent_action_tools = {"hide_actor", "search_hidden", "roll_skill_check", "use_item"}
+                spent_action_tools = {"hide_actor", "search_hidden", "roll_skill_check"}
+                if state.encounter.turn_bonus_action_used:
+                    spent_action_tools.add("use_item")
                 if not state.pending_spell_attacks:
                     spent_action_tools.add("attack_target")
                 names = [n for n in names if n not in spent_action_tools]
@@ -779,7 +781,101 @@ class DMEngine:
         return bound, None
 
     @staticmethod
+    def _select_combat_actor_batch(
+        tool_calls: List[Dict[str, Any]],
+        state: GameState,
+    ) -> List[Dict[str, Any]]:
+        """战斗中仅允许在同一名当前行动者的回合内微合批（至多 5 步，遇到 advance_turn 或检定边界即停，绝不跨行动者盲算）。"""
+        encounter = state.encounter
+        current = encounter.get_current_combatant() if encounter and encounter.active else None
+        if current is None:
+            return []
+
+        valid_actor_keys = {
+            str(current.combatant_id or "").strip().casefold(),
+            str(current.name or "").strip().casefold(),
+        }
+        if current.linked_character_id:
+            valid_actor_keys.add(str(current.linked_character_id).strip().casefold())
+            linked_char = state.characters.get(current.linked_character_id)
+            if linked_char and linked_char.name:
+                valid_actor_keys.add(linked_char.name.strip().casefold())
+        valid_actor_keys.discard("")
+
+        actor_arg_by_tool = {
+            "attack_target": "attacker_ref",
+            "cast_spell": "caster_ref",
+            "end_concentration": "caster_ref",
+            "use_item": "user_ref",
+            "use_feature": "actor_ref",
+            "hide_actor": "actor_ref",
+            "search_hidden": "actor_ref",
+            "roll_skill_check": "actor_ref",
+            "end_hiding": "actor_ref",
+            "roll_death_save": "character_ref",
+        }
+        combat_prep_tools = {"lookup_rules", "lookup_world_entry", "end_hiding", "end_concentration"}
+        combat_action_tools = {
+            "use_feature",
+            "use_item",
+            "attack_target",
+            "cast_spell",
+            "hide_actor",
+            "search_hidden",
+            "roll_skill_check",
+            "roll_death_save",
+        }
+        stop_unless_advance_tools = {"roll_skill_check", "search_hidden", "hide_actor", "roll_death_save"}
+
+        selected: List[Dict[str, Any]] = []
+        cast_count = 0
+        adjust_hp_count = 0
+        must_end_or_advance = False
+
+        for tc in tool_calls:
+            if len(selected) >= 5:
+                break
+            name = str(tc.get("name") or "")
+            args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+
+            if name == "advance_turn":
+                selected.append(tc)
+                break
+
+            if must_end_or_advance:
+                break
+
+            if name == "adjust_hp":
+                prev_name = str(selected[-1].get("name") or "") if selected else ""
+                if prev_name != "use_feature" or adjust_hp_count >= 1:
+                    break
+                adjust_hp_count += 1
+                selected.append(tc)
+                continue
+
+            if name not in combat_prep_tools and name not in combat_action_tools:
+                break
+
+            actor_field = actor_arg_by_tool.get(name)
+            if actor_field:
+                raw_ref = str(args.get(actor_field) or "").strip().casefold()
+                if not raw_ref or raw_ref not in valid_actor_keys:
+                    break
+
+            if name == "cast_spell":
+                if cast_count >= 1:
+                    break
+                cast_count += 1
+
+            selected.append(tc)
+            if name in stop_unless_advance_tools:
+                must_end_or_advance = True
+
+        return selected
+
+    @classmethod
     def _select_executable_tool_batch(
+        cls,
         tool_calls: List[Dict[str, Any]],
         state: Optional[GameState] = None,
     ) -> List[Dict[str, Any]]:
@@ -792,6 +888,9 @@ class DMEngine:
             dynamic_batch_safe.add("advance_time")
 
         first_name = str(tool_calls[0].get("name") or "")
+        combat_actor_batch: List[Dict[str, Any]] = []
+        if in_combat and state is not None:
+            combat_actor_batch = cls._select_combat_actor_batch(tool_calls, state)
 
         # 模式 1：以只读查询/场景切换/记账工具开头
         if first_name in dynamic_batch_safe:
@@ -827,7 +926,12 @@ class DMEngine:
                     check_count += 1
                     continue
                 break
+            if len(combat_actor_batch) > len(selected):
+                return combat_actor_batch
             return selected or [tool_calls[0]]
+
+        if len(combat_actor_batch) > 1:
+            return combat_actor_batch
 
         # 模式 2：非战斗下队伍多角色/多维度的同步技能或潜行检定（上限 3 次，结算完立即停下供 DM 依据真实骰点裁定，不跨入结果落盘）
         if not in_combat and first_name in SIMULTANEOUS_CHECK_TOOLS:
@@ -1060,8 +1164,13 @@ class DMEngine:
         allowed = self._allowed_tools_for_state(state)
         cached_instruction = str(graph_state.get("instruction") or "")
         # 回合内工具循环期间冻结首部 SystemMessage 以保证 >95% 的 KV Cache 前缀命中；
-        # 实时状态与战斗动作经济变化已通过尾部 ToolMessage.live_state 注入近因注意力区。仅当阶段跨变（如进入战斗）时刷新 SystemMessage。
-        if cached_instruction and current_phase == graph_state.get("phase"):
+        # 实时状态与战斗动作经济变化已通过尾部 ToolMessage.live_state 注入近因注意力区。仅当跨出建卡/选模组/升级引导阶段时刷新首部 SystemMessage。
+        setup_phases = {"character_creation", "party_creation", "adventure_selection", "level_up"}
+        prev_phase = str(graph_state.get("phase") or "")
+        if cached_instruction and (
+            current_phase == prev_phase
+            or (current_phase not in setup_phases and prev_phase not in setup_phases)
+        ):
             phase = current_phase
             instruction = cached_instruction
             session_context = dict(graph_state.get("session_context") or {})
@@ -1296,6 +1405,9 @@ class DMEngine:
         batch_had_success = False
         batch_had_error = False
         batch_prep_failed = False
+        batch_tactical_pause_reason = ""
+        batch_needs_dm_spell_followup = False
+        batch_nat20_death_revival = False
 
         with decision_context(graph_decision), replay_pending_rolls(replay_draws):
             for idx, call_item in enumerate(pending_calls):
@@ -1303,14 +1415,71 @@ class DMEngine:
                 cur_args = dict(call_item.get("args") or {})
                 cur_id = str(call_item.get("id") or f"call-{uuid4().hex[:8]}")
 
-                if batch_prep_failed and (cur_name == "cast_spell" or cur_name in SIMULTANEOUS_CHECK_TOOLS):
+                if idx > 0 and (batch_had_error or batch_prep_failed):
+                    skip_payload: Dict[str, Any] = {
+                        "ok": False,
+                        "skipped": True,
+                        "error": f"同批前置工具执行失败（{last_error_text}），已跳过本次调用，请修正前置工具后一并重试。",
+                    }
+                    in_active_combat = bool(combat_flow.get("combat") or (state.encounter and state.encounter.active))
+                    if idx == len(pending_calls) - 1 and (batch_changed_state or in_active_combat):
+                        live_sync = GameLogic(state).get_live_tactical_delta()
+                        if in_active_combat:
+                            live_sync += "\n" + combat_guidance(state, combat_flow, graph_state.get("initial_game_state"), compact=True)
+                        skip_payload["live_state"] = live_sync
                     tool_messages.append(
                         ToolMessage(
-                            content=json.dumps(
-                                {"ok": False, "error": f"同批前置工具执行失败（{last_error_text}），已跳过本次调用，请修正前置工具后一并重试。"},
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            ),
+                            content=json.dumps(skip_payload, ensure_ascii=False, separators=(",", ":"), default=str),
+                            tool_call_id=cur_id,
+                            name=cur_name,
+                        )
+                    )
+                    continue
+
+                if idx > 0 and not batch_tactical_pause_reason and state.encounter and state.encounter.active:
+                    logic_guard = GameLogic(state)
+                    if cur_name == "attack_target":
+                        t_ref = str(cur_args.get("target_ref") or "").strip()
+                        t_cmb = logic_guard.get_combatant(t_ref) if t_ref else None
+                        if t_cmb is not None and (t_cmb.hp_current <= 0 or t_cmb.defeat_state != "active"):
+                            batch_tactical_pause_reason = (
+                                f"目标 {t_cmb.name} 已被前一击击败倒下，未消耗本次攻击；可改攻其他存活敌人或调用 advance_turn。"
+                            )
+                    elif cur_name == "advance_turn":
+                        has_living_enemy = any(
+                            c.side == "enemy" and c.defeat_state == "active" and c.hp_current > 0
+                            for c in state.encounter.combatants.values()
+                        )
+                        has_living_party = any(
+                            c.side == "party" and c.defeat_state == "active" and c.hp_current > 0
+                            for c in state.encounter.combatants.values()
+                        )
+                        if not has_living_enemy:
+                            batch_tactical_pause_reason = "场上敌方单位已全部被击败，已停在 advance_turn 前；请确认是否直接调用 end_encounter 收尾战斗。"
+                        elif not has_living_party:
+                            batch_tactical_pause_reason = "队伍正式成员均已倒下，已停在 advance_turn 前；请确认战局收尾或后续裁定。"
+                        elif state.pending_spell_attacks:
+                            batch_tactical_pause_reason = "存在待结算的法术攻击（cast_id），请先调用 attack_target 结算后再推进回合。"
+                        elif batch_needs_dm_spell_followup:
+                            batch_tactical_pause_reason = "本回合刚施放需 DM 后续裁定效果的法术，请先确认是否补充状态/伤害工具后再调用 advance_turn。"
+                        elif batch_nat20_death_revival:
+                            batch_tactical_pause_reason = "角色死亡豁免掷出自然 20 已恢复 1 HP 清醒，本回合可正常行动，已停在 advance_turn 前。"
+
+                if idx > 0 and batch_tactical_pause_reason:
+                    pause_payload: Dict[str, Any] = {
+                        "ok": True,
+                        "skipped": True,
+                        "notice": batch_tactical_pause_reason,
+                    }
+                    in_active_combat = bool(combat_flow.get("combat") or (state.encounter and state.encounter.active))
+                    if idx == len(pending_calls) - 1 and (batch_changed_state or in_active_combat):
+                        live_sync = GameLogic(state).get_live_tactical_delta()
+                        if in_active_combat:
+                            live_sync += "\n" + combat_guidance(state, combat_flow, graph_state.get("initial_game_state"), compact=True)
+                        pause_payload["live_state"] = live_sync
+                    tool_messages.append(
+                        ToolMessage(
+                            content=json.dumps(pause_payload, ensure_ascii=False, separators=(",", ":"), default=str),
                             tool_call_id=cur_id,
                             name=cur_name,
                         )
@@ -1325,6 +1494,12 @@ class DMEngine:
                     batch_had_success = True
                     if execution.state_patch or before_state != state:
                         batch_changed_state = True
+                    if cur_name == "cast_spell" and isinstance(execution.payload, dict):
+                        if execution.payload.get("effect_resolution") == "dm_adjudicated":
+                            batch_needs_dm_spell_followup = True
+                    elif cur_name == "roll_death_save" and isinstance(execution.payload, dict):
+                        if execution.payload.get("outcome") == "critical_recovery":
+                            batch_nat20_death_revival = True
                     combat_flow = update_combat_flow(before_state, state, combat_flow, cur_name)
                     if execution.tool_result is not None:
                         tr_dict = execution.tool_result.model_dump(mode="json")
@@ -1351,12 +1526,22 @@ class DMEngine:
                             })
                             payload_out["snippets"] = [
                                 {
-                                    k: s[k]
-                                    for k in ("source", "heading", "content")
-                                    if isinstance(s, dict) and s.get(k)
+                                    "source": s.get("source", ""),
+                                    "heading": s.get("heading", ""),
+                                    "content": str(s.get("content") or "").strip()[:700],
                                 }
                                 for s in execution.payload["snippets"]
+                                if isinstance(s, dict)
                             ]
+                        elif cur_name == "attack_target":
+                            drop_echo = {
+                                "requested_attack_bonus",
+                                "requested_damage_expression",
+                                "modifier_source",
+                                "damage_type_display",
+                                "target_defeat_state_display",
+                            }
+                            payload_out.update({k: v for k, v in execution.payload.items() if k not in drop_echo})
                         else:
                             payload_out.update(execution.payload)
                     if execution.tool_result is not None:
@@ -1374,7 +1559,7 @@ class DMEngine:
                 if idx == len(pending_calls) - 1 and (batch_changed_state or in_active_combat):
                     live_sync = GameLogic(state).get_live_tactical_delta()
                     if in_active_combat:
-                        live_sync += "\n" + combat_guidance(state, combat_flow, graph_state.get("initial_game_state"))
+                        live_sync += "\n" + combat_guidance(state, combat_flow, graph_state.get("initial_game_state"), compact=True)
                     payload_out["live_state"] = live_sync
 
                 tool_messages.append(
