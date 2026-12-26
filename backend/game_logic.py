@@ -1871,8 +1871,16 @@ class GameLogic:
         return {"chapter": record, "patch": self._route_actor_patch(patch)}
 
     # Encounter lifecycle.
-    def start_encounter(self, enemy_names: List[str], enemy_hp: int = 10, enemy_ac: int = 10,
-                        surprised_refs: Optional[List[str]] = None, surprise_reason: str = "") -> EncounterState:
+    def start_encounter(
+        self,
+        enemy_names: List[str],
+        enemy_hp: int = 10,
+        enemy_ac: int = 10,
+        surprised_refs: Optional[List[str]] = None,
+        surprise_reason: str = "",
+        clear_previous_scene_actors: bool = False,
+        keep_actor_refs: Optional[List[str]] = None,
+    ) -> EncounterState:
         # Starting combat again while an encounter is already active corrupts turn order and enemy HP.
         if self.state.encounter and self.state.encounter.active:
             if self.state.encounter.turn_order_started:
@@ -1882,6 +1890,27 @@ class GameLogic:
             )
             if has_existing_enemies:
                 raise ValueError("An encounter is already active. Use add_enemy for reinforcements instead.")
+
+        if clear_previous_scene_actors:
+            from scene_actors import clear_non_companion_scene_actors
+
+            enemy_key_set = {str(n).strip().casefold() for n in (enemy_names or []) if str(n).strip()}
+            new_scene_sources = {
+                str(actor.source or "").strip()
+                for actor in self.state.scene_actors.values()
+                if (actor.combatant_id.casefold() in enemy_key_set or actor.name.strip().casefold() in enemy_key_set)
+                and str(actor.source or "").strip() not in {"", "scene"}
+            }
+            same_source_bystanders = [
+                actor.combatant_id
+                for actor in self.state.scene_actors.values()
+                if not actor.is_companion
+                and actor.defeat_state == "active"
+                and actor.hp_current > 0
+                and str(actor.source or "").strip() in new_scene_sources
+            ]
+            effective_keep = [*(enemy_names or []), *(keep_actor_refs or []), *same_source_bystanders]
+            clear_non_companion_scene_actors(self.state, keep_refs=effective_keep)
 
         surprised_refs = surprised_refs or []
         companion_refs = {

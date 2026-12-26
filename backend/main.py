@@ -211,6 +211,8 @@ class StartEncounterRequest(BaseModel):
     auto_roll_initiative: bool = True
     surprised_refs: List[str] = Field(default_factory=list)
     surprise_reason: str = ""
+    clear_previous_scene_actors: bool = False
+    keep_actor_refs: List[str] = Field(default_factory=list)
 
 
 class AddEnemyEncounterRequest(BaseModel):
@@ -1986,8 +1988,15 @@ async def start_encounter(game_id: str, req: StartEncounterRequest):
     state = _load_mutable_game_or_404(game_id)
     try:
         logic = GameLogic(state)
-        encounter = logic.start_encounter(req.enemy_names, enemy_hp=req.enemy_hp, enemy_ac=req.enemy_ac,
-                                          surprised_refs=req.surprised_refs, surprise_reason=req.surprise_reason)
+        encounter = logic.start_encounter(
+            req.enemy_names,
+            enemy_hp=req.enemy_hp,
+            enemy_ac=req.enemy_ac,
+            surprised_refs=req.surprised_refs,
+            surprise_reason=req.surprise_reason,
+            clear_previous_scene_actors=req.clear_previous_scene_actors,
+            keep_actor_refs=req.keep_actor_refs,
+        )
         if req.auto_roll_initiative:
             _roll_missing_initiative(logic, encounter)
     except Exception as exc:

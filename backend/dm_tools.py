@@ -110,6 +110,18 @@ class SetDefeatStateArgs(BaseModel):
 
 class SetSceneArgs(BaseModel):
     scene: str = Field(description="setup | exploration | social | combat | downtime")
+    location: str = Field(
+        default="",
+        description="可选：当队伍转移到新的地点/房间时填入新位置名称，同步更新当前所在位置。",
+    )
+    clear_previous_scene_actors: bool = Field(
+        default=False,
+        description="队伍是否已离开上一地点进入新场景。换场景时设为 True 以清理旧场景遗留的非随行 NPC 与上场战斗尸体/残余状态（正式队员与 is_companion 同行盟友自动保留）；仍在同一地点原地切换时保持 False。",
+    )
+    keep_actor_refs: Optional[List[str]] = Field(
+        default=None,
+        description="当 clear_previous_scene_actors=True 时，新场景中仍需保留在场的特定非随行 NPC 名称或 ID 列表。",
+    )
 
 
 class SetActiveCharacterArgs(BaseModel):
@@ -182,6 +194,14 @@ class StartEncounterArgs(BaseModel):
     surprise_reason: str = Field(default="")
     approach_reason: str = Field(default="")
     surprise_basis: Literal["hidden", "other"] = Field(default="hidden")
+    clear_previous_scene_actors: bool = Field(
+        default=False,
+        description="是否清理上一次战斗及旧场景遗留的非随行场景人物状态（如旧战斗的死亡尸体、昏迷俘虏或旧房间 NPC）。换了新地点/新房间开启下一轮战斗时必须设为 True；仅在同一场景原地连续爆发下一波战斗、需保留现场人物状态时设为 False（队伍成员、is_companion 同行盟友、本次参战敌人及 keep_actor_refs 会自动保留）。",
+    )
+    keep_actor_refs: Optional[List[str]] = Field(
+        default=None,
+        description="当 clear_previous_scene_actors=True 时，当前新场景中在场但不作为敌方参战的旁观/人质 NPC 名称或 ID 列表（如房内被绑的人质）。",
+    )
 
 
 class AddEnemyArgs(BaseModel):
@@ -496,7 +516,11 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     "record_major_experience": ToolSpec("record_major_experience", "记录角色的重大经历与里程碑。", RecordMajorExperienceArgs),
     "record_chapter_progress": ToolSpec("record_chapter_progress", "更新当前章节进度或标记章节完结。", RecordChapterProgressArgs),
     "set_defeat_state": ToolSpec("set_defeat_state", "设置目标的昏迷、被俘、死亡或正常状态。", SetDefeatStateArgs),
-    "set_scene": ToolSpec("set_scene", "切换当前场景模式（exploration/social/combat/downtime）。", SetSceneArgs),
+    "set_scene": ToolSpec(
+        "set_scene",
+        "切换当前场景模式（exploration/social/combat/downtime），支持同步更新所在地点并在换场景时清理上一场景遗留的尸体与非随行人物状态（clear_previous_scene_actors=True）。",
+        SetSceneArgs,
+    ),
     "set_active_character": ToolSpec("set_active_character", "切换当前行动的主控角色。", SetActiveCharacterArgs),
     "hide_actor": ToolSpec("hide_actor", "按 2024 规则结算角色的躲藏（Hide）动作。", HideActorArgs),
     "search_hidden": ToolSpec("search_hidden", "按 2024 规则搜索或被动察觉躲藏中的目标。", SearchHiddenArgs),
@@ -529,7 +553,11 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     ),
     "report_rule_conflict": ToolSpec("report_rule_conflict", "当玩家意图与 D&D 规则冲突时中止本回合写入并向玩家清晰说明。", ReportRuleConflictArgs),
     "request_player_choice": ToolSpec("request_player_choice", "在真正未决的关键分岔处暂停回合并请求玩家选择。", RequestPlayerChoiceArgs),
-    "start_encounter": ToolSpec("start_encounter", "开始战斗遭遇、生成敌人并按 2024 规则掷先攻。", StartEncounterArgs),
+    "start_encounter": ToolSpec(
+        "start_encounter",
+        "开始战斗遭遇、生成敌人并按 2024 规则掷先攻（换新场景开战时传 clear_previous_scene_actors=True 清理上场战斗遗留状态；同一场景连续战斗保持 False）。",
+        StartEncounterArgs,
+    ),
     "add_enemy": ToolSpec("add_enemy", "向进行中的战斗追加新的敌方或友方单位。", AddEnemyArgs),
     "save_monster_template": ToolSpec("save_monster_template", "在当前存档内保存自定义怪物模板。", SaveMonsterTemplateArgs),
     "spawn_monster_from_template": ToolSpec("spawn_monster_from_template", "从怪物模板生成单位加入战斗。", SpawnMonsterFromTemplateArgs),

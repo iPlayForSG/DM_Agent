@@ -191,3 +191,72 @@ def archive_inactive_encounter(state):
                     if not copied.companion_role:
                         copied.companion_role = existing.companion_role
                 state.scene_actors[key] = copied
+
+
+def clear_non_companion_scene_actors(state, *, keep_refs=None):
+    """换场景时清理上一场景遗留的非随行 NPC 与上场已结束战斗的残余单位；保留正式队员、is_companion 同行盟友及 keep_refs 指定在场人物。"""
+    keep_keys = {str(ref).strip().casefold() for ref in (keep_refs or []) if str(ref).strip()}
+
+    if state.encounter and not state.encounter.active:
+        kept_combatants = {}
+        for key, actor in state.encounter.combatants.items():
+            if actor.linked_character_id:
+                kept_combatants[key] = actor
+                continue
+            existing = state.scene_actors.get(key)
+            is_comp = bool(actor.is_companion or (existing and existing.is_companion))
+            is_kept = key.casefold() in keep_keys or actor.name.strip().casefold() in keep_keys
+            if is_comp or is_kept:
+                copied = actor.model_copy(deep=True)
+                if is_comp:
+                    copied.is_companion = True
+                    copied.side = "ally"
+                    if existing:
+                        copied.conceal_companion_stats = existing.conceal_companion_stats
+                        if not copied.companion_role:
+                            copied.companion_role = existing.companion_role
+                state.scene_actors[key] = copied
+        state.encounter.combatants = kept_combatants
+        state.encounter.initiative_order = [
+            cid for cid in state.encounter.initiative_order if cid in kept_combatants
+        ]
+
+    removed_ids = set()
+    cleared_names = []
+    for aid, actor in list(state.scene_actors.items()):
+        if actor.is_companion:
+            continue
+        if aid.casefold() in keep_keys or actor.name.strip().casefold() in keep_keys:
+            continue
+        removed_ids.add(aid)
+        cleared_names.append(actor.name)
+        del state.scene_actors[aid]
+
+    if removed_ids:
+        if state.active_spell_effects:
+            from game_logic import GameLogic
+            from spell_effects import end_effect
+
+            logic = GameLogic(state)
+            for eff in list(state.active_spell_effects):
+                if eff.target_id in removed_ids or eff.caster_id in removed_ids:
+                    affected_caster_id = eff.caster_id
+                    affected_spell = eff.spell_name
+                    end_effect(logic, eff, "离开旧场景")
+                    caster_char = state.characters.get(affected_caster_id)
+                    if (
+                        caster_char
+                        and caster_char.concentration_spell == affected_spell
+                        and not any(
+                            rem.caster_id == affected_caster_id and rem.spell_name == affected_spell
+                            for rem in state.active_spell_effects
+                        )
+                    ):
+                        caster_char.concentration_spell = ""
+                        caster_char.concentration_spell_level = 0
+        if state.granted_dice:
+            state.granted_dice = [
+                b for b in state.granted_dice if b.target_id not in removed_ids and b.source_id not in removed_ids
+            ]
+
+    return cleared_names

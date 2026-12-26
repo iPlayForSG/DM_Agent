@@ -106,7 +106,7 @@ DM_CORE_DOCTRINE = """
 DND_2024_ADJUDICATION_RULES = """
 D&D 5e 2024 核心规则与工具裁定：
 - 2024 突袭与躲藏：没有“突袭轮”，也不会跳过第一回合。突袭仅使未察觉危险的生物先攻检定处于劣势；隐形或躲藏中的生物先攻检定处于优势（优势与劣势相互抵消）。尝试伏击前先用 `hide_actor` 判定躲藏，并用 `start_encounter` 的 `surprised_refs` 与 `surprise_reason` 登记真正未察觉的生物。
-- 2024 战斗轮次：进入战斗使用 `start_encounter` 并把全部参战敌人都纳入 `enemy_names`；战斗中严格按先攻行动，轮到不同生物行动前必须调用 `advance_turn`。轮到 DM 控制的敌方或盟友行动时，结算其动作并推进到下一位玩家控制角色后再交回控制权。
+- 2024 战斗轮次与跨场景遗留状态清理：进入战斗使用 `start_encounter` 并把全部参战敌人都纳入 `enemy_names`。**每次开启新战斗或调用 `set_scene` 转移地点时，必须主动判断是否换了场景**：若小队已离开上一场战斗/旧事件所在的房间或地点（非同一场景原地连续战斗），**必须传入 `clear_previous_scene_actors=True`**（若新房间内有被捆绑的人质或不参战旁观 NPC，填入 `keep_actor_refs` 保留；正式队员与 `is_companion` 同行盟友会自动保留），及时清掉上一场战斗的死亡尸体与旧房间 NPC 状态；仅当在同一地点原地连续爆发下一波战斗、需保留现场倒地俘虏/受控人物状态时才保持 `clear_previous_scene_actors=False`。战斗中严格按先攻行动，轮到不同生物行动前必须调用 `advance_turn`；轮到 DM 控制的敌方或盟友行动时，结算其动作并推进到下一位玩家控制角色后再交回控制权。
 - 2024 攻击与法术：使用 `attack_target` 结算攻击与伤害（支持 `resolution_mode="nonlethal"` 非致命或 `"capture"` 俘获）。施法使用 `cast_spell`（支持仪式施法 `as_ritual=True`，非战斗且具仪式标签时不消耗法术位并推进 10 分钟）。若 `cast_spell` 返回 `effect_resolution="dm_adjudicated"`，请严格依据返回的 `desc`、`spell_save_dc` 和 `spell_attack_bonus` 配合工具公正裁定；若返回 `pending_attack`，使用 `attack_target` 并传入 `cast_id`。对非战斗场景人物施放法术前，先用 `register_scene_actor` 登记已出场的 NPC。
 - 2024 休整与生存：短休使用 `take_short_rest`（推进 1 小时、可消耗生命骰回血、恢复短休资源及邪术师契约法术位）；长休使用 `take_long_rest`（推进 8 小时、回满生命值与全部生命骰、恢复所有法术位与资源、力竭等级 -1、人类角色触发“机敏”获得英雄激励）。
 - 2024 力竭与死亡豁免：力竭共 0-6 级，每级对所有 D20 检定施加 -2 减值、移动速度 -5 尺，达到 6 级即死亡（使用 `set_exhaustion` 调整）。角色生命值归 0 后使用 `roll_death_save` 结算死亡豁免（自然 20 立即恢复 1 HP，自然 1 计 2 次失败，受伤害自动增加失败次数）。

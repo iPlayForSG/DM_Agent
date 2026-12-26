@@ -717,16 +717,48 @@ class AgentToolService:
             state_patch=result["patch"],
         )
 
-    def set_scene(self, state: GameState, scene: str) -> AgentToolExecution:
+    def set_scene(
+        self,
+        state: GameState,
+        scene: str,
+        location: str = "",
+        clear_previous_scene_actors: bool = False,
+        keep_actor_refs: Optional[List[str]] = None,
+    ) -> AgentToolExecution:
+        if clear_previous_scene_actors and state.encounter and state.encounter.active:
+            return self._error("当前战斗仍在进行中，不能通过 set_scene 清空在场单位；请先结束战斗或在新遭遇中使用 clear_previous_scene_actors。")
         logic = GameLogic(state)
         normalized = logic.set_scene(scene)
-        payload = {"scene": normalized}
+        patch: Dict[str, Any] = {"scene": normalized}
+        payload: Dict[str, Any] = {"scene": normalized}
+        clean_loc = str(location or "").strip()
+        if clean_loc:
+            resolved_loc = logic.resolve_display_label(clean_loc)
+            state.campaign.current_location = resolved_loc
+            payload["location"] = resolved_loc
+            patch["campaign"] = {"current_location": resolved_loc, "phase": state.campaign.phase}
+        if clear_previous_scene_actors:
+            from scene_actors import clear_non_companion_scene_actors
+
+            cleared = clear_non_companion_scene_actors(state, keep_refs=keep_actor_refs)
+            payload["cleared_scene_actors"] = cleared
+            patch["scene_actors"] = {k: v.model_dump(mode="json") for k, v in state.scene_actors.items()}
+            patch["active_spell_effects"] = [e.model_dump(mode="json") for e in state.active_spell_effects]
+            patch["granted_dice"] = [b.model_dump(mode="json") for b in state.granted_dice]
+            if state.encounter is not None:
+                patch["encounter"] = state.encounter.model_dump(mode="json")
+        loc_suffix = f"（{payload['location']}）" if payload.get("location") else ""
+        clear_suffix = (
+            f"，已清理上一场景遗留人物：{', '.join(payload['cleared_scene_actors'])}"
+            if payload.get("cleared_scene_actors")
+            else ""
+        )
         return self._success(
             tool_name="scene.set",
-            summary=f"场景切换为：{self.library.localize_game_terms(normalized)}",
+            summary=f"场景切换为：{self.library.localize_game_terms(normalized)}{loc_suffix}{clear_suffix}",
             payload=payload,
             event_type="scene_changed",
-            state_patch={"scene": normalized},
+            state_patch=patch,
         )
 
     def set_active_character(self, state: GameState, character_ref: str) -> AgentToolExecution:
@@ -1075,16 +1107,35 @@ class AgentToolService:
         surprise_reason: str = "",
         approach_reason: str = "",
         surprise_basis: str = "hidden",
+        clear_previous_scene_actors: bool = False,
+        keep_actor_refs: Optional[List[str]] = None,
     ) -> AgentToolExecution:
         if surprise_basis not in {"hidden", "other"}:
             return self._error("Surprise basis must be hidden or other")
         if surprised_refs and surprise_basis == "other" and not approach_reason.strip():
             return self._error("Explain the established non-hiding cause of an unaware combat start")
+        before_actor_names = {
+            aid: actor.name
+            for aid, actor in state.scene_actors.items()
+            if not actor.is_companion
+        }
+        if state.encounter and not state.encounter.active:
+            for cid, cmb in state.encounter.combatants.items():
+                if not cmb.linked_character_id and not cmb.is_companion:
+                    before_actor_names.setdefault(cid, cmb.name)
+
         work = state.model_copy(deep=True)
         logic = GameLogic(work)
         try:
-            encounter = logic.start_encounter(enemy_names, enemy_hp=enemy_hp, enemy_ac=enemy_ac,
-                                              surprised_refs=surprised_refs, surprise_reason=surprise_reason)
+            encounter = logic.start_encounter(
+                enemy_names,
+                enemy_hp=enemy_hp,
+                enemy_ac=enemy_ac,
+                surprised_refs=surprised_refs,
+                surprise_reason=surprise_reason,
+                clear_previous_scene_actors=clear_previous_scene_actors,
+                keep_actor_refs=keep_actor_refs,
+            )
         except ValueError as exc:
             return self._error(str(exc))
         if auto_roll_initiative:
@@ -1094,6 +1145,9 @@ class AgentToolService:
                     logic.roll_initiative(combatant.combatant_id)
 
         state.characters, state.encounter, state.scene, state.campaign = work.characters, work.encounter, work.scene, work.campaign
+        state.scene_actors = work.scene_actors
+        state.active_spell_effects = work.active_spell_effects
+        state.granted_dice = work.granted_dice
         state.active_character_id = work.active_character_id
 
         combatant_statblocks: Dict[str, Any] = {}
@@ -1106,6 +1160,13 @@ class AgentToolService:
             if tmpl_summary:
                 combatant_statblocks[mid] = tmpl_summary
 
+        surviving_ids = set(state.scene_actors.keys()) | set(encounter.combatants.keys())
+        cleared_actors = (
+            [aname for aid, aname in before_actor_names.items() if aid not in surviving_ids]
+            if clear_previous_scene_actors
+            else []
+        )
+
         payload = {
             "encounter_id": encounter.encounter_id,
             "enemy_names": enemy_names,
@@ -1117,6 +1178,7 @@ class AgentToolService:
             "approach_reason": approach_reason,
             "surprise_basis": surprise_basis,
             "current_combatant_id": state.encounter.current_combatant_id if state.encounter else None,
+            **({"cleared_scene_actors": cleared_actors} if cleared_actors else {}),
             **({"combatant_statblocks": combatant_statblocks} if combatant_statblocks else {}),
         }
         return self._success(
@@ -1124,7 +1186,12 @@ class AgentToolService:
             summary=f"遭遇开始：{len(enemy_names)} 组敌人",
             payload=payload,
             event_type="encounter_started",
-            state_patch={"scene": "combat", "encounter": encounter.model_dump(mode="json"), "active_character_id": state.active_character_id},
+            state_patch={
+                "scene": "combat",
+                "encounter": encounter.model_dump(mode="json"),
+                "scene_actors": {k: v.model_dump(mode="json") for k, v in state.scene_actors.items()},
+                "active_character_id": state.active_character_id,
+            },
         )
 
     def add_enemy(
