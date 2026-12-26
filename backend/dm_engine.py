@@ -1745,7 +1745,7 @@ class DMEngine:
 
     @staticmethod
     def _ensure_feature_annotations(response_text: str, tool_results: List[Dict[str, Any]]) -> str:
-        """当本回合调用了公开的 use_feature（含搭配的 adjust_hp 治疗/生命结算）而模型漏写行内标记时，自动补入对应段落。"""
+        """当本回合调用了公开的 use_feature 或 cast_spell（含搭配的 adjust_hp 治疗/生命结算）而模型漏写行内标记时，自动补入对应段落。"""
         if not response_text or not tool_results:
             return response_text
         paragraphs = [part.strip() for part in re.split(r"\n\s*\n", response_text) if part.strip()]
@@ -1756,7 +1756,8 @@ class DMEngine:
         total = len(tool_results)
         while idx < total:
             tr = tool_results[idx] or {}
-            if tr.get("tool_name") == "feature.use" and tr.get("status", "success") == "success":
+            tname = tr.get("tool_name")
+            if tname == "feature.use" and tr.get("status", "success") == "success":
                 payload = tr.get("payload") or {}
                 if str(payload.get("visibility") or "public").lower() != "hidden":
                     actor_name = str(payload.get("actor_name") or "").strip()
@@ -1791,6 +1792,49 @@ class DMEngine:
                             target_p = next((p_i for p_i, p_text in enumerate(paragraphs) if feat_name in p_text), None)
                         if target_p is None and actor_name:
                             target_p = next((p_i for p_i, p_text in enumerate(paragraphs) if actor_name in p_text), None)
+                        if target_p is None:
+                            target_p = len(paragraphs) - 1
+                        paragraphs[target_p] = f"{paragraphs[target_p]} {marker}"
+            elif tname == "magic.cast_spell" and tr.get("status", "success") == "success":
+                payload = tr.get("payload") or {}
+                if str(payload.get("visibility") or "public").lower() != "hidden":
+                    caster_name = str(payload.get("caster_name") or "").strip()
+                    spell_raw = str(payload.get("spell_name") or "").strip()
+                    spell_disp = str(payload.get("spell_name_display") or spell_raw).strip()
+                    raw_summary = str(tr.get("summary") or "").split(" | ")[0].strip()
+                    hp_suffix = ""
+                    if payload.get("effect_resolution") == "dm_adjudicated" and idx + 1 < total:
+                        nxt = tool_results[idx + 1] or {}
+                        if nxt.get("tool_name") == "target.adjust_hp" and nxt.get("status", "success") == "success":
+                            hp_core = str(nxt.get("summary") or "").split(" | ")[0].strip()
+                            if hp_core:
+                                hp_suffix = f" -> {hp_core}"
+                                idx += 1
+                    joined = "\n\n".join(paragraphs)
+                    name_alts = "|".join(re.escape(n) for n in dict.fromkeys([spell_disp, spell_raw]) if n)
+                    caster_prefix = rf"[^\n*]*{re.escape(caster_name)}" if caster_name else ""
+                    already_tagged = bool(
+                        name_alts
+                        and re.search(
+                            rf"\*\*(?:法术|特性)｜{caster_prefix}[^\n*]*?(?:{name_alts})[^\n*]*\*\*",
+                            joined,
+                        )
+                    )
+                    if raw_summary and not already_tagged:
+                        marker = f"**法术｜{raw_summary}{hp_suffix}**"
+                        target_p = next(
+                            (
+                                p_i
+                                for p_i, p_text in enumerate(paragraphs)
+                                if (caster_name and caster_name in p_text)
+                                and ((spell_disp and spell_disp in p_text) or (spell_raw and spell_raw in p_text))
+                            ),
+                            None,
+                        )
+                        if target_p is None and spell_disp:
+                            target_p = next((p_i for p_i, p_text in enumerate(paragraphs) if spell_disp in p_text), None)
+                        if target_p is None and caster_name:
+                            target_p = next((p_i for p_i, p_text in enumerate(paragraphs) if caster_name in p_text), None)
                         if target_p is None:
                             target_p = len(paragraphs) - 1
                         paragraphs[target_p] = f"{paragraphs[target_p]} {marker}"

@@ -789,7 +789,12 @@ class AgentToolService:
         state.characters, state.encounter = work.characters, work.encounter
         state.granted_dice = work.granted_dice
         patch['granted_dice'] = [b.model_dump(mode='json') for b in state.granted_dice]
-        summary = f"{payload.get('actor_name', '')} {payload.get('label', tool_name)}"
+        spent_combat_action = bool(
+            payload.get("action_spent")
+            or (tool_name == "search_hidden" and state.encounter and state.encounter.active and not payload.get("passive"))
+        )
+        cost_note = "（动作）" if spent_combat_action else ""
+        summary = f"{payload.get('actor_name', '')} {payload.get('label', tool_name)}{cost_note}"
         if "success" in payload:
             summary += f"：{payload.get('total', payload.get('stealth_total'))} vs DC {payload.get('dc', 15)}，{check_outcome_text(payload)}"
         return self._success(tool_name=tool_name, summary=summary, payload=payload,
@@ -1359,9 +1364,28 @@ class AgentToolService:
                                                attacker_sees_invisible, target_sees_invisible)
             except ValueError as exc:
                 return self._error(str(exc))
+            in_combat = bool(state.encounter and state.encounter.active)
+            spell_disp = self.library.localize_game_terms(result["spell_name"])
+            cost_note = "（法术攻击结算）" if in_combat else ""
+            damage_type_disp = self.library.localize_game_terms(result.get("damage_type", ""))
+            summary = (
+                f"{result['attacker_name']} {spell_disp}{cost_note}"
+                f"{self._roll_mode_summary(result.get('roll_mode', 'normal'))}："
+                f"{result['attack_total']} vs AC {result['target_ac']} -> {attack_outcome_text(result)}"
+            )
+            if result["hit"]:
+                summary += f"，{attack_damage_text(result)}"
+                if damage_type_disp:
+                    summary += f" {damage_type_disp}"
+                summary += self._concentration_summary(result.get("concentration_check"))
+                if result.get("target_defeat_state", "active") != "active":
+                    defeat_disp = self.library.localize_game_terms(str(result["target_defeat_state"]).title())
+                    summary += f" | 目标{defeat_disp}"
+            if reason:
+                summary += f" | {self.library.localize_game_terms(reason)}"
             return self._success(
                 tool_name="combat.attack_target", event_type="attack_resolved",
-                summary=f"{result['attacker_name']} {result['spell_name']}：{result['attack_total']} vs AC {result['target_ac']} -> {attack_outcome_text(result)}，{attack_damage_text(result)}",
+                summary=summary,
                 payload={key: value for key, value in result.items() if key != "patch"}, state_patch=result["patch"],
             )
         logic = GameLogic(state)
@@ -1462,9 +1486,28 @@ class AgentToolService:
         concentration_check = result.get("concentration_check")
         if concentration_check:
             payload["concentration_check"] = concentration_check
+        try:
+            action_patch = logic.mark_current_action_used("attack_target")
+        except ValueError as exc:
+            return self._error(str(exc))
+        in_combat = bool(state.encounter and state.encounter.active)
+        atk_name_disp = self.library.localize_game_terms(resolved_attack_name) if resolved_attack_name else ""
+        tag_parts: List[str] = []
+        if atk_name_disp:
+            tag_parts.append(atk_name_disp)
+        if in_combat and state.encounter:
+            used_atks = int(state.encounter.turn_attacks_used or 1)
+            max_atks = int(state.encounter.turn_attacks_max or 1)
+            if max_atks > 1:
+                tag_parts.append(
+                    f"动作 · 多段攻击 1/{max_atks}" if used_atks == 1 else f"同动作追击 {used_atks}/{max_atks}"
+                )
+            else:
+                tag_parts.append("动作")
+        tag_text = f"（{' · '.join(tag_parts)}）" if tag_parts else ""
         hit_display = attack_outcome_text(result)
         summary = (
-            f"{result['attacker_name']} 攻击 {result['target_name']}{self._roll_mode_summary(result['roll_mode'])}："
+            f"{result['attacker_name']} 攻击 {result['target_name']}{tag_text}{self._roll_mode_summary(result['roll_mode'])}："
             f"{result['attack_total']} vs AC {result['target_ac']} -> "
             f"{hit_display}"
         )
@@ -1477,10 +1520,6 @@ class AgentToolService:
                 summary += f" | 目标{target_defeat_state_display}"
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
-        try:
-            action_patch = logic.mark_current_action_used("attack_target")
-        except ValueError as exc:
-            return self._error(str(exc))
         return self._success(
             tool_name="combat.attack_target",
             summary=summary,
@@ -1543,7 +1582,9 @@ class AgentToolService:
             "modifier_source": "character_sheet" if actor else "combatant_sheet",
             "reason": reason,
         }
-        summary = f"{result['actor_name']} {skill_display}检定{self._roll_mode_summary(roll_mode)} {result['total']}"
+        in_combat = bool(state.encounter and state.encounter.active)
+        cost_note = "（动作）" if in_combat else ""
+        summary = f"{result['actor_name']} {skill_display}检定{cost_note}{self._roll_mode_summary(roll_mode)} {result['total']}"
         if dc > 0:
             summary += f" vs DC {dc} -> {check_outcome_text(result)}"
         elif result.get("natural") in (1, 20):
@@ -1849,11 +1890,29 @@ class AgentToolService:
             code = "rule_conflict" if isinstance(exc, RuleConflict) else "rules_unavailable" if isinstance(exc, RulesUnavailable) else "resolution_error"
             return self._error(str(exc), {"ok": False, "code": code, "error": str(exc)})
         payload["reason"] = reason
-        summary = f"{payload['caster_name']} 施放 {payload['spell_name']}"
+        spell_display = self.library.localize_game_terms(payload["spell_name"])
+        payload["spell_name_display"] = spell_display
+        in_combat = bool(state.encounter and state.encounter.active)
+        slot_lvl = int(payload.get("resolved_slot_level") or 0)
         if payload.get("as_ritual"):
-            summary += "（仪式施法，耗时 +10 分钟）"
-        elif payload["resolved_slot_level"]:
-            summary += f"，消耗 {payload['resolved_slot_level']} 环法术位"
+            cost_note = "（仪式施法 · +10 分钟 · 不耗法术位）"
+        else:
+            cost_parts: List[str] = []
+            if in_combat:
+                cost_parts.append(self._action_cost_display(str(payload.get("action_cost") or "action")))
+            if slot_lvl > 0:
+                rem_slots = payload.get("remaining_slots") or {}
+                slot_entry = rem_slots.get(slot_lvl) or rem_slots.get(str(slot_lvl)) or {}
+                tot = int(slot_entry.get("total") or 0) if isinstance(slot_entry, dict) else 0
+                if tot > 0:
+                    rem = max(0, tot - int(slot_entry.get("used") or 0))
+                    cost_parts.append(f"消耗 {slot_lvl} 环法术位，余 {rem}/{tot}")
+                else:
+                    cost_parts.append(f"消耗 {slot_lvl} 环法术位")
+            elif in_combat:
+                cost_parts.append("戏法")
+            cost_note = f"（{' · '.join(cost_parts)}）" if cost_parts else ""
+        summary = f"{payload['caster_name']} 施放 {spell_display}{cost_note}"
         summaries = [event.get("summary") or (f"{event.get('spell_name', '')}：{event.get('reason', '')}" if event.get("type") == "effect_ended" else "") for event in payload.get("effect_events", [])]
         if any(summaries):
             summary += " | " + " | ".join(text for text in summaries if text)
@@ -1922,7 +1981,13 @@ class AgentToolService:
             "action_cost": action_cost,
             "reason": reason,
         }
-        summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}"
+        in_combat = bool(state.encounter and state.encounter.active)
+        item_cost_note = (
+            f"（{self._action_cost_display(action_cost)}，余 {item.quantity}）"
+            if in_combat
+            else ""
+        )
+        summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}{item_cost_note}"
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         try:

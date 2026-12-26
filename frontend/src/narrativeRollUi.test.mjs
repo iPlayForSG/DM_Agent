@@ -32,4 +32,9 @@ test("物品增减标记用独立样式，普通粗体不染色", () => {
     narrativeEmphasisClass("strong", "特性｜沐诗雨 使用特性：圣疗（附赠动作） -> 沐瑞安 HP +5 -> 7/9"),
     "narrative-feature-result",
   );
+  assert.equal(
+    narrativeEmphasisClass("strong", "法术｜沐瑞安 施放 命令术（动作 · 消耗 1 环法术位，余 0/2）"),
+    "narrative-spell-result",
+  );
+  assert.equal(narrativeEmphasisClass("em", "法术｜不应命中斜体"), "");
 });

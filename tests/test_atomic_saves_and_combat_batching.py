@@ -19,7 +19,7 @@ from combat_flow import guidance, initial_flow
 from dm_engine import DMEngine
 from game_logic import GameLogic
 from model_backends import ANTIGRAVITY_CLI_PROVIDER, CodingAgentCLIChatModel
-from models import Character, InventoryItem, MonsterTextEntry, Stats
+from models import Character, InventoryItem, MonsterTextEntry, SpellSlot, Stats
 from roll_capture import capture_rolls
 from rules_catalog import RuleCatalog
 from storage import MonsterStorage
@@ -346,6 +346,119 @@ class AtomicSavesAndCombatBatchingTests(unittest.TestCase):
             methods = [r.get("method") for r in fake_proc.requests if "method" in r]
             self.assertEqual(methods.count("session/new"), 2)
             self.assertEqual(methods.count("session/close"), 1)
+
+    def test_deterministic_combat_cost_tags_avoid_all_corner_cases_and_backfill_spell_badges(self) -> None:
+        state = build_test_state(True)
+        hero = state.get_active_char()
+        hero.name = "沐瑞安"
+        hero.class_name = "Cleric"
+        hero.level = 1
+        hero.hp_current = 9
+        hero.hp_max = 9
+        hero.inventory = [
+            InventoryItem(name="Rapier", type="weapon", is_equipped=True, quantity=1),
+            InventoryItem(name="Potion of Healing", type="consumable", quantity=2),
+        ]
+        hero.bonus_spells = ["Fire Bolt"]
+        hero.spells.cantrips = ["Fire Bolt"]
+        hero.spells.prepared = ["Command", "Cure Wounds", "Guiding Bolt"]
+        hero.spells.slots = {"1": SpellSlot(level=1, total=2, used=0)}
+
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+
+        # A. 非战斗探索阶段：技能检定与施法均不打（动作）标签，但施法仍精确显示法术位余量
+        with patch("game_logic.random.randint", return_value=14):
+            out_skill = service.roll_skill_check(state, actor_ref="沐瑞安", skill_name="Perception", dc=12)
+        self.assertTrue(out_skill.ok)
+        self.assertNotIn("（动作）", out_skill.tool_result.summary)
+
+        reg_npc = service.register_scene_actor(state, name="格鲁姆沙", source="哨站", template_ref="mon-mm25-goblin-warrior")
+        self.assertTrue(reg_npc.ok, reg_npc.error)
+        with patch("game_logic.random.randint", return_value=8):
+            out_spell = service.cast_spell(state, caster_ref="沐瑞安", spell_name="Cure Wounds", target_ref="沐瑞安")
+        self.assertTrue(out_spell.ok, out_spell.error)
+        self.assertNotIn("动作", out_spell.tool_result.summary)
+        self.assertIn("消耗 1 环法术位，余 1/2", out_spell.tool_result.summary)
+
+        # B. 进入战斗：检验单次攻击、多段同动作追击、法术+cast_id 不双重计动作、豁免/被动察觉/死亡豁免绝不误标动作
+        state.campaign.selected_adventure_id = "mod-waterdeep-vault"
+        comp = service.recruit_companion(
+            state,
+            name="雷纳尔",
+            template_ref="mod-npc-renaer-neverember",
+            role="无冬家贵族剑客",
+        )
+        self.assertTrue(comp.ok, comp.error)
+        renaer_id = comp.payload["actor_id"]
+
+        logic = GameLogic(state)
+        enc = logic.start_encounter(["格鲁姆沙"])
+        boss = next(c for c in enc.combatants.values() if c.side == "enemy")
+        boss.hp_current = 45
+        boss.hp_max = 45
+        logic.set_initiative(renaer_id, 25)
+        logic.set_initiative(hero.character_id, 18)
+        logic.set_initiative(boss.combatant_id, 10)
+
+        # 1) 雷纳尔 3 段多重攻击：首击标“动作 · 多段攻击 1/3”，第 2、3 击标“同动作追击 2/3、3/3”
+        with patch("game_logic.random.randint", return_value=15):
+            r1 = service.attack_target(state, attacker_ref=renaer_id, target_ref=boss.combatant_id, attack_name="匕首", attack_bonus=5, damage_expression="1d4+3", damage_type="piercing")
+            r2 = service.attack_target(state, attacker_ref=renaer_id, target_ref=boss.combatant_id, attack_name="刺剑", attack_bonus=5, damage_expression="1d8+3", damage_type="piercing")
+            r3 = service.attack_target(state, attacker_ref=renaer_id, target_ref=boss.combatant_id, attack_name="刺剑", attack_bonus=5, damage_expression="1d8+3", damage_type="piercing")
+        self.assertIn("（匕首 · 动作 · 多段攻击 1/3）", r1.tool_result.summary)
+        self.assertIn("（刺剑 · 同动作追击 2/3）", r2.tool_result.summary)
+        self.assertIn("（刺剑 · 同动作追击 3/3）", r3.tool_result.summary)
+
+        service.advance_turn(state)
+
+        # 2) 沐瑞安战斗回合：饮用治疗药水（附赠动作，余 1） + 火焰箭戏法（动作 · 戏法） + cast_id 法术攻击结算（不重复标动作，未命中不写伤害 0）
+        use_pot = service.use_item(state, user_ref="沐瑞安", item_name="Potion of Healing")
+        self.assertTrue(use_pot.ok, use_pot.error)
+        self.assertIn("（附赠动作，余 1）", use_pot.tool_result.summary)
+
+        fb_cast = service.cast_spell(state, caster_ref="沐瑞安", spell_name="Fire Bolt")
+        self.assertTrue(fb_cast.ok, fb_cast.error)
+        self.assertIn("施放 火焰箭（动作 · 戏法）", fb_cast.tool_result.summary)
+        cast_id = fb_cast.payload["cast_id"]
+        self.assertTrue(cast_id)
+
+        with patch("game_logic.random.randint", return_value=2):
+            fb_miss = service.attack_target(state, attacker_ref="沐瑞安", target_ref=boss.combatant_id, cast_id=cast_id)
+        self.assertTrue(fb_miss.ok, fb_miss.error)
+        self.assertIn("火焰箭（法术攻击结算）", fb_miss.tool_result.summary)
+        self.assertNotIn("（动作）", fb_miss.tool_result.summary)
+        self.assertNotIn("伤害 0", fb_miss.tool_result.summary)
+
+        # 3) 被动豁免与死亡豁免绝不误标（动作）
+        with patch("game_logic.random.randint", return_value=12):
+            sv = service.roll_saving_throw(state, target_ref="沐瑞安", save_name="wisdom", dc=13)
+        self.assertNotIn("动作", sv.tool_result.summary)
+
+        logic.update_target_hp("沐瑞安", -state.get_active_char().hp_current)
+        with patch("game_logic.random.randint", return_value=14):
+            ds = service.roll_death_save(state, character_ref="沐瑞安")
+        self.assertTrue(ds.ok, ds.error)
+        self.assertNotIn("动作", ds.tool_result.summary)
+
+        # 4) 验证 DMEngine._ensure_feature_annotations 自动补齐漏写的 **法术｜...**（不重复追加已有标记）
+        raw_prose = "沐瑞安踏前一步，低沉吐出威严音节逼迫格鲁姆沙弃械跪地。"
+        fake_results = [
+            {
+                "tool_name": "magic.cast_spell",
+                "status": "success",
+                "summary": "沐瑞安 施放 命令术（动作 · 消耗 1 环法术位，余 0/2） | 格鲁姆沙 感知豁免 9 vs DC 13 -> 失败",
+                "payload": {
+                    "caster_name": "沐瑞安",
+                    "spell_name": "Command",
+                    "spell_name_display": "命令术",
+                    "effect_resolution": "completed",
+                },
+            }
+        ]
+        annotated = DMEngine._ensure_feature_annotations(raw_prose, fake_results)
+        self.assertIn("**法术｜沐瑞安 施放 命令术（动作 · 消耗 1 环法术位，余 0/2）**", annotated)
+        # 幂等校验：模型已写时不重复追加
+        self.assertEqual(DMEngine._ensure_feature_annotations(annotated, fake_results), annotated)
 
 
 if __name__ == "__main__":
