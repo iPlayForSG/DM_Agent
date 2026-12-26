@@ -16,6 +16,7 @@ os.environ.setdefault("DM_AGENT_SKIP_DOTENV", "1")
 from langchain_core.messages import HumanMessage, message_chunk_to_message
 
 from antigravity_transport import (
+    _idle_timeout_seconds,
     acp_server_command,
     close_antigravity_sessions,
     resolve_acp_model_id,
@@ -165,6 +166,9 @@ class AntigravityTransportTests(unittest.TestCase):
         self.assertEqual(resolve_acp_model_id("gemini-4-neon-low", "high", AVAILABLE_AGY_MODELS), "gemini-4-neon-high")
 
     def test_acp_command_and_warm_session_isolate_plan_mode_and_stream_chunks(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGY_SESSION_IDLE_TIMEOUT_S", None)
+            self.assertEqual(_idle_timeout_seconds(), 1800.0)
         cmd = acp_server_command("/fake/agy")
         self.assertIn("acp", cmd)
         self.assertIn("--include-default-customizations=false", cmd)

@@ -350,7 +350,7 @@ class AgentToolService:
         payload = {"entry": entry, "log_size": len(state.adventure_log)}
         return self._success(
             tool_name="log.append",
-            summary=f"Adventure log appended: {entry}",
+            summary=f"冒险日志已记录：{entry}",
             payload=payload,
             event_type="log_entry",
             content=entry,

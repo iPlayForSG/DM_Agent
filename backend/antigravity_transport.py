@@ -44,9 +44,9 @@ _TRANSIENT_MARKERS = (
 
 def _idle_timeout_seconds() -> float:
     try:
-        return max(30.0, float(os.getenv("AGY_SESSION_IDLE_TIMEOUT_S", "300")))
+        return max(30.0, float(os.getenv("AGY_SESSION_IDLE_TIMEOUT_S", "1800")))
     except (TypeError, ValueError):
-        return 300.0
+        return 1800.0
 
 
 def _sanitized_agy_env() -> dict[str, str]:
@@ -556,9 +556,8 @@ class _WarmAntigravitySession:
                     (f"UPDATED_AVAILABLE_TOOLS_JSON:\n{next_tools_json}\n\n" if tools_changed else "")
                     + "INCREMENTAL_CONVERSATION_APPEND_JSON:\n"
                     + json.dumps(compact_delta, ensure_ascii=False, separators=(",", ":"), default=str)
-                    + "\n\nContinue adjudicating this D&D 5e 2024 turn from the newly executed tool result(s) above "
-                    "(only the tool_call_id(s) returned above were executed in this batch; invoke any remaining needed tools if applicable). "
-                    "Obey all prior system rules and return raw JSON only matching REQUIRED_JSON_SCHEMA without markdown fences."
+                    + "\n\n请基于上方刚执行完毕的工具结果继续裁定本轮 D&D 5e 2024 回合（本批仅执行了上方返回的 tool_call_id；若仍需后续工具请继续调用，否则输出纯简体中文最终剧情正文，严禁夹杂任何英文单词）。"
+                    "严格遵守前序全部系统规则，仅输出符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象，不要包裹 Markdown 代码块。"
                 )
             elif can_reuse_cross_turn and session_ctx is not None:
                 session_id = self._active_session_id
@@ -583,8 +582,8 @@ class _WarmAntigravitySession:
                     + json.dumps(transcript[1], ensure_ascii=False, separators=(",", ":"), default=str)
                 )
                 parts.append(
-                    "Start adjudicating this new player turn in D&D 5e 2024 using the updated authoritative state above and all prior system rules. "
-                    "Return raw JSON only matching REQUIRED_JSON_SCHEMA without markdown fences."
+                    "请基于上方同步的最新权威状态与前序全部系统规则，开始裁定本轮玩家的新行动（输出纯简体中文，严禁在中文叙事中夹杂任何英文单词）。"
+                    "仅输出符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象，不要包裹 Markdown 代码块。"
                 )
                 effective_prompt = "\n\n".join(parts)
             else:
