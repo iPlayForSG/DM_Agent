@@ -1563,6 +1563,23 @@ class AgentToolService:
             state_patch=action_patch,
         )
 
+    @staticmethod
+    def _validate_damage_expression(expression: str) -> Optional[str]:
+        clean = str(expression or "").strip().lower().replace(" ", "")
+        if not clean:
+            return None
+        dice_match = re.fullmatch(r"(\d+)d(\d+)([\+\-]\d+)?", clean)
+        if dice_match:
+            count = int(dice_match.group(1))
+            sides = int(dice_match.group(2))
+            mod = int(dice_match.group(3)) if dice_match.group(3) else 0
+            if not (1 <= count <= 100 and 1 <= sides <= 1000 and abs(mod) <= 100000):
+                return f"豁免伤害骰式超出允许范围：{expression}"
+            return None
+        if re.fullmatch(r"\d+", clean) and int(clean) <= 100000:
+            return None
+        return f"无效的豁免伤害骰式：{expression}"
+
     def roll_saving_throw(
         self,
         state: GameState,
@@ -1574,10 +1591,20 @@ class AgentToolService:
         roll_mode: str = "normal",
         source_ref: str = "",
         spell_name: str = "",
+        damage_expression: str = "",
+        damage_type: str = "",
+        half_on_success: bool = False,
+        fail_conditions: Optional[List[str]] = None,
     ) -> AgentToolExecution:
-        from spell_rules import automatic_save_rule
+        from spell_rules import automatic_save_rule, RuleConflict
         if automatic_save_rule(spell_name, self.library):
             return self._error("该法术的豁免由施法和来源事件自动结算，不可另行重掷。")
+        dmg_err = self._validate_damage_expression(damage_expression)
+        if dmg_err:
+            return self._error(dmg_err)
+        clean_damage_expr = str(damage_expression or "").strip().lower().replace(" ", "")
+        raw_fail_conditions = [str(c).strip() for c in (fail_conditions or []) if str(c).strip()]
+
         logic = GameLogic(state)
         requested_save_name = save_name
         canonical_save_name = self.rules_catalog.normalize_save_name(save_name)
@@ -1634,7 +1661,12 @@ class AgentToolService:
         if resolved_dc <= 0:
             return self._error("Saving throw DC must be a positive integer")
 
-        from spell_effects import dispatch
+        from spell_effects import canonical_condition, dispatch, immunity_conditions, require_harm_allowed
+        if source_ref and (clean_damage_expr or raw_fail_conditions):
+            try:
+                require_harm_allowed(logic, source_ref, target_ref)
+            except RuleConflict as exc:
+                return self._error(str(exc))
         if source_ref:
             dispatch(logic, "forces_save", source_ref=source_ref, target_ref=target_ref)
         result = logic.roll_saving_throw(
@@ -1644,8 +1676,12 @@ class AgentToolService:
             dc=resolved_dc,
             roll_mode=roll_mode,
         )
+        state_patch: Dict[str, Any] = dict(result.get("patch") or {})
+        if logic.effect_events:
+            state_patch = GameLogic._merge_patches(state_patch, effect_patch(logic))
+
         save_display = self.library.localize_game_terms(canonical_save_name.title())
-        payload = {
+        payload: Dict[str, Any] = {
             **result,
             "requested_save_name": requested_save_name,
             "save_name_display": save_display,
@@ -1657,6 +1693,141 @@ class AgentToolService:
             "reason": reason,
         }
         summary = f"{result['target_name']} {save_display}豁免{self._roll_mode_summary(roll_mode)} {result['total']} vs DC {resolved_dc} -> {check_outcome_text(result)}"
+
+        save_succeeded = bool(result.get("success"))
+        prev_conc_spell = str(getattr(target, "concentration_spell", "") or "") if target else ""
+        will_auto_incapacitate = False
+        if not save_succeeded and raw_fail_conditions:
+            pre_actor = self._linked_character(state, logic, target_ref) or logic.get_combatant(target_ref)
+            if pre_actor:
+                pre_imm = immunity_conditions(logic, pre_actor)
+                incap_set = {"Incapacitated", "Paralyzed", "Petrified", "Stunned", "Unconscious"}
+                will_auto_incapacitate = any(
+                    canonical_condition(rc) in incap_set and canonical_condition(rc) not in pre_imm
+                    for rc in raw_fail_conditions
+                )
+
+        concentration_check = None
+        if will_auto_incapacitate and target and prev_conc_spell:
+            state_patch = GameLogic._merge_patches(
+                state_patch,
+                logic._clear_incapacitated_concentration(target)
+                if logic.is_incapacitated(target)
+                else {},
+            )
+            # 先解除专注，避免同一次豁免已判定震慑/麻痹却仍多余投掷“维持专注”豁免
+            from spell_effects import end_concentration
+            try:
+                state_patch = GameLogic._merge_patches(
+                    state_patch,
+                    end_concentration(logic, target.character_id, "陷入失能状态"),
+                )
+            except ValueError:
+                target.concentration_spell = ""
+                target.concentration_spell_level = 0
+                state_patch = GameLogic._merge_patches(
+                    state_patch,
+                    {"characters": {target.character_id: {"concentration_spell": "", "concentration_spell_level": 0}}},
+                )
+            concentration_check = {
+                "broken": True,
+                "previous_spell": self.library.localize_game_terms(prev_conc_spell),
+            }
+
+        defeat_suffix = ""
+        if clean_damage_expr:
+            damage_roll_total = 0
+            damage_detail = ""
+            damage_total = 0
+            actor_label = logic.get_actor_name(source_ref) if source_ref else "豁免效果"
+            if (not save_succeeded) or half_on_success:
+                with dice_context(
+                    kind="damage",
+                    actor=actor_label,
+                    target=result["target_name"],
+                    label="豁免伤害",
+                    dc=None,
+                ):
+                    raw_dmg, damage_detail = DiceRoller.roll(clean_damage_expr)
+                damage_roll_total = max(0, int(raw_dmg))
+                damage_total = (damage_roll_total // 2) if (save_succeeded and half_on_success) else damage_roll_total
+            if damage_total > 0:
+                hp_result = logic.update_target_hp(target_ref, -damage_total)
+                if hp_result:
+                    state_patch = GameLogic._merge_patches(state_patch, hp_result.get("patch") or {})
+                    if hp_result.get("concentration_check"):
+                        concentration_check = hp_result.get("concentration_check")
+                    if source_ref and state.active_spell_effects:
+                        dispatch(logic, "damage", source_ref=source_ref, target_ref=target_ref, amount=damage_total)
+                        state_patch = GameLogic._merge_patches(state_patch, effect_patch(logic))
+            final_actor = self._linked_character(state, logic, target_ref) or logic.get_combatant(target_ref)
+            clean_dmg_type = str(damage_type or "").strip()
+            dmg_type_display = self.library.localize_game_terms(clean_dmg_type) if clean_dmg_type else ""
+            payload.update(
+                {
+                    "damage_expression": clean_damage_expr,
+                    "damage_roll_total": damage_roll_total,
+                    "damage_detail": damage_detail,
+                    "damage_total": damage_total,
+                    "damage_type": clean_dmg_type,
+                    "damage_type_display": dmg_type_display,
+                    "half_on_success": bool(half_on_success),
+                    "target_hp_current": final_actor.hp_current if final_actor else None,
+                    "target_defeat_state": getattr(final_actor, "defeat_state", "active") if final_actor else "active",
+                }
+            )
+            if damage_total > 0:
+                type_suffix = f" {dmg_type_display}" if dmg_type_display else ""
+                hp_suffix = f"（HP {final_actor.hp_current}/{final_actor.hp_max}）" if final_actor else ""
+                if save_succeeded and half_on_success:
+                    summary += f"，减半伤害 {damage_total}{type_suffix}{hp_suffix}"
+                else:
+                    summary += f"，伤害 {damage_total}{type_suffix}{hp_suffix}"
+                if final_actor and getattr(final_actor, "defeat_state", "active") != "active":
+                    defeat_disp = self.library.localize_game_terms(final_actor.defeat_state.title())
+                    defeat_suffix = f" | 目标{defeat_disp}"
+            else:
+                summary += "，免受伤害"
+
+        if raw_fail_conditions:
+            applied_conditions: List[str] = []
+            applied_conditions_display: List[str] = []
+            immune_conditions_display: List[str] = []
+            if not save_succeeded:
+                final_actor = self._linked_character(state, logic, target_ref) or logic.get_combatant(target_ref)
+                if final_actor and getattr(final_actor, "defeat_state", "active") != "dead":
+                    immunities = immunity_conditions(logic, final_actor)
+                    for raw_cond in raw_fail_conditions:
+                        canon_cond = canonical_condition(raw_cond)
+                        cond_disp = self.library.localize_game_terms(canon_cond)
+                        if canon_cond in immunities:
+                            if cond_disp not in immune_conditions_display:
+                                immune_conditions_display.append(cond_disp)
+                            continue
+                        status_res = logic.add_status(target_ref, canon_cond)
+                        if status_res:
+                            state_patch = GameLogic._merge_patches(state_patch, status_res.get("patch") or {})
+                            if canon_cond not in applied_conditions:
+                                applied_conditions.append(canon_cond)
+                            if cond_disp not in applied_conditions_display:
+                                applied_conditions_display.append(cond_disp)
+            payload["applied_conditions"] = applied_conditions
+            payload["applied_conditions_display"] = applied_conditions_display
+            if immune_conditions_display:
+                payload["immune_conditions_display"] = immune_conditions_display
+            if applied_conditions_display:
+                summary += f"，附加状态：{'、'.join(applied_conditions_display)}"
+            if immune_conditions_display:
+                summary += f"（免疫：{'、'.join(immune_conditions_display)}）"
+
+        if concentration_check:
+            payload["concentration_check"] = concentration_check
+            summary += self._concentration_summary(concentration_check)
+        if defeat_suffix:
+            summary += defeat_suffix
+
+        if logic.effect_events:
+            payload["effect_events"] = list(logic.effect_events)
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         return self._success(
@@ -1665,6 +1836,7 @@ class AgentToolService:
             payload=payload,
             event_type="saving_throw",
             content=reason,
+            state_patch=state_patch,
         )
 
     def cast_spell(self, state: GameState, caster_ref: str, spell_name: str,

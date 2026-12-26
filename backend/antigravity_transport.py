@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 _SESSION_POOL_LOCK = threading.Lock()
 _WARM_SESSIONS: dict[str, List["_WarmAntigravitySession"]] = {}
 _MAX_WARM_SESSIONS_PER_KEY = 2
-_MAX_REUSED_TURNS_PER_SESSION = 6
-_MAX_CROSS_TURN_STEPS_PER_SESSION = 24
+_MAX_REUSED_TURNS_PER_SESSION = 4
+_MAX_CROSS_TURN_STEPS_PER_SESSION = 14
 _MAX_INTRA_TURN_STEPS_PER_SESSION = 64
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")
@@ -641,7 +641,7 @@ class _WarmAntigravitySession:
                     (f"{tools_block}\n\n" if tools_block else "")
                     + "INCREMENTAL_CONVERSATION_APPEND_JSON:\n"
                     + json.dumps(compact_delta, ensure_ascii=False, separators=(",", ":"), default=str)
-                    + "\n\n请基于上方刚执行完毕的工具结果继续裁定本轮 D&D 5e 2024 回合（本批仅执行了上方返回的 tool_call_id；若仍需后续工具请继续调用，否则输出纯简体中文最终剧情正文，严禁夹杂任何英文单词）。"
+                    + "\n\n请基于上方刚执行完毕的工具结果继续裁定本轮 D&D 5e 2024 回合（本批仅执行了上方返回的 tool_call_id；若处于活跃战斗且轮到单个单位行动，请将该单位本回合完整动作链与末尾 advance_turn 合并在一次 tool_calls 中提交并在 advance_turn 处停下；若无需更多工具则输出纯简体中文最终剧情正文，严禁夹杂任何英文单词）。"
                     "严格遵守前序全部系统规则，仅输出符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象，不要包裹 Markdown 代码块。"
                 )
             elif can_reuse_cross_turn and session_ctx is not None:
@@ -670,7 +670,7 @@ class _WarmAntigravitySession:
                     + json.dumps(transcript[1], ensure_ascii=False, separators=(",", ":"), default=str)
                 )
                 parts.append(
-                    "请基于上方同步的最新权威状态与前序全部系统规则，开始裁定本轮玩家的新行动（输出纯简体中文，严禁在中文叙事中夹杂任何英文单词）。"
+                    "请基于上方同步的最新权威状态与前序全部系统规则，开始裁定本轮玩家的新行动（活跃战斗中处理当前单个行动者时，请将其本回合完整动作链与末尾 advance_turn 在同一次 tool_calls 中一并提交并在 advance_turn 处停下；最终叙事输出纯简体中文，严禁夹杂任何英文单词）。"
                     "仅输出符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象，不要包裹 Markdown 代码块。"
                 )
                 effective_prompt = "\n\n".join(parts)

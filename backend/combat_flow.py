@@ -244,4 +244,4 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
         return common + "STOP: the next player decision is reached, or no player can act. Write the final in-world narration of the events already resolved, preserving any pre-combat story and giving significant combat moments room, then leave the next player's decision (or companion takeover if all players are unable to act). Do not execute more tools."
     if needs_advance(state, flow):
         return common + "The input player's action is already spent. Never repeat a primary action. Resolve ONLY an explicitly declared legal bonus action if still available; otherwise call advance_turn now. Do not invent optional player actions."
-    return common
+    return common + "Batch THIS current combatant's complete turn sequence (e.g. bonus/feature, all attacks or save-ability/spell, and trailing advance_turn) into ONE tool_calls array, stopping at advance_turn."

@@ -827,6 +827,7 @@ class DMEngine:
             "use_feature",
             "use_item",
             "attack_target",
+            "roll_saving_throw",
             "cast_spell",
             "hide_actor",
             "search_hidden",
@@ -837,11 +838,12 @@ class DMEngine:
 
         selected: List[Dict[str, Any]] = []
         cast_count = 0
+        save_count = 0
         adjust_hp_count = 0
         must_end_or_advance = False
 
         for tc in tool_calls:
-            if len(selected) >= 6:
+            if len(selected) >= 7:
                 break
             name = str(tc.get("name") or "")
             args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
@@ -863,6 +865,14 @@ class DMEngine:
 
             if name not in combat_prep_tools and name not in combat_action_tools:
                 break
+
+            if name == "roll_saving_throw":
+                raw_src = str(args.get("source_ref") or "").strip().casefold()
+                if raw_src and raw_src not in valid_actor_keys:
+                    break
+                if save_count >= 4:
+                    break
+                save_count += 1
 
             actor_field = actor_arg_by_tool.get(name)
             if actor_field:
@@ -1416,6 +1426,11 @@ class DMEngine:
         batch_tactical_pause_reason = ""
         batch_needs_dm_spell_followup = False
         batch_nat20_death_revival = False
+        initially_active_combatant_ids = {
+            cid
+            for cid, cmb in ((state.encounter.combatants if (state.encounter and state.encounter.active) else {}).items())
+            if cmb.hp_current > 0 and cmb.defeat_state == "active"
+        }
 
         with decision_context(graph_decision), replay_pending_rolls(replay_draws):
             for idx, call_item in enumerate(pending_calls):
@@ -1452,6 +1467,19 @@ class DMEngine:
                         if t_cmb is not None and (t_cmb.hp_current <= 0 or t_cmb.defeat_state != "active"):
                             batch_tactical_pause_reason = (
                                 f"目标 {t_cmb.name} 已被前一击击败倒下，未消耗本次攻击；可改攻其他存活敌人或调用 advance_turn。"
+                            )
+                    elif cur_name == "roll_saving_throw" and (
+                        cur_args.get("damage_expression") or cur_args.get("fail_conditions")
+                    ):
+                        t_ref = str(cur_args.get("target_ref") or "").strip()
+                        t_cmb = logic_guard.get_combatant(t_ref) if t_ref else None
+                        if (
+                            t_cmb is not None
+                            and t_cmb.combatant_id in initially_active_combatant_ids
+                            and (t_cmb.hp_current <= 0 or t_cmb.defeat_state != "active")
+                        ):
+                            batch_tactical_pause_reason = (
+                                f"目标 {t_cmb.name} 已被同回合前一击击败倒下，已暂停后续豁免伤害/状态结算；可改对其他目标行动或调用 advance_turn。"
                             )
                     elif cur_name == "advance_turn":
                         has_living_enemy = any(

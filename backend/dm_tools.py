@@ -275,6 +275,22 @@ class RollSavingThrowArgs(BaseModel):
     roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
     source_ref: str = Field(default="")
     spell_name: str = Field(default="")
+    damage_expression: str = Field(
+        default="",
+        description="可选：该豁免关联的伤害骰式或固定值（如 '2d10'、'8d6'）；传入后系统在同一次调用内根据豁免结果自动掷伤害骰并扣减目标生命值（含自动专注豁免），无需再分步调用 roll_dice 与 adjust_hp。",
+    )
+    damage_type: str = Field(
+        default="",
+        description="可选：关联伤害类型（如 psychic、fire、poison、necrotic、acid、cold、lightning）。",
+    )
+    half_on_success: bool = Field(
+        default=False,
+        description="豁免成功时是否仍承受半数伤害（向下取整，如龙息/火球术设为 True；豁免成功即免伤如吞食智力设为 False）。",
+    )
+    fail_conditions: Optional[List[str]] = Field(
+        default=None,
+        description="可选：豁免失败时自动附加给目标的状态列表（如 ['Stunned']、['Prone']、['Poisoned']），自动校验目标的状态免疫。",
+    )
 
 
 class CastSpellArgs(BaseModel):
@@ -563,7 +579,11 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     "spawn_monster_from_template": ToolSpec("spawn_monster_from_template", "从怪物模板生成单位加入战斗。", SpawnMonsterFromTemplateArgs),
     "attack_target": ToolSpec("attack_target", "按 D&D 2024 规则结算攻击检定与伤害。", AttackTargetArgs),
     "roll_skill_check": ToolSpec("roll_skill_check", "进行技能或属性检定。", RollSkillCheckArgs),
-    "roll_saving_throw": ToolSpec("roll_saving_throw", "进行环境或非自动管理效果的豁免检定。", RollSavingThrowArgs),
+    "roll_saving_throw": ToolSpec(
+        "roll_saving_throw",
+        "进行怪物特殊能力、环境或非自动管理效果的豁免检定（可选传入 damage_expression、damage_type、half_on_success、fail_conditions 在单次调用内原子完成豁免、伤害扣血与失败状态附加）。",
+        RollSavingThrowArgs,
+    ),
     "cast_spell": ToolSpec("cast_spell", "施放法术（支持升环与仪式施法 as_ritual=True）。", CastSpellArgs),
     "end_concentration": ToolSpec("end_concentration", "主动结束施法者的专注。", EndConcentrationArgs),
     "advance_time": ToolSpec("advance_time", "在非战斗阶段推进游戏内时间并结算持续法术到期与重复豁免。", AdvanceTimeArgs),
