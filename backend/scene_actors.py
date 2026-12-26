@@ -1,10 +1,31 @@
 """战斗外规则目标登记；NPC身份进入先攻后保持不变。"""
+import re
 from models import Combatant, Stats, random_id
 
-TYPE_ALIASES = {"类人": "humanoid", "类人生物": "humanoid", "妖精": "fey", "野兽": "beast",
-                "不死生物": "undead", "构装体": "construct", "龙": "dragon", "巨人": "giant",
-                "异怪": "aberration", "天界": "celestial", "邪魔": "fiend", "元素": "elemental",
-                "植物": "plant", "软泥": "ooze", "怪兽": "monstrosity"}
+TYPE_ALIASES = {
+    "类人": "humanoid",
+    "类人生物": "humanoid",
+    "妖精": "fey",
+    "野兽": "beast",
+    "不死生物": "undead",
+    "亡灵": "undead",
+    "构装体": "construct",
+    "构装": "construct",
+    "构装生物": "construct",
+    "龙": "dragon",
+    "龙类": "dragon",
+    "巨人": "giant",
+    "异怪": "aberration",
+    "天界": "celestial",
+    "天族": "celestial",
+    "邪魔": "fiend",
+    "元素": "elemental",
+    "元素生物": "elemental",
+    "植物": "plant",
+    "软泥": "ooze",
+    "泥怪": "ooze",
+    "怪兽": "monstrosity",
+}
 
 ABILITY_KEY_ALIASES = {
     "str": "strength",
@@ -35,7 +56,17 @@ def _normalize_ability_map(mapping):
 
 def creature_type(value):
     text = str(value or "").strip().casefold()
-    return TYPE_ALIASES.get(text, text.split(" (")[0])
+    if not text:
+        return ""
+    # 剥离中英文括号子标签（如“妖精（类地精）”“类人（法师）”“怪兽（兽化人）”）及集群/体型复合前后缀
+    base = re.split(r"\s*[\(（]", text, maxsplit=1)[0].strip()
+    base = re.sub(r"的(?:微型|小型|中型|大型|巨型|超巨型)?集群$", "", base).strip()
+    base = re.sub(r"^或(?:微型|小型|中型|大型|巨型|超巨型)", "", base).strip()
+    if "或" in base:
+        first_part = base.split("或", 1)[0].strip()
+        if first_part in TYPE_ALIASES:
+            return TYPE_ALIASES[first_part]
+    return TYPE_ALIASES.get(base, TYPE_ALIASES.get(text, base))
 
 
 def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=10,

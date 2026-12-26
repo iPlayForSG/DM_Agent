@@ -144,7 +144,10 @@ class RegisterSceneActorArgs(BaseModel):
         default=None,
         description="未指定 template_ref 时必填完整六维属性，如 {'str':10,'dex':16,'con':10,'int':11,'wis':10,'cha':10}。",
     )
-    template_ref: str = Field(default="")
+    template_ref: str = Field(
+        default="",
+        description="推荐优先传入 MM2025 权威怪物模板 ID、中文名或英文名（如 'mon-mm25-kenku'、'天狗'、'Kenku'），自动套用准确的 2024/MM25 生物类型、六维与豁免。",
+    )
     hp_max: int = Field(default=10, ge=1)
     ac: int = Field(default=10, ge=1)
     saving_throws: Optional[Dict[str, int]] = None

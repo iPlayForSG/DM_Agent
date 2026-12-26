@@ -9,7 +9,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from uuid import uuid4
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import ValidationError
 
@@ -367,10 +367,45 @@ class CharacterStorage:
 
 class MonsterStorage:
     # Monster templates are long-lived content assets.
+    COMMON_ALIASES: Dict[str, str] = {
+        "肯库": "mon-mm25-kenku",
+        "肯库鸦人": "mon-mm25-kenku",
+        "天狗鸦人": "mon-mm25-kenku",
+        "kenku": "mon-mm25-kenku",
+        "哥布林": "mon-mm25-goblin-warrior",
+        "地精": "mon-mm25-goblin-warrior",
+        "goblin": "mon-mm25-goblin-warrior",
+        "大地精": "mon-mm25-hobgoblin-warrior",
+        "hobgoblin": "mon-mm25-hobgoblin-warrior",
+        "熊地精": "mon-mm25-bugbear-warrior",
+        "bugbear": "mon-mm25-bugbear-warrior",
+        "狗头人": "mon-mm25-kobold-warrior",
+        "kobold": "mon-mm25-kobold-warrior",
+        "豺狼人": "mon-mm25-gnoll-warrior",
+        "鬣狗人": "mon-mm25-gnoll-warrior",
+        "gnoll": "mon-mm25-gnoll-warrior",
+        "蜥蜴人": "mon-mm25-lizardfolk-geomancer",
+        "lizardfolk": "mon-mm25-lizardfolk-geomancer",
+        "蛇人": "mon-mm25-yuan-ti-infiltrator",
+        "袁氏蛇人": "mon-mm25-yuan-ti-infiltrator",
+        "yuan-ti": "mon-mm25-yuan-ti-infiltrator",
+        "鲨华鱼人": "mon-mm25-sahuagin-warrior",
+        "sahuagin": "mon-mm25-sahuagin-warrior",
+        "寇涛鱼人": "mon-mm25-kuo-toa",
+        "kuo-toa": "mon-mm25-kuo-toa",
+    }
+    _NON_ENTITY_COMPOUND_SUFFIXES = ("头骨", "徽记", "公会", "酒馆", "旅店", "纹饰", "图腾", "雕像", "巷", "街")
+
     def __init__(self):
         os.makedirs(MONSTER_DIR, exist_ok=True)
         self._summary_cache_key: Optional[tuple[str, int, int]] = None
         self._summary_cache: List[MonsterSummary] = []
+        self._catalog_cache_key: Optional[tuple[str, int, int]] = None
+        self._templates_by_id: Dict[str, MonsterTemplate] = {}
+        self._lookup_index: Dict[str, str] = {}
+        self._english_names: Dict[str, str] = {}
+        self._cn_scan_terms: List[tuple[str, str]] = []
+        self._en_scan_patterns: List[tuple[Any, str]] = []
 
     def _get_path(self, monster_id: str) -> str:
         return os.path.join(MONSTER_DIR, f"{safe_file_stem(monster_id)}.json")
@@ -379,6 +414,7 @@ class MonsterStorage:
         path = self._get_path(monster.monster_id)
         atomic_write(path, monster.model_dump_json(indent=2).encode("utf-8"))
         self._summary_cache_key = None
+        self._catalog_cache_key = None
 
     def _load_path(self, path: str) -> Optional[MonsterTemplate]:
         try:
@@ -388,35 +424,171 @@ class MonsterStorage:
         except (OSError, UnicodeError, json.JSONDecodeError, ValidationError):
             return None
 
-    def load_monster(self, identifier: str) -> Optional[MonsterTemplate]:
-        direct_path = self._get_path(identifier)
-        if os.path.exists(direct_path):
-            return self._load_path(direct_path)
+    @staticmethod
+    def _extract_english_name(notes: str) -> str:
+        import re as _re
 
-        for path in glob.glob(os.path.join(MONSTER_DIR, "*.json")):
-            monster = self._load_path(path)
-            if not monster:
-                continue
-            if monster.monster_id == identifier or monster.name == identifier:
-                return monster
-        return None
+        match = _re.search(r"英文名[：:]\s*([^\r\n]+)", str(notes or ""))
+        return match.group(1).strip() if match else ""
 
-    def list_monster_summaries(self) -> List[MonsterSummary]:
+    def _ensure_catalog_index(self) -> None:
+        import re as _re
+
         paths = glob.glob(os.path.join(MONSTER_DIR, "*.json"))
         try:
             dir_mtime = os.stat(MONSTER_DIR).st_mtime_ns
         except OSError:
             dir_mtime = 0
         cache_key = (MONSTER_DIR, dir_mtime, len(paths))
-        if self._summary_cache_key == cache_key:
-            return [item.model_copy() for item in self._summary_cache]
-        summaries: List[MonsterSummary] = []
-        for path in paths:
-            monster = self._load_path(path)
-            if monster:
-                summaries.append(monster.to_summary())
+        if self._catalog_cache_key == cache_key:
+            return
 
+        templates_by_id: Dict[str, MonsterTemplate] = {}
+        lookup_index: Dict[str, str] = {}
+        english_names: Dict[str, str] = {}
+        cn_terms: Dict[str, str] = {}
+        en_terms: Dict[str, str] = {}
+
+        for path in sorted(paths):
+            monster = self._load_path(path)
+            if not monster:
+                continue
+            mid = monster.monster_id
+            templates_by_id[mid] = monster
+            lookup_index[mid.casefold()] = mid
+            clean_name = monster.name.strip()
+            if clean_name:
+                lookup_index[clean_name.casefold()] = mid
+                if len(clean_name) >= 2:
+                    cn_terms[clean_name] = mid
+            en_name = self._extract_english_name(monster.notes)
+            if en_name:
+                english_names[mid] = en_name
+                lookup_index[en_name.casefold()] = mid
+                base_en = _re.split(r"\s*\(", en_name, maxsplit=1)[0].strip()
+                if len(base_en) >= 3:
+                    lookup_index.setdefault(base_en.casefold(), mid)
+                    en_terms[base_en.casefold()] = mid
+
+        for alias, target_mid in self.COMMON_ALIASES.items():
+            if target_mid in templates_by_id:
+                lookup_index.setdefault(alias.casefold(), target_mid)
+                if any("\u4e00" <= ch <= "\u9fff" for ch in alias) and len(alias) >= 2:
+                    cn_terms.setdefault(alias, target_mid)
+                elif len(alias) >= 3:
+                    en_terms.setdefault(alias.casefold(), target_mid)
+
+        # 长词优先匹配（例如先匹配“地精咒术师”再回退“地精”）
+        self._templates_by_id = templates_by_id
+        self._lookup_index = lookup_index
+        self._english_names = english_names
+        self._cn_scan_terms = sorted(cn_terms.items(), key=lambda kv: (-len(kv[0]), kv[0]))
+        self._en_scan_patterns = [
+            (_re.compile(rf"\b{_re.escape(term)}\b", _re.IGNORECASE), mid)
+            for term, mid in sorted(en_terms.items(), key=lambda kv: (-len(kv[0]), kv[0]))
+        ]
+        self._catalog_cache_key = cache_key
+
+    def load_monster(self, identifier: str) -> Optional[MonsterTemplate]:
+        clean = str(identifier or "").strip()
+        if not clean:
+            return None
+        direct_path = self._get_path(clean)
+        if os.path.exists(direct_path):
+            loaded = self._load_path(direct_path)
+            if loaded:
+                return loaded
+
+        self._ensure_catalog_index()
+        matched_id = self._lookup_index.get(clean.casefold())
+        if matched_id and matched_id in self._templates_by_id:
+            return self._templates_by_id[matched_id].model_copy(deep=True)
+        return None
+
+    def find_best_template(self, text: str) -> Optional[MonsterTemplate]:
+        matches = self.match_templates_in_text(text, limit=1)
+        return matches[0] if matches else None
+
+    def match_templates_in_text(self, text: str, *, limit: int = 3) -> List[MonsterTemplate]:
+        raw = str(text or "").strip()
+        if not raw or limit <= 0:
+            return []
+        self._ensure_catalog_index()
+        matched_ids: List[str] = []
+        consumed_spans: List[tuple[int, int]] = []
+
+        def _overlaps(start: int, end: int) -> bool:
+            return any(not (end <= s or start >= e) for s, e in consumed_spans)
+
+        for term, mid in self._cn_scan_terms:
+            pos = raw.find(term)
+            while pos >= 0:
+                end = pos + len(term)
+                if not _overlaps(pos, end):
+                    tail = raw[end : end + 2]
+                    if len(term) <= 2 and any(tail.startswith(sfx) for sfx in self._NON_ENTITY_COMPOUND_SUFFIXES):
+                        pos = raw.find(term, end)
+                        continue
+                    consumed_spans.append((pos, end))
+                    if mid not in matched_ids:
+                        matched_ids.append(mid)
+                        if len(matched_ids) >= limit:
+                            return [self._templates_by_id[m].model_copy(deep=True) for m in matched_ids]
+                    break
+                pos = raw.find(term, pos + 1)
+
+        for pattern, mid in self._en_scan_patterns:
+            if mid in matched_ids:
+                continue
+            if pattern.search(raw):
+                matched_ids.append(mid)
+                if len(matched_ids) >= limit:
+                    break
+
+        return [self._templates_by_id[m].model_copy(deep=True) for m in matched_ids]
+
+    def format_template_brief(self, monster: MonsterTemplate) -> str:
+        from scene_actors import creature_type as canonical_creature_type
+
+        self._ensure_catalog_index()
+        en_name = self._english_names.get(monster.monster_id, "")
+        en_part = f" ({en_name})" if en_name else ""
+        canon_type = canonical_creature_type(monster.creature_type)
+        non_humanoid_note = "，注意：MM25 中并非类人生物 Humanoid" if canon_type and canon_type != "humanoid" else ""
+        st = monster.stats
+        stats_text = (
+            f"STR {st.strength} DEX {st.dexterity} CON {st.constitution} "
+            f"INT {st.intelligence} WIS {st.wisdom} CHA {st.charisma}"
+        )
+        saves_text = ", ".join(f"{k}+{v}" if int(v) >= 0 else f"{k}{v}" for k, v in (monster.saving_throws or {}).items() if int(v) != 0)
+        skills_text = ", ".join(f"{k}+{v}" for k, v in (monster.skills or {}).items())
+        traits_text = "；".join(f"{t.name}（{t.description[:60]}）" for t in (monster.traits or [])[:2])
+        actions_text = "；".join(f"{a.name}（{a.description[:70]}）" for a in (monster.actions or [])[:2])
+        parts = [
+            f"[MM25 权威怪物模板] {monster.name}{en_part}",
+            f'template_ref="{monster.monster_id}"',
+            f"生物类型: {monster.creature_type} ({canon_type or 'unknown'}{non_humanoid_note})",
+            f"CR {monster.challenge_rating}",
+            f"AC {monster.ac}",
+            f"HP {monster.hp_max}",
+            f"六维: {stats_text}",
+        ]
+        if saves_text:
+            parts.append(f"熟练豁免: {saves_text}")
+        if skills_text:
+            parts.append(f"技能: {skills_text}")
+        if traits_text:
+            parts.append(f"特质: {traits_text}")
+        if actions_text:
+            parts.append(f"动作: {actions_text}")
+        return " | ".join(parts)
+
+    def list_monster_summaries(self) -> List[MonsterSummary]:
+        self._ensure_catalog_index()
+        if self._summary_cache_key == self._catalog_cache_key:
+            return [item.model_copy() for item in self._summary_cache]
+        summaries = [monster.to_summary() for monster in self._templates_by_id.values()]
         summaries.sort(key=lambda item: item.name)
         self._summary_cache = summaries
-        self._summary_cache_key = cache_key
+        self._summary_cache_key = self._catalog_cache_key
         return [item.model_copy() for item in summaries]

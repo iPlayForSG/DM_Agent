@@ -583,6 +583,77 @@ class KvCacheAndSpeedupTests(unittest.TestCase):
             self.assertEqual(slot0_methods_after_rollback.count("session/close"), 1)
             self.assertEqual(slot0_methods_after_rollback.count("session/new"), 2)
 
+    def test_zero_step_mm25_monster_pre_retrieval_and_all_544_canonical_creature_types(self) -> None:
+        from rag import RAGEngine
+        from scene_actors import creature_type
+
+        valid_canonical_types = {
+            "aberration",
+            "beast",
+            "celestial",
+            "construct",
+            "dragon",
+            "elemental",
+            "fey",
+            "fiend",
+            "giant",
+            "humanoid",
+            "monstrosity",
+            "ooze",
+            "plant",
+            "undead",
+        }
+        ms = MonsterStorage()
+        ms._ensure_catalog_index()
+        self.assertGreater(len(ms._templates_by_id), 500)
+        unmapped = [
+            (m.monster_id, m.creature_type, creature_type(m.creature_type))
+            for m in ms._templates_by_id.values()
+            if creature_type(m.creature_type) not in valid_canonical_types
+        ]
+        self.assertEqual(unmapped, [], f"Unmapped MM25 creature types: {unmapped[:5]}")
+
+        # 中英文名、模板 ID 与常见别名均可零延迟解析出 MM25 天狗（怪兽 Monstrosity），且不会误匹配街道/徽记专有名词
+        for alias in ("mon-mm25-kenku", "天狗", "肯库", "Kenku"):
+            kenku = ms.load_monster(alias)
+            self.assertIsNotNone(kenku, alias)
+            assert kenku is not None
+            self.assertEqual(creature_type(kenku.creature_type), "monstrosity")
+
+        matched = ms.match_templates_in_text("巨魔头骨巷与眼魔徽记不是在场生物，仓库里只有肯库鸦人暗哨埋伏。")
+        self.assertEqual([m.monster_id for m in matched], ["mon-mm25-kenku"])
+
+        # 验证 DMEngine._retrieve_rules 同时打通 RAGEngine.search 与世界焦点中的 MM25 模板预取，使得 register_scene_actor + 交友术零步命中非类人自动豁免
+        state = build_test_state(True)
+        hero = state.characters[state.active_character_id]
+        hero.class_name = "Warlock"
+        hero.spells.cantrips = ["交友术"]
+        hero.spells.prepared = ["交友术"]
+        entry = RecordWorldEntry(
+            entry_id="loc-dock-warehouse",
+            fact={"kind": "location", "title": "码头区烛巷旧仓库", "summary": "散塔林会暗仓，里面留有黑羽剑客（肯库鸦人）埋伏。"},
+            basis="设定",
+        ).apply(state)
+        state.world.entries["loc-dock-warehouse"] = entry
+
+        rag = RAGEngine()
+        service = AgentToolService(rag, ms, RuleCatalog())
+        engine = DMEngine(rag, tool_service=service, enable_model=False, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+
+        ctx_text, meta = engine._retrieve_rules("在烛巷旧仓库对上楼的对方使用交友术并斥责对方", state=state)
+        self.assertTrue(meta["used"])
+        self.assertIn("mon-mm25-kenku", meta["monster_templates"])
+        self.assertIn('template_ref="mon-mm25-kenku"', ctx_text)
+        self.assertIn("并非类人生物", ctx_text)
+        self.assertIn("交友术", ctx_text)
+
+        reg = service.register_scene_actor(state, name="领头的黑羽剑客", source="烛巷旧仓库暗哨", template_ref="mon-mm25-kenku")
+        self.assertTrue(reg.ok, reg.error)
+        cast_res = service.cast_spell(state, caster_ref=hero.name, spell_name="交友术", target_ref="领头的黑羽剑客")
+        self.assertTrue(cast_res.ok, cast_res.error)
+        self.assertTrue(any("目标不是类人生物" in str(ev.get("summary", "")) for ev in cast_res.payload.get("effect_events", [])))
+
 
 if __name__ == "__main__":
     unittest.main()

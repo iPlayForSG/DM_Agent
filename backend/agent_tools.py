@@ -704,9 +704,23 @@ class AgentToolService:
         from scene_actors import register_actor
         template = None
         if template_ref:
-            template = state.monster_templates.get(template_ref) or (self.monster_storage.load_monster(template_ref) if self.monster_storage else None)
+            clean_ref = str(template_ref).strip()
+            template = (
+                state.monster_templates.get(clean_ref)
+                or next(
+                    (t for t in state.monster_templates.values() if t.name.casefold() == clean_ref.casefold()),
+                    None,
+                )
+                or (
+                    (self.monster_storage.load_monster(clean_ref) or self.monster_storage.find_best_template(clean_ref))
+                    if self.monster_storage
+                    else None
+                )
+            )
             if not template:
-                return self._error("未找到指定NPC模板，请先读取目录确认模板ID")
+                return self._error("未找到指定NPC模板，请使用 MM25 中英文怪物名、模板 ID，或传入完整六维 ability_scores")
+        elif not ability_scores and self.monster_storage:
+            template = self.monster_storage.find_best_template(f"{name} {source}")
         work = state.model_copy(deep=True)
         try:
             actor, reused = register_actor(GameLogic(work), name, creature_type, ability_scores, source,

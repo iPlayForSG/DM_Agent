@@ -525,6 +525,75 @@ class Library:
         self.spells = database
         self._localized_aliases = None
         self._localized_alias_lookup = None
+        self._unique_spell_index = None
+
+    def _ensure_unique_spell_index(self) -> List[tuple[str, Dict[str, Any]]]:
+        if self._unique_spell_index is not None:
+            return self._unique_spell_index
+        by_name: Dict[str, Dict[str, Any]] = {}
+        terms: List[tuple[str, Dict[str, Any]]] = []
+        for class_spells in self.spells.values():
+            for spell in class_spells:
+                zh_name = str(spell.get("name") or "").strip()
+                if not zh_name or zh_name in by_name:
+                    continue
+                by_name[zh_name] = spell
+                if len(zh_name) >= 2:
+                    terms.append((zh_name, spell))
+                en_name = str(spell.get("nameEN") or "").strip()
+                if len(en_name) >= 4:
+                    terms.append((en_name, spell))
+        terms.sort(key=lambda item: (-len(item[0]), item[0]))
+        self._unique_spell_index = terms
+        return terms
+
+    def match_spells_in_text(self, text: str, *, limit: int = 3) -> List[Dict[str, Any]]:
+        raw = str(text or "").strip()
+        if not raw or limit <= 0:
+            return []
+        raw_fold = raw.casefold()
+        matched: List[Dict[str, Any]] = []
+        seen_names: set[str] = set()
+        for term, spell in self._ensure_unique_spell_index():
+            zh_name = str(spell.get("name") or "")
+            if zh_name in seen_names:
+                continue
+            if any("\u4e00" <= ch <= "\u9fff" for ch in term):
+                hit = term in raw
+            else:
+                hit = bool(re.search(rf"\b{re.escape(term.casefold())}\b", raw_fold))
+            if hit:
+                seen_names.add(zh_name)
+                matched.append(spell)
+                if len(matched) >= limit:
+                    break
+        return matched
+
+    @staticmethod
+    def format_spell_brief(spell: Dict[str, Any]) -> str:
+        name = str(spell.get("name") or "").strip()
+        name_en = str(spell.get("nameEN") or "").strip()
+        level = int(spell.get("level") or 0)
+        lvl_label = "0环戏法" if level == 0 else f"{level}环"
+        school = str(spell.get("school") or "").strip()
+        cast_time = str(spell.get("castingTime") or spell.get("casting_time") or "动作").strip()
+        spell_range = str(spell.get("range") or "").strip()
+        comps = spell.get("components")
+        if isinstance(comps, dict):
+            comp_parts = [k.upper() for k in ("v", "s", "m") if comps.get(k)]
+            if comps.get("material"):
+                comp_parts.append(f"材料({comps['material']})")
+            comp_str = "、".join(comp_parts)
+        else:
+            comp_str = str(comps or "").strip()
+        conc = "专注" if spell.get("concentration") else "非专注"
+        ritual = "、可仪式" if spell.get("ritual") else ""
+        desc = " ".join(str(spell.get("desc") or spell.get("description") or "").split())[:360]
+        en_part = f" ({name_en})" if name_en else ""
+        return (
+            f"[PHB24 权威法术] {name}{en_part} | {lvl_label} {school} | "
+            f"施法时间: {cast_time} | 距离: {spell_range} | 成分: {comp_str} | {conc}{ritual} | 条文: {desc}"
+        )
 
     def get_spells_by_class(self, class_name: str) -> List[Dict[str, Any]]:
         return self.spells.get(class_name, [])

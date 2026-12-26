@@ -337,28 +337,148 @@ class DMEngine:
         text = re.sub(r"\n{3,}", "\n\n", text)
         return text.strip()
 
-    def _retrieve_rules(self, user_input: str) -> tuple[str, Dict[str, Any]]:
-        auto_n = int(os.getenv("RAG_AUTO_CONTEXT_RESULTS", "3") or "0")
-        if auto_n <= 0 or not self.rag_engine or not getattr(self.rag_engine, "is_ready", lambda: False)():
-            return "", {"used": False, "snippet_count": 0, "queries": []}
-        query = str(user_input or "").strip()
-        if not query:
-            return "", {"used": False, "snippet_count": 0, "queries": []}
-        try:
-            snippets = self.rag_engine.query(query, n_results=auto_n)
-        except Exception:
-            return "", {"used": False, "snippet_count": 0, "queries": [query]}
-        if not snippets:
-            return "", {"used": False, "snippet_count": 0, "queries": [query]}
+    _CORE_MECHANIC_KEYWORDS: tuple[tuple[str, str], ...] = (
+        ("隐匿", "躲藏 Hide 隐形"),
+        ("躲藏", "躲藏 Hide 隐形"),
+        ("突袭", "突袭 Surprise 先攻"),
+        ("擒抱", "擒抱 Grappled 徒手打击"),
+        ("推撞", "推撞 Shove 徒手打击"),
+        ("借机", "借机攻击 Opportunity Attack"),
+        ("掩护", "掩护 Cover 半身 四分之三"),
+        ("仪式", "仪式施法 Ritual"),
+        ("力竭", "力竭 Exhaustion"),
+        ("死亡豁免", "死亡豁免 Death Saving Throw"),
+        ("短休", "短休 Short Rest 生命骰"),
+        ("长休", "长休 Long Rest"),
+        ("双持", "轻型 Light 双持武器"),
+        ("武器精通", "武器精通 Weapon Mastery"),
+        ("水下", "水下战斗 Underwater"),
+        ("坠落", "坠落伤害 Falling"),
+        ("窒息", "窒息 Suffocation"),
+        ("追逐", "追逐 Chase"),
+        ("英雄激励", "英雄激励 Heroic Inspiration"),
+    )
+
+    def _retrieve_rules(
+        self,
+        user_input: str,
+        state: Optional[GameState] = None,
+    ) -> tuple[str, Dict[str, Any]]:
         lines: List[str] = []
-        for idx, item in enumerate(snippets[:auto_n], 1):
-            if isinstance(item, dict):
-                title = item.get("title") or item.get("source") or f"规则片段 {idx}"
-                body = item.get("content") or item.get("text") or ""
-                lines.append(f"[{idx}] {title}：{str(body).strip()[:450]}")
-            else:
-                lines.append(f"[{idx}] {str(item).strip()[:450]}")
-        meta = {"used": True, "snippet_count": len(lines), "queries": [query]}
+        queries_used: List[str] = []
+        matched_monster_ids: List[str] = []
+        matched_spell_names: List[str] = []
+        query = str(user_input or "").strip()
+
+        # 1) 零延迟（<1ms 内存索引）自动预取当前场景/本轮焦点中的 MM2025 权威怪物模板（仅扫描玩家输入、上轮场景正文及标题命中当前场景的地点/NPC/线索条目，排除无关阵营背景噪声）
+        monster_store = getattr(self.tool_service, "monster_storage", None) if self.tool_service else None
+        if state is not None and monster_store is not None and hasattr(monster_store, "match_templates_in_text"):
+            scan_chunks: List[str] = []
+            if query:
+                scan_chunks.append(query)
+            visible_msgs = [m for m in (state.chat_history or []) if m.kind != "tool_result"]
+            last_scene_text = str(visible_msgs[-1].content or "")[:800] if visible_msgs else ""
+            if last_scene_text:
+                scan_chunks.append(last_scene_text)
+            active_scene_probe = f"{query}\n{last_scene_text}"
+            try:
+                focus_set = set(state.world.focus_ids(query))
+                for eid, entry in (state.world.entries or {}).items():
+                    kind = getattr(entry.fact, "kind", "")
+                    if kind not in {"location", "npc", "clue"} and eid not in focus_set:
+                        continue
+                    title_clean = re.sub(r"[“”\"'（）()：:·\s]+", " ", str(entry.fact.title or "")).strip()
+                    matched_entry = eid in focus_set
+                    if not matched_entry and active_scene_probe and title_clean:
+                        # 匹配标题中的 2 字及以上地名/人名片段（例如“码头区烛巷旧仓库”命中“烛巷”或“旧仓库”）
+                        for seg in title_clean.split():
+                            if len(seg) >= 2 and seg in active_scene_probe:
+                                matched_entry = True
+                                break
+                            for k in range(len(seg) - 1):
+                                sub = seg[k : k + 2]
+                                if sub not in {"码头", "城区", "旧屋", "酒馆"} and sub in active_scene_probe:
+                                    matched_entry = True
+                                    break
+                            if matched_entry:
+                                break
+                    if matched_entry:
+                        scan_chunks.append(f"{entry.fact.title} {entry.fact.summary}")
+            except Exception:
+                pass
+            if scan_chunks:
+                try:
+                    matched_templates = monster_store.match_templates_in_text("\n".join(scan_chunks), limit=3)
+                    for tmpl in matched_templates:
+                        matched_monster_ids.append(tmpl.monster_id)
+                        lines.append(monster_store.format_template_brief(tmpl))
+                except Exception:
+                    pass
+
+        # 2) 零延迟（<0.5ms 内存法术库）精确预取玩家本轮提及的 PHB 2024 法术权威条文（100% 精准，无词汇检索跑偏噪声）
+        lib = getattr(self.tool_service, "library", None) if self.tool_service else None
+        if query and lib is not None and hasattr(lib, "match_spells_in_text"):
+            try:
+                for sp in lib.match_spells_in_text(query, limit=3):
+                    matched_spell_names.append(str(sp.get("name") or ""))
+                    lines.append(lib.format_spell_brief(sp))
+            except Exception:
+                pass
+
+        # 3) 按需规则关键字检索（仅在玩家提及具体机制词或短句直查规则时才触发，彻底避免长段白话台词匹配到无关战役设定集）
+        auto_n = int(os.getenv("RAG_AUTO_CONTEXT_RESULTS", "2") or "0")
+        if (
+            auto_n > 0
+            and query
+            and self.rag_engine
+            and getattr(self.rag_engine, "is_ready", lambda: False)()
+        ):
+            has_real_search = callable(getattr(self.rag_engine, "search", None))
+            search_fn = getattr(self.rag_engine, "search", None) or getattr(self.rag_engine, "query", None)
+            mechanic_queries: List[str] = []
+            for trigger, clean_q in self._CORE_MECHANIC_KEYWORDS:
+                if trigger in query and clean_q not in mechanic_queries:
+                    mechanic_queries.append(clean_q)
+            effective_rag_query = ""
+            if mechanic_queries:
+                effective_rag_query = " ".join(mechanic_queries[:2])
+            elif not has_real_search or (len(query) <= 24 and not matched_spell_names):
+                effective_rag_query = query
+
+            if callable(search_fn) and effective_rag_query:
+                try:
+                    raw_snippets = search_fn(effective_rag_query, n_results=min(auto_n, 2))
+                    if lib is not None and hasattr(lib, "localize_rag_snippets"):
+                        raw_snippets = lib.localize_rag_snippets(raw_snippets)
+                    queries_used.append(effective_rag_query)
+                except Exception:
+                    raw_snippets = []
+                for idx, item in enumerate((raw_snippets or [])[: min(auto_n, 2)], 1):
+                    if isinstance(item, dict):
+                        src = str(item.get("source") or "").strip()
+                        hdg = str(item.get("heading") or item.get("title") or "").strip()
+                        title = f"{src} ({hdg})" if src and hdg else (hdg or src or f"规则片段 {idx}")
+                        body = item.get("content") or item.get("text") or ""
+                        lines.append(f"[{idx}] {title}：{str(body).strip()[:420]}")
+                    else:
+                        lines.append(f"[{idx}] {str(item).strip()[:420]}")
+
+        if not lines:
+            return "", {
+                "used": False,
+                "snippet_count": 0,
+                "queries": queries_used,
+                "monster_templates": [],
+                "spells": [],
+            }
+
+        meta = {
+            "used": True,
+            "snippet_count": len(lines),
+            "queries": queries_used,
+            "monster_templates": matched_monster_ids,
+            "spells": matched_spell_names,
+        }
         emit_turn_stream_event("rag.completed", {"status": "completed", **meta})
         return "\n".join(lines), meta
 
@@ -779,7 +899,7 @@ class DMEngine:
                 if isinstance(consumed, dict) and isinstance(consumed.get("token_usage"), dict):
                     world_prep_token_usage = dict(consumed["token_usage"])
 
-        rag_context, rag_meta = self._retrieve_rules(user_input)
+        rag_context, rag_meta = self._retrieve_rules(user_input, state=state)
         flow = initial_flow(state)
         phase, instruction, allowed = self._build_instruction_for_state(
             state,

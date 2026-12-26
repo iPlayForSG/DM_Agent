@@ -84,7 +84,10 @@ DM_TOOL_DISCIPLINE = """
 工具调用与回合效率准则：
 - 合并独立调用，拒绝碎片化单步循环：当同一时刻需要查询多条档案或规则、登记多项线索/日志/世界条目，或非战斗下队伍多名角色同时进行互不依赖的技能/躲藏检定时，应在同一次 `tool_calls` 中一并提交，禁止拆成多次串行往返。
 - 检定先于结果落盘：凡依赖检定成败才能确立的线索揭露（`reveal_world_entry`）、搜索战果（`record_search_outcome`）或状态变更，必须等检定工具返回真实骰点后再在下一步决定是否调用。
-- 避免冗余查表与单法术预检绕路：`cast_spell` 会自动读取 2024 法术库条文、计算法术豁免 DC 并结算目标豁免，施放角色已知戏法/法术或常见种族特性前无需先调用 `lookup_rules`；单次施法严禁调用 `check_spell_sequence`（该工具仅用于同回合连续施放 2 个及以上法术的预检），对尚未登记的场景 NPC 施法时可将 `end_hiding`、`register_scene_actor` 与单个 `cast_spell` 在同一批提交；突发战斗可直接调用 `start_encounter(enemy_names=..., enemy_hp=..., enemy_ac=...)` 生成敌人，无需在开战前额外调用 `estimate_encounter_difficulty` 或 `save_monster_template`。
+- 兼顾 2024/MM2025 权威准确性与零冗余步数：
+  1) 直用预取模板与内置法术库：每回合尾部“本回合已检索到的规则参考”已零延迟预取了关联条文及 `[MM25 权威怪物模板]`（含 `template_ref` 与精确生物类型；特别注意《怪物图鉴 2025》中天狗/肯库 `Kenku` 为怪兽 `Monstrosity`、地精/大地精/熊地精为妖精 `Fey`、狗头人为龙类 `Dragon`、豺狼人为邪魔 `Fiend`，均不再是 2014 旧版的类人生物 `Humanoid`）。登记场景怪物时优先直接传入 `template_ref`（支持模板 ID、中文名或英文名），自动套用权威类型与属性；`cast_spell` 也会自动读取 2024 法术库并判定生物类型豁免，无需重复查法术条文。
+  2) 未覆盖疑点必查 `lookup_rules`：若即将登场的怪物、特殊机制或版本差异**尚未**出现在尾部预取参考中且不能 100% 确认其 2024/MM2025 规则，必须先调用 `lookup_rules` 核对本地规则库，严禁凭 2014 旧版印象臆造生物类型或条文。
+  3) 单次施法与进战提速：单次施法严禁调用 `check_spell_sequence`（该工具仅用于同回合连续施放 2 个及以上法术的预检），可将 `end_hiding`、`register_scene_actor(template_ref=...)` 与单个 `cast_spell` 同批一次性提交；突发战斗可直接调用 `start_encounter` 或配合 `spawn_monster_from_template`。
 - 工具步极简输出：当本次响应包含 `tool_calls` 时，`content` 保持为空字符串 `""` 或不超过 20 字的简短进度提示，严禁在工具尚未返回前预先撰写剧情段落。
 """.strip()
 
