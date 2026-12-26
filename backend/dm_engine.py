@@ -403,13 +403,48 @@ class DMEngine:
                             if matched_entry:
                                 break
                     if matched_entry:
-                        scan_chunks.append(f"{entry.fact.title} {entry.fact.summary}")
+                        scan_chunks.append(f"{entry.fact.title} {entry.fact.summary} {entry.basis}")
             except Exception:
                 pass
             if scan_chunks:
+                combined_scan = "\n".join(scan_chunks)
+                # 1a) 优先匹配本局/本模组内置的关键人物与专属头目模板（如 mod-npc-renaer-neverember）
                 try:
-                    matched_templates = monster_store.match_templates_in_text("\n".join(scan_chunks), limit=3)
+                    from adventure_service import load_adventure_modules
+                    from models import MonsterTemplate
+                    from scene_actors import creature_type as canonical_creature_type
+
+                    candidate_game_templates = dict(state.monster_templates or {})
+                    adv_id = str(getattr(state.campaign, "selected_adventure_id", "") or "").strip()
+                    if adv_id:
+                        mod_seed = load_adventure_modules().get(adv_id) or {}
+                        for raw_t in mod_seed.get("monster_templates") or []:
+                            if isinstance(raw_t, dict) and raw_t.get("monster_id") not in candidate_game_templates:
+                                tmpl_obj = MonsterTemplate.model_validate(raw_t)
+                                candidate_game_templates[tmpl_obj.monster_id] = tmpl_obj
+
+                    for mid, tmpl in candidate_game_templates.items():
+                        base_name = re.split(r"[·（(\s]+", tmpl.name.replace("“", "").replace("”", "").strip())[0]
+                        if (
+                            mid in combined_scan
+                            or tmpl.name in combined_scan
+                            or (len(base_name) >= 2 and base_name in combined_scan)
+                        ):
+                            matched_monster_ids.append(mid)
+                            ctype = canonical_creature_type(tmpl.creature_type) or tmpl.creature_type
+                            act_str = "；".join(f"{a.name}({a.description})" for a in tmpl.actions[:3])
+                            lines.append(
+                                f"[模组专属人物/怪物模板] {tmpl.name} (template_ref=\"{mid}\") | "
+                                f"类型={ctype} | CR {tmpl.challenge_rating} | HP {tmpl.hp_max} | AC {tmpl.ac} | "
+                                f"先攻 {tmpl.initiative_bonus:+d} | 动作: {act_str}"
+                            )
+                except Exception:
+                    pass
+                try:
+                    matched_templates = monster_store.match_templates_in_text(combined_scan, limit=3)
                     for tmpl in matched_templates:
+                        if tmpl.monster_id in matched_monster_ids:
+                            continue
                         matched_monster_ids.append(tmpl.monster_id)
                         lines.append(monster_store.format_template_brief(tmpl))
                 except Exception:
@@ -858,12 +893,13 @@ class DMEngine:
         logic = GameLogic(state)
         if not logic._combatant_can_take_turn(current):
             return False
-        if current.linked_character_id and state.is_player_controlled(current.linked_character_id):
+        current_ref = current.linked_character_id or (current.combatant_id if current.is_companion else "")
+        if current_ref and state.is_player_controlled(current_ref):
             return False
         # Only pending if at least one player-controlled combatant is still able to take turns
         has_player_actor = any(
-            c.linked_character_id
-            and state.is_player_controlled(c.linked_character_id)
+            (c.linked_character_id or (c.combatant_id if c.is_companion else ""))
+            and state.is_player_controlled(c.linked_character_id or c.combatant_id)
             and logic._combatant_can_take_turn(c)
             for c in encounter.combatants.values()
         )

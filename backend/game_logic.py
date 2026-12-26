@@ -568,26 +568,31 @@ class GameLogic:
             return active[identifier]
         if identifier in self.state.scene_actors:
             return self.state.scene_actors[identifier]
-        matches = {c.combatant_id: c for c in [*active.values(), *self.state.scene_actors.values()]
+        matches = {c.combatant_id: c for c in [*self.state.scene_actors.values(), *active.values()]
                    if c.name == identifier or c.linked_character_id == identifier}
         if len(matches) > 1:
             raise ValueError("人物名称不唯一，请使用明确的目标ID")
         return next(iter(matches.values()), None)
 
     def _route_actor_patch(self, patch):
-        # 复用战斗员规则计算，但战斗外NPC的patch不能伪造一个活跃遭遇。
+        # 复用战斗员规则计算，但战斗外NPC的patch不能伪造一个活跃遭遇；同行盟友参战时双写 scene_actors 与 encounter。
         actors = dict((patch.get("encounter") or {}).get("combatants") or {})
         outside = {key: value for key, value in actors.items() if key in self.state.scene_actors}
         if not outside:
             return patch
+        active_combatants = self.state.encounter.combatants if (self.state.encounter and self.state.encounter.active) else {}
         result = dict(patch)
         result["scene_actors"] = {**result.get("scene_actors", {}), **outside}
         encounter_patch = dict(result.get("encounter") or {})
-        inside = {key: value for key, value in actors.items() if key not in outside}
-        if inside: encounter_patch["combatants"] = inside
-        else: encounter_patch.pop("combatants", None)
-        if encounter_patch: result["encounter"] = encounter_patch
-        else: result.pop("encounter", None)
+        inside = {key: value for key, value in actors.items() if key in active_combatants or key not in outside}
+        if inside and self.state.encounter and self.state.encounter.active:
+            encounter_patch["combatants"] = inside
+        else:
+            encounter_patch.pop("combatants", None)
+        if encounter_patch and self.state.encounter and self.state.encounter.active:
+            result["encounter"] = encounter_patch
+        else:
+            result.pop("encounter", None)
         return result
 
     def get_actor_name(self, identifier: str) -> str:
@@ -859,6 +864,19 @@ class GameLogic:
             )
             encounter.combatants[combatant.combatant_id] = combatant
 
+        # 自动将当前随行的临时同行盟友（is_companion=True）以友方身份拉入战斗先攻序列。
+        for companion in self.state.scene_actors.values():
+            if not companion.is_companion or companion.defeat_state == "dead":
+                continue
+            ally_combatant = companion.model_copy(deep=True)
+            ally_combatant.side = "ally"
+            ally_combatant.is_companion = True
+            ally_combatant.initiative = None
+            ally_combatant.surprised_at_start = False
+            ally_combatant.surprise_reason = ""
+            ally_combatant.initiative_roll_mode = "normal"
+            encounter.combatants[ally_combatant.combatant_id] = ally_combatant
+
         encounter.initiative_order = list(encounter.combatants.keys())
         encounter.current_combatant_id = None
         encounter.turn_order_started = False
@@ -889,6 +907,17 @@ class GameLogic:
         return combatant
 
     def _sync_character_from_combatant(self, combatant: Combatant) -> Optional[Character]:
+        if combatant.combatant_id in self.state.scene_actors:
+            scene_mirror = self.state.scene_actors[combatant.combatant_id]
+            if scene_mirror is not combatant:
+                scene_mirror.hp_current = combatant.hp_current
+                scene_mirror.temp_hp = combatant.temp_hp
+                scene_mirror.temp_hp_source = combatant.temp_hp_source
+                scene_mirror.status_effects = list(combatant.status_effects)
+                scene_mirror.hiding = combatant.hiding.model_copy(deep=True) if combatant.hiding else None
+                scene_mirror.exhaustion_level = combatant.exhaustion_level
+                scene_mirror.defeat_state = combatant.defeat_state
+
         if not combatant.linked_character_id:
             return None
 
@@ -1774,15 +1803,26 @@ class GameLogic:
                 raise ValueError("An encounter is already active. Use add_enemy for reinforcements instead.")
 
         surprised_refs = surprised_refs or []
-        valid_refs = set(enemy_names) | set(self.state.characters) | {c.name for c in self.state.characters.values()}
+        companion_refs = {
+            ref
+            for actor in self.state.scene_actors.values()
+            if actor.is_companion and actor.defeat_state != "dead"
+            for ref in (actor.combatant_id, actor.name)
+        }
+        valid_refs = set(enemy_names) | set(self.state.characters) | {c.name for c in self.state.characters.values()} | companion_refs
         valid_refs.update(value.combatant_id for value in self.state.scene_actors.values() if value.name in enemy_names or value.combatant_id in enemy_names)
         if any(ref not in valid_refs for ref in surprised_refs) or (surprised_refs and not surprise_reason.strip()):
             raise ValueError("Surprise requires existing participants and an explicit unawareness reason")
         encounter = self._ensure_encounter()
 
+        existing_ally_names = {
+            c.name.casefold()
+            for c in encounter.combatants.values()
+            if c.side in {"party", "ally"}
+        }
         for name in enemy_names:
             clean_name = name.strip()
-            if not clean_name:
+            if not clean_name or clean_name.casefold() in existing_ally_names:
                 continue
             combatant = Combatant(
                 # 参战实例不能用名称slug作ID：中文被清除、长名称被截断时会互相覆盖。
@@ -2410,6 +2450,11 @@ class GameLogic:
             )
             slot_str = f" | 法术位[{slots}]" if slots else ""
             parts.append(f"- {char.name}: HP {char.hp_current}/{char.hp_max}, AC {char.ac}, 状态[{conds}]{slot_str}")
+        for comp in self.state.scene_actors.values():
+            if not comp.is_companion:
+                continue
+            comp_conds = ", ".join(self._library.localize_game_terms(s) for s in comp.status_effects) if comp.status_effects else "正常"
+            parts.append(f"- 同行盟友 {comp.name}[{comp.combatant_id}]: HP {comp.hp_current}/{comp.hp_max}, AC {comp.ac}, 状态[{comp_conds}]")
         if self.state.encounter and self.state.encounter.active:
             enc = self.state.encounter
             cur = enc.get_current_combatant()
@@ -2430,12 +2475,21 @@ class GameLogic:
         # The DM prompt gets a compact but stateful snapshot instead of raw JSON.
         from chronicle import format_campaign_time
         active = self.state.get_active_char()
+        controller_entries = [
+            f"{c.name}: {'player' if self.state.is_player_controlled(c.character_id) else 'DM'}"
+            for c in self.state.characters.values()
+        ]
+        for comp in self.state.scene_actors.values():
+            if comp.is_companion:
+                controller_entries.append(
+                    f"{comp.name}(同行盟友): {'player' if self.state.is_player_controlled(comp.combatant_id) else 'DM'}"
+                )
         lines = [
             f"Scene: {self.state.scene}",
             f"Campaign Time: {format_campaign_time(self.state.rules_time_seconds)}",
             f"Turn: {self.state.turn_number}",
             f"Title: {self.state.title or self.state.game_id or 'Untitled Adventure'}",
-            "Party combat controllers: " + ", ".join(f"{c.name}: {'player' if self.state.is_player_controlled(c.character_id) else 'DM'}" for c in self.state.characters.values()),
+            "Party combat controllers: " + ", ".join(controller_entries),
         ]
 
         for bonus in self.state.granted_dice:
@@ -2535,9 +2589,22 @@ class GameLogic:
                 lines.append(f"{character.name} subclass: {character.subclass_name or 'none'}; class features: "
                              + "; ".join(f"Lv.{feature['level']} {feature['name']}" for feature in character.class_features))
 
-        if self.state.scene_actors:
+        active_companions = [v for v in self.state.scene_actors.values() if v.is_companion]
+        non_companion_actors = [v for v in self.state.scene_actors.values() if not v.is_companion]
+        if active_companions:
+            lines.append("Active Companions (temporary allies travelling with party; automatically join combat as side='ally'):")
+            for comp in active_companions:
+                ctrl = "player" if self.state.is_player_controlled(comp.combatant_id) else "DM"
+                role_part = f" | role: {comp.companion_role}" if comp.companion_role else ""
+                tmpl_part = f" | template: {comp.monster_template_id}" if comp.monster_template_id else ""
+                lines.append(
+                    f"- {comp.name} [{comp.combatant_id}] | controller={ctrl} | {comp.creature_type}{tmpl_part}{role_part} | "
+                    f"HP {comp.hp_current}/{comp.hp_max} | AC {comp.ac} | Init {comp.initiative_bonus:+d} | "
+                    f"saves {comp.saving_throws} | conditions {comp.status_effects}"
+                )
+        if non_companion_actors:
             lines.append("Established scene actors (not automatically in combat):")
-            for value in self.state.scene_actors.values():
+            for value in non_companion_actors:
                 lines.append(f"- {value.name} [{value.combatant_id}] | {value.creature_type} | HP {value.hp_current}/{value.hp_max} | AC {value.ac} | saves {value.saving_throws} | conditions {value.status_effects}")
 
         if self.state.encounter and self.state.encounter.combatants:

@@ -21,6 +21,7 @@ import {
   formatSpellSlotStatus,
   localizeClassName,
   localizeClassResource,
+  localizeCreatureType,
   localizeDefeatState,
   localizeEquipmentType,
   localizeName,
@@ -420,7 +421,7 @@ export function CombatStatusStrip({ entries = [], name, loading = false }) {
 }
 
 export function SceneActorPanel({ actors = [], ready = true }) {
-  const visible = actors.filter((actor) => actor.scene_actor && actor.status_entries?.length > 0);
+  const visible = actors.filter((actor) => actor.scene_actor && !actor.is_companion && actor.status_entries?.length > 0);
   if (visible.length === 0) return null;
   return (
     <section className="side-section">
@@ -434,6 +435,205 @@ export function SceneActorPanel({ actors = [], ready = true }) {
             <strong>{actor.name}</strong>
             <CombatStatusStrip name={actor.name} entries={actor.status_entries} loading={!ready} />
           </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function CompanionStatusCard({
+  companion,
+  encounter,
+  onToggleControl,
+  controlDisabled = false,
+  statusReady = true,
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const actorRef = companion.ref || companion.combatant_id;
+  const stats = companion.stats || {};
+  const traits = companion.traits || [];
+  const actionEntries = companion.action_entries || [];
+  const attacks = companion.attacks || [];
+  const statuses = companion.status_effects || [];
+  const defeatState = companion.defeat_state || "active";
+  const controller = companion.combat_controller === "player" ? "player" : "dm";
+  const creatureLabel = companion.creature_type ? localizeCreatureType(companion.creature_type) : "盟友";
+  const subtitleParts = ["同行盟友", creatureLabel];
+  if (companion.challenge_rating) subtitleParts.push(`CR ${companion.challenge_rating}`);
+
+  return (
+    <details
+      className="party-card party-card-companion"
+      open={isOpen}
+      onToggle={(event) => setIsOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <span className="avatar avatar-companion">盟</span>
+        <span className="party-card-title">
+          <strong>{companion.name}</strong>
+          <span>{subtitleParts.join(" · ")}</span>
+        </span>
+        {onToggleControl && (
+          <button
+            type="button"
+            className="combat-control-button"
+            disabled={controlDisabled}
+            aria-label={`${companion.name}：${
+              controller === "player" ? "玩家控制，切换为 DM 控制" : "DM 控制，切换为玩家控制"
+            }`}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onToggleControl(actorRef, controller === "player" ? "dm" : "player");
+            }}
+          >
+            {controller === "player" ? "玩家控制" : "DM 控制"}
+          </button>
+        )}
+        <span className="party-card-hp">
+          {formatHpBarLabel(companion.hp_current, companion.hp_max)}
+        </span>
+      </summary>
+
+      <div className="party-card-body">
+        {companion.companion_role && (
+          <div className="companion-role-note">{companion.companion_role}</div>
+        )}
+        <div className="hp-bar">
+          <div
+            className="fill"
+            style={{
+              width: `${
+                companion.hp_max > 0
+                  ? Math.max(0, Math.min(100, (companion.hp_current / companion.hp_max) * 100))
+                  : 0
+              }%`,
+            }}
+          />
+          <span className="text">{formatHpBarLabel(companion.hp_current, companion.hp_max)}</span>
+        </div>
+
+        <div className="party-vitals">
+          <span>
+            <DescriptionTooltip {...getTermTooltip("护甲等级", "护甲")} /> {companion.ac}
+          </span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} />{" "}
+            {formatSigned(companion.initiative_bonus || 0)}
+          </span>
+          <span>类型 {creatureLabel}</span>
+        </div>
+
+        <div className="stats-hex compact">
+          {STATS.map((stat) => {
+            const score = stats[stat] ?? 10;
+            const abilityInfo = getAbilityTooltip(stat, { score });
+            return (
+              <div key={stat} className="stat-point">
+                <span className="label">
+                  <DescriptionTooltip
+                    label={localizeStat(stat)}
+                    metadata={abilityInfo.metadata}
+                    description={abilityInfo.description}
+                  />
+                </span>
+                <span className="val">{score}</span>
+                <span className="mod">{formatAbilityModifier(score)}</span>
+              </div>
+            );
+          })}
+        </div>
+
+        {(statuses.length > 0 || defeatState !== "active") && (
+          <div className="tags">
+            {defeatState !== "active" && (
+              <span className="tag">
+                <DescriptionTooltip {...getTermTooltip(localizeDefeatState(defeatState))} />
+              </span>
+            )}
+            {statuses.map((status) => (
+              <span key={status} className="tag">
+                <DescriptionTooltip {...getTermTooltip(status, status)} />
+              </span>
+            ))}
+          </div>
+        )}
+
+        {(encounter?.active || !statusReady || companion.status_entries?.length > 0) && (
+          <CombatStatusStrip
+            name={companion.name}
+            entries={companion.status_entries}
+            loading={!statusReady}
+          />
+        )}
+
+        {traits.length > 0 && (
+          <section className="sheet-section">
+            <h4>特性</h4>
+            <div className="timeline-content">
+              {traits.map((trait, idx) => (
+                <React.Fragment key={`${actorRef}-trait-${trait.name}-${idx}`}>
+                  {idx > 0 && "、"}
+                  <DescriptionTooltip
+                    label={trait.name}
+                    metadata={["同行盟友特性"]}
+                    description={trait.description}
+                  />
+                </React.Fragment>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {(actionEntries.length > 0 || attacks.length > 0) && (
+          <section className="sheet-section">
+            <h4>战斗动作</h4>
+            {actionEntries.length > 0
+              ? actionEntries.map((entry, idx) => (
+                  <div key={`${actorRef}-act-${entry.name}-${idx}`} className="sheet-row">
+                    <DescriptionTooltip
+                      label={entry.name}
+                      metadata={["同行盟友动作"]}
+                      description={entry.description}
+                    />
+                  </div>
+                ))
+              : attacks.slice(0, 5).map((attack) => (
+                  <div key={`${actorRef}-atk-${localizeName(attack)}`} className="sheet-row">
+                    <span>{formatAttackSummary(attack)}</span>
+                  </div>
+                ))}
+          </section>
+        )}
+      </div>
+    </details>
+  );
+}
+
+export function CompanionPanel({
+  companions = [],
+  encounter,
+  onToggleControl,
+  controlDisabled = false,
+  statusReady = true,
+}) {
+  if (!companions || companions.length === 0) return null;
+  return (
+    <section className="side-section companion-panel" aria-label="同行盟友">
+      <div className="side-section-header">
+        <h3>同行盟友</h3>
+        <span>{companions.length} 人 · 随队助战</span>
+      </div>
+      <div className="party-list">
+        {companions.map((companion) => (
+          <CompanionStatusCard
+            key={companion.ref || companion.combatant_id}
+            companion={companion}
+            encounter={encounter}
+            onToggleControl={onToggleControl}
+            controlDisabled={controlDisabled}
+            statusReady={statusReady}
+          />
         ))}
       </div>
     </section>

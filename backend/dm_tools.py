@@ -361,6 +361,40 @@ class SelectAdventureHookArgs(BaseModel):
     adventure_id: str
 
 
+class RecruitCompanionArgs(BaseModel):
+    name: str = Field(description="同行盟友 NPC 的中文全名（如 '雷纳尔·无冬'）。")
+    template_ref: str = Field(
+        default="",
+        description="强烈推荐：优先填入模组专属模板 ID（如 'mod-npc-renaer-neverember'）或 MM2025 怪物模板 ID/名称；若已存在旧登记，传入新 template_ref 会自动升级套用权威数据板。",
+    )
+    role: str = Field(default="", description="简短同行定位或当前随队目的（如 '竖琴手风流剑客 · 随队潜入下水道营救弗隆'）。")
+    source: str = Field(default="剧情同行", description="来源说明或关联世界条目 ID。")
+    creature_type: str = Field(default="humanoid", description="无模板自定义盟友时的生物类型。")
+    ability_scores: Optional[Dict[str, int]] = Field(default=None, description="无模板自定义盟友时的六维属性字典。")
+    hp_max: int = Field(default=10, ge=1)
+    ac: int = Field(default=10, ge=1)
+    initiative_bonus: Optional[int] = None
+    saving_throws: Optional[Dict[str, int]] = None
+    condition_immunities: Optional[List[str]] = None
+    combat_controller: Literal["dm", "player"] = Field(default="dm", description="战斗控制权，默认 'dm' 由主持人代管，玩家可在面板随时切换。")
+
+
+class DismissCompanionArgs(BaseModel):
+    companion_ref: str = Field(description="要解除临时同行状态的盟友名称或 ID。")
+    reason: str = Field(default="", description="暂别或离队的剧情事由。")
+
+
+class RecruitPartyCharacterArgs(CreatePartyCharacterArgs):
+    set_active: bool = Field(default=False)
+    combat_controller: Literal["dm", "player"] = Field(default="dm", description="新入队正式成员的默认战斗控制权。")
+    reason: str = Field(default="", description="正式招募入队的剧情事由。")
+
+
+class RemovePartyCharacterArgs(BaseModel):
+    character_ref: str = Field(description="正式离队的非主控队员名称或 ID。")
+    reason: str = Field(default="", description="离队事由。")
+
+
 class EstimateEncounterDifficultyArgs(BaseModel):
     enemies: Optional[List[Dict[str, Any]]] = None
     party_levels: Optional[List[int]] = None
@@ -461,6 +495,26 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     "search_hidden": ToolSpec("search_hidden", "按 2024 规则搜索或被动察觉躲藏中的目标。", SearchHiddenArgs),
     "end_hiding": ToolSpec("end_hiding", "结束角色的躲藏状态。", EndHidingArgs),
     "register_scene_actor": ToolSpec("register_scene_actor", "将已出场的非队伍 NPC 登记为可被法术/检定选中的场景单位。", RegisterSceneActorArgs),
+    "recruit_companion": ToolSpec(
+        "recruit_companion",
+        "将阶段性临时随队的 NPC 盟友（如随行救人的向导、护送对象或模组助战盟友）登记为『同行盟友』：右侧队伍栏会显示其同行卡，进入战斗自动作为友方参战；请优先传入模组专属或 MM2025 的 template_ref。",
+        RecruitCompanionArgs,
+    ),
+    "dismiss_companion": ToolSpec(
+        "dismiss_companion",
+        "当阶段性同行盟友在剧情中道别、留守或分头行动时，解除其同行随队状态（保留人物记录供后续重逢）。",
+        DismissCompanionArgs,
+    ),
+    "recruit_party_character": ToolSpec(
+        "recruit_party_character",
+        "在跑团剧情中将长期正式入队的冒险者建立为完整 D&D 2024 职业角色卡并加入队伍（阶段性模组 NPC 切勿用此工具，请用 recruit_companion）。",
+        RecruitPartyCharacterArgs,
+    ),
+    "remove_party_character": ToolSpec(
+        "remove_party_character",
+        "在跑团剧情中让非主控的正式队员长期离队（不可移除玩家主控主角）。",
+        RemovePartyCharacterArgs,
+    ),
     "check_spell_sequence": ToolSpec(
         "check_spell_sequence",
         "仅用于同一回合连续施放 2 个及以上法术时的动作经济与专注兼容性预检；施放单个法术请勿调用此工具，直接调用 cast_spell（对尚未登记的场景 NPC 施法前请先 register_scene_actor）。",
@@ -536,6 +590,8 @@ BATCH_SAFE_TOOLS: FrozenSet[str] = frozenset({
     "adjust_currency",
     "save_monster_template",
     "register_scene_actor",
+    "recruit_companion",
+    "dismiss_companion",
     "set_inspiration",
 })
 
@@ -554,6 +610,8 @@ PRE_CHECK_PREP_TOOLS: FrozenSet[str] = frozenset({
     "end_hiding",
     "end_concentration",
     "register_scene_actor",
+    "recruit_companion",
+    "dismiss_companion",
     "lookup_rules",
     "lookup_world_entry",
 })
@@ -579,6 +637,13 @@ _EXPLORATION_TOOLS: Tuple[str, ...] = (
     "search_hidden",
     "end_hiding",
     "register_scene_actor",
+    "recruit_companion",
+    "dismiss_companion",
+    "recruit_party_character",
+    "remove_party_character",
+    "list_character_options",
+    "list_class_spells",
+    "list_starter_equipment",
     "advance_time",
     "take_short_rest",
     "take_long_rest",
@@ -624,6 +689,8 @@ _COMBAT_TOOLS: Tuple[str, ...] = (
     "search_hidden",
     "end_hiding",
     "register_scene_actor",
+    "recruit_companion",
+    "dismiss_companion",
     "roll_skill_check",
     "roll_saving_throw",
     "roll_dice",

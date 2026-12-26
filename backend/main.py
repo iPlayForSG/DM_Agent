@@ -1102,6 +1102,9 @@ def _parse_monster_action(text: str):
 
 
 def action_options_payload(state: GameState):
+    from adventure_service import ensure_selected_module_templates
+
+    ensure_selected_module_templates(state)
     # The frontend consumes a normalized action menu instead of raw character JSON.
     actors = []
     current_combatant = state.encounter.get_current_combatant() if state.encounter and state.encounter.active else None
@@ -1179,17 +1182,37 @@ def action_options_payload(state: GameState):
                 continue
             if combatant.linked_character_id:
                 continue
+            scene_companion = state.scene_actors.get(combatant.combatant_id)
+            is_comp = bool(combatant.is_companion or (scene_companion and scene_companion.is_companion))
+            comp_role = combatant.companion_role or (scene_companion.companion_role if scene_companion else "")
+            reaction_used = bool(state.encounter and state.encounter.reactions_used.get(combatant.combatant_id))
             actors.append(
                 {
                     "ref": combatant.combatant_id,
                     "name": combatant.name,
                     "type": "combatant",
                     "side": combatant.side,
+                    "is_companion": is_comp,
+                    "companion_role": comp_role,
+                    "combat_controller": ("player" if state.is_player_controlled(combatant.combatant_id) else "dm") if is_comp else "dm",
                     "is_current_actor": bool(current_combatant and current_combatant.combatant_id == combatant.combatant_id),
+                    "can_act": combatant.hp_current > 0 and combatant.defeat_state == "active" and not GameLogic.is_incapacitated(combatant),
+                    "reaction_available": not reaction_used,
+                    "hp_current": combatant.hp_current,
+                    "hp_max": combatant.hp_max,
+                    "temp_hp": combatant.temp_hp,
+                    "ac": combatant.ac,
+                    "initiative_bonus": combatant.initiative_bonus,
+                    "creature_type": combatant.creature_type,
+                    "stats": combatant.stats.model_dump(mode="json"),
+                    "status_effects": list(combatant.status_effects),
                     "defeat_state": combatant.defeat_state,
                     "defeat_state_display": library.localize_game_terms(combatant.defeat_state.title()),
                     "initiative": combatant.initiative,
                     "monster_template_id": combatant.monster_template_id,
+                    "challenge_rating": "",
+                    "traits": [],
+                    "action_entries": [],
                     "skills": sorted(combatant.skills.keys()),
                     "saves": sorted(combatant.saving_throws.keys()),
                     "attacks": [],
@@ -1200,6 +1223,9 @@ def action_options_payload(state: GameState):
             if combatant.monster_template_id:
                 monster = _load_monster_template_for_state(state, combatant.monster_template_id)
                 if monster:
+                    actors[-1]["challenge_rating"] = monster.challenge_rating
+                    actors[-1]["traits"] = [t.model_dump(mode="json") for t in monster.traits]
+                    actors[-1]["action_entries"] = [a.model_dump(mode="json") for a in monster.actions]
                     actors[-1]["attacks"] = _derive_monster_attack_options(monster)
                     actors[-1]["features"] = _derive_monster_feature_options(monster)
 
@@ -1208,12 +1234,48 @@ def action_options_payload(state: GameState):
     known_refs = {entry["ref"] for entry in actors}
     for value in state.scene_actors.values():
         if value.combatant_id not in known_refs:
-            actors.append({"ref": value.combatant_id, "name": value.name, "type": "npc", "side": value.side,
-                "scene_actor": True, "is_current_actor": False, "can_act": value.hp_current > 0 and not GameLogic.is_incapacitated(value),
-                "hp_current": value.hp_current, "hp_max": value.hp_max, "ac": value.ac,
-                "status_entries": combat_status_entries(state, value.combatant_id), "attacks": [], "items": [], "features": [],
+            entry = {
+                "ref": value.combatant_id,
+                "name": value.name,
+                "type": "npc",
+                "side": value.side,
+                "scene_actor": True,
+                "is_companion": bool(value.is_companion),
+                "companion_role": value.companion_role,
+                "combat_controller": ("player" if state.is_player_controlled(value.combatant_id) else "dm") if value.is_companion else "dm",
+                "is_current_actor": False,
+                "can_act": value.hp_current > 0 and value.defeat_state == "active" and not GameLogic.is_incapacitated(value),
+                "hp_current": value.hp_current,
+                "hp_max": value.hp_max,
+                "temp_hp": value.temp_hp,
+                "ac": value.ac,
+                "initiative_bonus": value.initiative_bonus,
+                "creature_type": value.creature_type,
+                "stats": value.stats.model_dump(mode="json"),
+                "status_effects": list(value.status_effects),
+                "defeat_state": value.defeat_state,
+                "defeat_state_display": library.localize_game_terms(value.defeat_state.title()),
+                "monster_template_id": value.monster_template_id,
+                "challenge_rating": "",
+                "traits": [],
+                "action_entries": [],
+                "status_entries": combat_status_entries(state, value.combatant_id),
+                "attacks": [],
+                "items": [],
+                "features": [],
                 "spells": {"cantrips": [], "prepared": [], "slots": {}, "options": []},
-                "skills": list(value.skills), "saves": list(value.saving_throws)})
+                "skills": list(value.skills),
+                "saves": list(value.saving_throws),
+            }
+            if value.monster_template_id:
+                monster = _load_monster_template_for_state(state, value.monster_template_id)
+                if monster:
+                    entry["challenge_rating"] = monster.challenge_rating
+                    entry["traits"] = [t.model_dump(mode="json") for t in monster.traits]
+                    entry["action_entries"] = [a.model_dump(mode="json") for a in monster.actions]
+                    entry["attacks"] = _derive_monster_attack_options(monster)
+                    entry["features"] = _derive_monster_feature_options(monster)
+            actors.append(entry)
     in_flight = _get_in_flight_turn_snapshot(state.game_id) if state.game_id else None
     if in_flight is not None and state.state_version != in_flight.base_state_version:
         in_flight = None
@@ -1629,8 +1691,11 @@ async def get_game_action_options(game_id: str):
 @app.put("/api/v1/games/{game_id}/characters/{character_id}/combat-control")
 async def update_combat_control(game_id: str, character_id: str, req: CombatControlRequest):
     state = _load_mutable_game_or_404(game_id)
-    if character_id not in state.characters:
-        raise HTTPException(status_code=404, detail="队员不存在。")
+    is_party_member = character_id in state.characters
+    companion_actor = state.scene_actors.get(character_id)
+    is_active_companion = bool(companion_actor and companion_actor.is_companion)
+    if not is_party_member and not is_active_companion:
+        raise HTTPException(status_code=404, detail="队员或同行盟友不存在。")
     if character_id == state.get_primary_character_id() and req.controller != "player":
         raise HTTPException(status_code=400, detail="主控角色由玩家控制。")
     if req.state_version != state.state_version:

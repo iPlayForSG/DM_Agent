@@ -94,7 +94,7 @@
             "loc-sunken-citadel"
           ]
         },
-        "basis": "经典地城交涉切入点"
+        "basis": "模组同行向导（专属模板：mod-npc-meepo，CR 1/4 龙类狗头人）"
       },
       {
         "entry_id": "npc-belak",
@@ -110,7 +110,7 @@
             "clk-blight-ritual"
           ]
         },
-        "basis": "模组幕后反派"
+        "basis": "终局头目（专属模板：mod-npc-belak，CR 2 腐化德鲁伊）"
       },
       {
         "entry_id": "loc-sunken-citadel",
@@ -223,6 +223,137 @@
         "starting_location": "沉没龙堡·裂谷底层碎石露台",
         "opening_scene": "潮湿阴冷的地底穿堂风顺着五十尺高的断崖峭壁灌入衣领，你们刚刚顺着那根浸过焦油的旧麻绳滑落到沉没古堡倾斜的锯齿露台上。火光映出一尊断去左翼的石龙雕像，以及通往堡垒上层回廊的半塌石门。就在石门内侧的倒塌铁笼旁，传来一阵压抑而尖细的抽泣——一只披着破烂红布的矮小狗头人正抱着空荡荡的锁链发抖，而西侧幽暗甬道深处隐约响起地精巡逻兵粗糙的哄笑与铁靴踏过碎骨的声响。"
       }
+    ],
+    "monster_templates": [
+      {
+        "monster_id": "mod-npc-meepo",
+        "name": "狗头人看守米波",
+        "size": "Small",
+        "creature_type": "Dragon",
+        "alignment": "Lawful Neutral",
+        "challenge_rating": "1/4",
+        "proficiency_bonus": 2,
+        "ac": 13,
+        "hp_max": 12,
+        "initiative_bonus": 2,
+        "speed": 30,
+        "stats": {
+          "strength": 7,
+          "dexterity": 15,
+          "constitution": 10,
+          "intelligence": 8,
+          "wisdom": 7,
+          "charisma": 8
+        },
+        "saving_throws": {},
+        "skills": {
+          "stealth": 4,
+          "perception": 0
+        },
+        "senses": [
+          "黑暗视觉 60 尺"
+        ],
+        "languages": [
+          "通用语",
+          "龙语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "集群战术",
+            "description": "若目标 5 尺内有至少一名未失能的米波盟友，米波对该目标的攻击检定具有优势。"
+          },
+          {
+            "name": "沉没龙堡向导",
+            "description": "熟悉东翼狗头人领地与通往地精防线的暗道。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "匕首",
+            "description": "近战或远程攻击检定：+4，触及 5 尺或射程 20/60 尺。命中：4（1d4+2）穿刺伤害。"
+          },
+          {
+            "name": "投石索",
+            "description": "远程攻击检定：+4，射程 30/120 尺。命中：4（1d4+2）钝击伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-belak",
+        "name": "放逐德鲁伊贝拉克",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Neutral Evil",
+        "challenge_rating": "2",
+        "proficiency_bonus": 2,
+        "ac": 16,
+        "hp_max": 39,
+        "initiative_bonus": 1,
+        "speed": 30,
+        "stats": {
+          "strength": 10,
+          "dexterity": 12,
+          "constitution": 13,
+          "intelligence": 12,
+          "wisdom": 16,
+          "charisma": 11
+        },
+        "saving_throws": {
+          "intelligence": 3,
+          "wisdom": 5
+        },
+        "skills": {
+          "medicine": 5,
+          "nature": 3,
+          "religion": 3
+        },
+        "senses": [],
+        "languages": [
+          "通用语",
+          "德鲁伊语",
+          "木族语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "树肤护体",
+            "description": "古尔西亚斯树液赋予贝拉克树皮般坚韧的表皮（已计入 AC 16）。"
+          },
+          {
+            "name": "荒野施法",
+            "description": "施法关键属性感知（法术豁免 DC 13，法术攻击 +5），可施展纠缠术、雷鸣波、炽焰法球与疗伤术。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "贝拉克发动两次枯枝法杖或荆棘飞刺攻击。"
+          },
+          {
+            "name": "枯枝法杖",
+            "description": "近战攻击检定：+5，触及 5 尺。命中：7（1d8+3）钝击伤害外加 3（1d6）毒素伤害。"
+          },
+          {
+            "name": "荆棘飞刺",
+            "description": "远程法术攻击检定：+5，射程 60 尺。命中：8（1d10+3）穿刺伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      }
     ]
   },
   {
@@ -317,7 +448,7 @@
             "sec-fake-haunting"
           ]
         },
-        "basis": "地城头目"
+        "basis": "地下酒窖头目（专属模板：mod-npc-sanbalet，CR 2 走私团幻术师）"
       },
       {
         "entry_id": "npc-ned-shakespear",
@@ -332,7 +463,7 @@
             "fac-sea-ghost-smugglers"
           ]
         },
-        "basis": "经典桌游背叛伏笔"
+        "basis": "荒宅潜伏暗桩（专属模板：mod-npc-ned-shakespear，CR 1 走私帮刺客内线）"
       },
       {
         "entry_id": "loc-alchemist-manor",
@@ -446,6 +577,131 @@
         "starting_location": "老炼金师荒宅下方·海崖退潮礁滩",
         "opening_scene": "无月傍晚的大退潮露出了海崖底部滑腻黝黑的礁石滩，头顶百尺高的悬崖上，老炼金师荒宅破败的阁楼拱窗正朝着外海方向闪过两下短促的青绿灯号。海浪退去的砾石缝间卡着半只刚摔裂不久的橡木酒桶，桶身上烙着模糊的海蛇徽记，湿沙上还留着几串搬运重物往岩壁裂隙深处延伸的新鲜靴印。海雾深处隐约传来船桨拨水的闷响，似乎外海正有船只在等待岸上的回应。"
       }
+    ],
+    "monster_templates": [
+      {
+        "monster_id": "mod-npc-ned-shakespear",
+        "name": "内德·沙克斯比",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Neutral Evil",
+        "challenge_rating": "1",
+        "proficiency_bonus": 2,
+        "ac": 12,
+        "hp_max": 27,
+        "initiative_bonus": 2,
+        "speed": 30,
+        "stats": {
+          "strength": 11,
+          "dexterity": 15,
+          "constitution": 12,
+          "intelligence": 12,
+          "wisdom": 13,
+          "charisma": 14
+        },
+        "saving_throws": {},
+        "skills": {
+          "deception": 6,
+          "sleight_of_hand": 4,
+          "stealth": 6
+        },
+        "senses": [],
+        "languages": [
+          "通用语",
+          "盗贼黑话"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "暗桩偷袭（1/回合）",
+            "description": "当攻击检定具有优势，或目标 5 尺内有另一名敌对小队的走私帮成员时，命中额外造成 7（2d6）穿刺伤害。"
+          },
+          {
+            "name": "灵巧动作",
+            "description": "内德可在自己回合以附赠动作执行疾走、撤离或躲藏。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "内德发动两次淬毒短剑攻击。"
+          },
+          {
+            "name": "淬毒短剑",
+            "description": "近战攻击检定：+4，触及 5 尺。命中：5（1d6+2）穿刺伤害外加 3（1d6）毒素伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-sanbalet",
+        "name": "幻术师桑巴拉特",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Chaotic Evil",
+        "challenge_rating": "2",
+        "proficiency_bonus": 2,
+        "ac": 15,
+        "hp_max": 33,
+        "initiative_bonus": 2,
+        "speed": 30,
+        "stats": {
+          "strength": 10,
+          "dexterity": 14,
+          "constitution": 12,
+          "intelligence": 16,
+          "wisdom": 11,
+          "charisma": 14
+        },
+        "saving_throws": {
+          "intelligence": 5,
+          "wisdom": 2
+        },
+        "skills": {
+          "arcana": 5,
+          "deception": 4,
+          "stealth": 4
+        },
+        "senses": [],
+        "languages": [
+          "通用语",
+          "地精语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "幻术施法",
+            "description": "施法关键属性智力（法术豁免 DC 13，法术攻击 +5），可施展次级幻象、魔法飞弹、魅惑人类、催眠术与镜影术。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "桑巴拉特发动两次奥术幻矢攻击。"
+          },
+          {
+            "name": "奥术幻矢",
+            "description": "远程法术攻击检定：+5，射程 120 尺。命中：8（1d10+3）心灵伤害。"
+          },
+          {
+            "name": "银柄匕首",
+            "description": "近战或远程攻击检定：+4，触及 5 尺或射程 20/60 尺。命中：4（1d4+2）穿刺伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      }
     ]
   },
   {
@@ -544,7 +800,7 @@
             "qst-rescue-gundren"
           ]
         },
-        "basis": "核心雇主与营救目标"
+        "basis": "主线委托人（专属模板：mod-npc-gundren-rockseeker，CR 1/4 矮人探矿师）"
       },
       {
         "entry_id": "npc-sildar",
@@ -560,7 +816,7 @@
             "npc-glasstaff"
           ]
         },
-        "basis": "重要盟友 NPC"
+        "basis": "第一章可营救同行盟友（专属模板：mod-npc-sildar-hallwinter，CR 1 领主联盟老兵）"
       },
       {
         "entry_id": "npc-glasstaff",
@@ -576,7 +832,7 @@
             "npc-black-spider"
           ]
         },
-        "basis": "第二章幕后叛徒"
+        "basis": "红标帮首领（专属模板：mod-npc-glasstaff，CR 2 叛变法师）"
       },
       {
         "entry_id": "npc-black-spider",
@@ -593,7 +849,7 @@
             "clk-black-spider-forge"
           ]
         },
-        "basis": "中篇终极幕后黑手"
+        "basis": "矿坑终局头目（专属模板：mod-npc-black-spider，CR 4 卓尔法师）"
       },
       {
         "entry_id": "loc-cragmaw-hideout",
@@ -720,6 +976,265 @@
         "starting_location": "边境拓荒镇凡达林·巴特恩杂货铺门前",
         "opening_scene": "黄昏时分，你们赶着满载矿业物资的牛车驶入群山环抱的边境拓荒镇凡达林。杂货铺老板巴特恩清点完货物后却脸色骤变——本该比你们早两天抵达的雇主冈德伦·寻岩者与骑士西尔达至今不见踪影，而最近三猪小径一带频繁有碎牙地精劫掠商旅。话音未落，泥泞的镇主街对面传来木桶碎裂的脆响，三名系着肮脏红围巾的红标帮混混正踹翻一名樵夫的货摊，大摇大摆地朝你们的牛车瞥了过来。"
       }
+    ],
+    "monster_templates": [
+      {
+        "monster_id": "mod-npc-sildar-hallwinter",
+        "name": "西尔达·霍温特",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Lawful Good",
+        "challenge_rating": "1",
+        "proficiency_bonus": 2,
+        "ac": 16,
+        "hp_max": 27,
+        "initiative_bonus": 0,
+        "speed": 30,
+        "stats": {
+          "strength": 13,
+          "dexterity": 10,
+          "constitution": 12,
+          "intelligence": 10,
+          "wisdom": 11,
+          "charisma": 10
+        },
+        "saving_throws": {
+          "strength": 3,
+          "constitution": 3
+        },
+        "skills": {
+          "athletics": 3,
+          "perception": 2,
+          "persuasion": 2
+        },
+        "senses": [],
+        "languages": [
+          "通用语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "领主联盟老兵",
+            "description": "熟悉剑湾治安法规、凡达林矿镇历史与狮鹫骑兵战术。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "西尔达发动两次长剑近战攻击。"
+          },
+          {
+            "name": "长剑",
+            "description": "近战攻击检定：+3，触及 5 尺。命中：5（1d8+1）挥砍伤害，双手持用时 6（1d10+1）挥砍伤害。"
+          },
+          {
+            "name": "重弩",
+            "description": "远程攻击检定：+2，射程 100/400 尺。命中：5（1d10）穿刺伤害。"
+          }
+        ],
+        "reactions": [
+          {
+            "name": "格挡",
+            "description": "西尔达持用近战武器且能看见攻击者时，使针对自身的一次近战攻击对应的 AC +2。"
+          }
+        ],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-gundren-rockseeker",
+        "name": "冈德伦·寻岩者",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Neutral Good",
+        "challenge_rating": "1/4",
+        "proficiency_bonus": 2,
+        "ac": 12,
+        "hp_max": 18,
+        "initiative_bonus": 0,
+        "speed": 30,
+        "stats": {
+          "strength": 13,
+          "dexterity": 10,
+          "constitution": 14,
+          "intelligence": 11,
+          "wisdom": 12,
+          "charisma": 11
+        },
+        "saving_throws": {},
+        "skills": {},
+        "senses": [
+          "黑暗视觉 60 尺"
+        ],
+        "languages": [
+          "通用语",
+          "矮人语"
+        ],
+        "damage_resistances": [
+          "poison"
+        ],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "矮人韧性",
+            "description": "对毒素伤害具有抗性，避免或结束中毒状态的豁免检定具有优势。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "探矿铁镐",
+            "description": "近战攻击检定：+3，触及 5 尺。命中：5（1d8+1）穿刺伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-glasstaff",
+        "name": "“玻璃杖”伊阿诺·阿尔布雷克",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Lawful Evil",
+        "challenge_rating": "2",
+        "proficiency_bonus": 2,
+        "ac": 15,
+        "hp_max": 33,
+        "initiative_bonus": 2,
+        "speed": 30,
+        "stats": {
+          "strength": 9,
+          "dexterity": 14,
+          "constitution": 12,
+          "intelligence": 16,
+          "wisdom": 11,
+          "charisma": 13
+        },
+        "saving_throws": {
+          "intelligence": 5,
+          "wisdom": 2
+        },
+        "skills": {
+          "arcana": 5,
+          "deception": 3,
+          "history": 5
+        },
+        "senses": [],
+        "languages": [
+          "通用语",
+          "龙语",
+          "精灵语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "防御玻璃法杖",
+            "description": "持握期间 AC +1（已计入），可消耗充能施展法师护甲与护盾术。"
+          },
+          {
+            "name": "奥术施法",
+            "description": "施法关键属性智力（法术豁免 DC 13，法术攻击 +5），可施展魔法飞弹、定身人类与迷踪步。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "伊阿诺发动两次奥术冰矢攻击。"
+          },
+          {
+            "name": "奥术冰矢",
+            "description": "远程法术攻击检定：+5，射程 120 尺。命中：8（1d10+3）寒冷伤害。"
+          },
+          {
+            "name": "玻璃法杖",
+            "description": "近战攻击检定：+2，触及 5 尺。命中：3（1d6）钝击伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-black-spider",
+        "name": "“黑蜘蛛”内兹纳",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Neutral Evil",
+        "challenge_rating": "4",
+        "proficiency_bonus": 2,
+        "ac": 14,
+        "hp_max": 45,
+        "initiative_bonus": 3,
+        "speed": 30,
+        "stats": {
+          "strength": 9,
+          "dexterity": 16,
+          "constitution": 12,
+          "intelligence": 17,
+          "wisdom": 13,
+          "charisma": 14
+        },
+        "saving_throws": {
+          "intelligence": 5,
+          "wisdom": 3
+        },
+        "skills": {
+          "arcana": 5,
+          "perception": 3,
+          "stealth": 5
+        },
+        "senses": [
+          "黑暗视觉 120 尺"
+        ],
+        "languages": [
+          "通用语",
+          "精灵语",
+          "地底通用语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "蜘蛛法杖",
+            "description": "持握时赋予蛛行能力，近战命中附加 1d6 毒素伤害，可施展蛛网术。"
+          },
+          {
+            "name": "卓尔奥术",
+            "description": "施法关键属性智力（法术豁免 DC 13，法术攻击 +5），可施展妖火、黑暗术、护盾术、隐形术、暗示术与闪电束。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "内兹纳发动两次蜘蛛法杖或暗影毒矢攻击。"
+          },
+          {
+            "name": "蜘蛛法杖",
+            "description": "近战攻击检定：+5，触及 5 尺。命中：5（1d6+2）钝击伤害外加 3（1d6）毒素伤害。"
+          },
+          {
+            "name": "暗影毒矢",
+            "description": "远程法术攻击检定：+5，射程 120 尺。命中：10（2d6+3）毒素伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      }
     ]
   },
   {
@@ -816,7 +1331,7 @@
             "qst-find-floon"
           ]
         },
-        "basis": "开篇委托人",
+        "basis": "开篇委托人（专属模板：mod-npc-volo，CR 1/4 游记博物家）",
         "public_discovery": {
           "title": "委托：寻找失踪的弗隆·布拉格马",
           "summary": "作家沃洛悬赏寻找昨晚在码头区“偏斜之龙”酒馆附近失踪的红发好友弗隆，先付定金，事成后另有厚报。"
@@ -836,7 +1351,7 @@
             "qst-find-floon"
           ]
         },
-        "basis": "关键贵族盟友"
+        "basis": "关键竖琴手剑客盟友（专属模板：mod-npc-renaer-neverember，CR 3 风流剑客，非普通贵族）"
       },
       {
         "entry_id": "loc-yawning-portal",
@@ -876,7 +1391,7 @@
             "loc-dock-warehouse"
           ]
         },
-        "basis": "第一章营救地城"
+        "basis": "第一章营救地城（驻守头目专属模板：mod-npc-grumshar 半兽人审讯官格鲁姆沙 + mon-mm25-intellect-devourer 噬脑怪）"
       },
       {
         "entry_id": "loc-trollskull-manor",
@@ -974,6 +1489,201 @@
         "starting_location": "深水城城堡区·月桂露台晚宴偏厅",
         "opening_scene": "城堡区高处露台灯火辉煌，竖琴声与银杯碰撞声隔着丝绒帷幔传来，露台外则是雨幕中万家灯火的深水城港湾。衣冠楚楚却神色憔悴的沃洛·盖达姆把你们请进僻静偏厅，低声吐露昨晚他那位年轻贵族朋友弗隆在“歪串酒馆”喝完酒后人间蒸发，而传闻散塔林会与姗娜萨公会的眼线昨晚都在同一片街区搜捕某位姓“无冬”的贵公子。偏厅门扉轻响，一名侍者托着银盘递来一张没有署名的湿字条，上面只写着码头区的一处旧货栈门牌。"
       }
+    ],
+    "monster_templates": [
+      {
+        "monster_id": "mod-npc-renaer-neverember",
+        "name": "雷纳尔·无冬",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Chaotic Good",
+        "challenge_rating": "3",
+        "proficiency_bonus": 2,
+        "ac": 17,
+        "hp_max": 66,
+        "initiative_bonus": 4,
+        "speed": 30,
+        "stats": {
+          "strength": 12,
+          "dexterity": 18,
+          "constitution": 12,
+          "intelligence": 14,
+          "wisdom": 11,
+          "charisma": 15
+        },
+        "saving_throws": {
+          "dexterity": 6,
+          "charisma": 4
+        },
+        "skills": {
+          "acrobatics": 8,
+          "athletics": 5,
+          "persuasion": 6
+        },
+        "senses": [],
+        "languages": [
+          "通用语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "潇洒防御",
+            "description": "雷纳尔未穿中甲或重甲且未持盾牌时，其 AC 额外加入魅力调整值 +2（已计入皮甲 AC 17）。"
+          },
+          {
+            "name": "灵巧步法",
+            "description": "雷纳尔可在每个自己的回合以附赠动作执行疾走或撤离动作。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "雷纳尔发动三次攻击：一次匕首攻击与两次刺剑攻击。"
+          },
+          {
+            "name": "刺剑",
+            "description": "近战攻击检定：+6，触及 5 尺。命中：8（1d8+4）穿刺伤害。"
+          },
+          {
+            "name": "匕首",
+            "description": "近战或远程攻击检定：+6，触及 5 尺或射程 20/60 尺。命中：6（1d4+4）穿刺伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [
+          {
+            "name": "灵巧步法",
+            "description": "执行疾走（Dash）或撤离（Disengage）。"
+          }
+        ],
+        "notes": "《深水城：龙金劫》原设竖琴手风流剑客（Swashbuckler，CR 3），第一章可临时随队协助营救弗隆。",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-volo",
+        "name": "沃洛·盖达姆",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Chaotic Good",
+        "challenge_rating": "1/4",
+        "proficiency_bonus": 2,
+        "ac": 11,
+        "hp_max": 22,
+        "initiative_bonus": 1,
+        "speed": 30,
+        "stats": {
+          "strength": 9,
+          "dexterity": 12,
+          "constitution": 10,
+          "intelligence": 15,
+          "wisdom": 11,
+          "charisma": 16
+        },
+        "saving_throws": {
+          "intelligence": 4,
+          "charisma": 5
+        },
+        "skills": {
+          "arcana": 4,
+          "deception": 5,
+          "history": 4,
+          "investigation": 4,
+          "persuasion": 5
+        },
+        "senses": [],
+        "languages": [
+          "通用语",
+          "矮人语",
+          "精灵语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "游记博物家",
+            "description": "回忆怪物生态、深水城掌故与各地风俗的智力检定具有优势，但极不擅长正面作战。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "防身匕首",
+            "description": "近战或远程攻击检定：+3，触及 5 尺或射程 20/60 尺。命中：3（1d4+1）穿刺伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-grumshar",
+        "name": "半兽人审讯官格鲁姆沙",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Chaotic Evil",
+        "challenge_rating": "1",
+        "proficiency_bonus": 2,
+        "ac": 12,
+        "hp_max": 27,
+        "initiative_bonus": 1,
+        "speed": 30,
+        "stats": {
+          "strength": 14,
+          "dexterity": 12,
+          "constitution": 14,
+          "intelligence": 14,
+          "wisdom": 10,
+          "charisma": 11
+        },
+        "saving_throws": {
+          "constitution": 4,
+          "intelligence": 4
+        },
+        "skills": {
+          "arcana": 4,
+          "intimidation": 4
+        },
+        "senses": [
+          "黑暗视觉 60 尺"
+        ],
+        "languages": [
+          "通用语",
+          "兽人语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "半兽人坚韧（1/长休）",
+            "description": "格鲁姆沙生命值降至 0 且未直接死亡时，可改为将生命值保留为 1。"
+          },
+          {
+            "name": "学徒施法",
+            "description": "施法关键属性智力（法术豁免 DC 12，法术攻击 +4），可施展火焰箭、燃烧之手、护盾术与巫术箭。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "铁钉头锤",
+            "description": "近战攻击检定：+4，触及 5 尺。命中：5（1d6+2）钝击伤害。"
+          },
+          {
+            "name": "火焰箭",
+            "description": "远程法术攻击检定：+4，射程 120 尺。命中：5（1d10）火焰伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      }
     ]
   },
   {
@@ -1065,7 +1775,7 @@
             "clk-lord-attention"
           ]
         },
-        "basis": "长篇终极反派"
+        "basis": "战役终局霸主（专属模板：mod-npc-count-vampire，CR 13 吸血鬼领主）"
       },
       {
         "entry_id": "npc-ireena",
@@ -1082,7 +1792,7 @@
             "qst-survive-barovia"
           ]
         },
-        "basis": "核心护送与剧情锚点 NPC"
+        "basis": "关键护送盟友（专属模板：mod-npc-ireena-kolyana，CR 1/2 佩剑名门之女）"
       },
       {
         "entry_id": "npc-madam-eva",
@@ -1215,6 +1925,145 @@
         "starting_location": "巴洛维亚村·“血藤酒馆”昏暗厅堂",
         "opening_scene": "浓雾封锁的巴洛维亚村在黄昏时分死寂得像一座空坟，家家户户门窗紧钉，唯有广场边招牌缺了一笔的“血藤酒馆”透出昏黄火光。推开吱呀作响的木门，三名衣着鲜艳的维斯塔尼妇人正围在炉边冷淡地打量外乡来客，柜台后的酒保机械地擦拭着早已被擦花的水杯。角落阴影里，一名身披染血锁甲、眼窝深陷的年轻贵族伊斯马克猛地按住剑柄站起身，确认你们并非“恶魔斯特拉德”的爪牙后，压低嗓音向你们发出了求救。"
       }
+    ],
+    "monster_templates": [
+      {
+        "monster_id": "mod-npc-ireena-kolyana",
+        "name": "伊莉娜·科利亚纳",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Lawful Good",
+        "challenge_rating": "1/2",
+        "proficiency_bonus": 2,
+        "ac": 15,
+        "hp_max": 18,
+        "initiative_bonus": 1,
+        "speed": 30,
+        "stats": {
+          "strength": 11,
+          "dexterity": 12,
+          "constitution": 12,
+          "intelligence": 12,
+          "wisdom": 14,
+          "charisma": 16
+        },
+        "saving_throws": {
+          "wisdom": 4,
+          "charisma": 5
+        },
+        "skills": {
+          "deception": 5,
+          "insight": 4,
+          "persuasion": 5
+        },
+        "senses": [],
+        "languages": [
+          "通用语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "坚毅名门",
+            "description": "虽受吸血鬼领主纠缠，伊莉娜绝不束手就擒，身着胸甲并习得防身刺剑术。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "刺剑",
+            "description": "近战攻击检定：+3，触及 5 尺。命中：5（1d8+1）穿刺伤害。"
+          }
+        ],
+        "reactions": [
+          {
+            "name": "格挡",
+            "description": "伊莉娜持用刺剑且能看见攻击者时，使针对自身的一次近战攻击对应的 AC +2。"
+          }
+        ],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-count-vampire",
+        "name": "鸦堡领主（苍白伯爵）",
+        "size": "Medium",
+        "creature_type": "Undead",
+        "alignment": "Lawful Evil",
+        "challenge_rating": "13",
+        "proficiency_bonus": 5,
+        "ac": 16,
+        "hp_max": 144,
+        "initiative_bonus": 7,
+        "speed": 30,
+        "stats": {
+          "strength": 18,
+          "dexterity": 18,
+          "constitution": 18,
+          "intelligence": 20,
+          "wisdom": 15,
+          "charisma": 18
+        },
+        "saving_throws": {
+          "dexterity": 9,
+          "wisdom": 7,
+          "charisma": 9
+        },
+        "skills": {
+          "arcana": 10,
+          "perception": 12,
+          "stealth": 14
+        },
+        "senses": [
+          "黑暗视觉 120 尺"
+        ],
+        "languages": [
+          "通用语",
+          "深渊语",
+          "龙语",
+          "精灵语"
+        ],
+        "damage_resistances": [
+          "necrotic"
+        ],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "传奇抗性（3/日）",
+            "description": "伯爵豁免失败时，可选择将其改为豁免成功。"
+          },
+          {
+            "name": "迷雾再生",
+            "description": "只要未处于阳光或流水中且至少有 1 点生命值，回合开始时恢复 20 点生命值。"
+          },
+          {
+            "name": "黑暗大法师",
+            "description": "施法关键属性智力（法术豁免 DC 18，法术攻击 +10），可施展魅惑人类、迷雾步、火球术与高等隐形术。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "苍白伯爵发动两次徒手打击，其中一次可替换为啮咬。"
+          },
+          {
+            "name": "徒手打击",
+            "description": "近战攻击检定：+9，触及 5 尺。命中：8（1d8+4）钝击伤害外加 14（4d6）黯蚀伤害。"
+          },
+          {
+            "name": "啮咬",
+            "description": "近战攻击检定：+9，触及 5 尺。命中：7（1d6+4）穿刺伤害外加 10（3d6）黯蚀伤害，伯爵恢复等同黯蚀伤害的生命值。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      }
     ]
   },
   {
@@ -1307,7 +2156,7 @@
             "sec-jorlan-betrayal"
           ]
         },
-        "basis": "第一章压迫者与追猎头目"
+        "basis": "追猎指挥官（专属模板：mod-npc-ilvara，CR 8 卓尔女祭司）"
       },
       {
         "entry_id": "npc-stool",
@@ -1323,7 +2172,7 @@
             "qst-escape-underdark"
           ]
         },
-        "basis": "核心同行难友 NPC",
+        "basis": "越狱同行萌友（专属模板：mod-npc-stool，CR 0 沟通孢子蕈人幼体）",
         "public_discovery": {
           "title": "同笼难友：磷光蕈人幼体与地底侏儒",
           "summary": "笼中关押着十来名来自幽暗地域各处的俘虏，其中地底侏儒似乎藏着撬锁工具，而蕈人幼体懂得避开危险暗道的路。"
@@ -1342,7 +2191,7 @@
             "loc-darklake"
           ]
         },
-        "basis": "越狱助力与幽暗地域向导"
+        "basis": "越狱同行向导（专属模板：mod-npc-jimjar，CR 1 地底侏儒斥候）"
       },
       {
         "entry_id": "loc-velkynvelve",
@@ -1470,6 +2319,187 @@
         "label": "开场三 · 深渊魔影突袭越狱",
         "starting_location": "维肯维尔前哨站·震裂的奴隶岩笼门前",
         "opening_scene": "沉寂的幽暗穹顶骤然被刺耳的尖啸与紫黑色雷光撕裂——两头混身缠绕深渊秽气的弗洛魔与受惊狂暴的巨魔蝠群猛撞上维肯维尔哨站上层的蛛网防线！剧烈的冲撞震落大片钟乳碎石，把看守奴隶岩笼的一名卓尔哨兵直接掀落百尺下的黑暗潭水，岩笼铁门的门闩也在巨响中崩开一道半尺宽的裂口。警报铜锣在悬崖各处凄厉炸响，身旁的地底侏儒吉姆贾尔已经掏出靴底暗藏的断铁丝撬开了腕铐，冲你们急促招手。"
+      }
+    ],
+    "monster_templates": [
+      {
+        "monster_id": "mod-npc-stool",
+        "name": "蕈人幼体“斯图尔”",
+        "size": "Small",
+        "creature_type": "Plant",
+        "alignment": "Lawful Good",
+        "challenge_rating": "0",
+        "proficiency_bonus": 2,
+        "ac": 10,
+        "hp_max": 7,
+        "initiative_bonus": 0,
+        "speed": 20,
+        "stats": {
+          "strength": 8,
+          "dexterity": 10,
+          "constitution": 10,
+          "intelligence": 10,
+          "wisdom": 11,
+          "charisma": 7
+        },
+        "saving_throws": {},
+        "skills": {},
+        "senses": [
+          "黑暗视觉 120 尺"
+        ],
+        "languages": [],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "沟通孢子",
+            "description": "斯图尔释放 30 尺半径无害孢子，范围内所有智力 2 以上的生物可在 1 小时内通过心灵感应跨越语言障碍自由交谈。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "嫩拳轻击",
+            "description": "近战攻击检定：+1，触及 5 尺。命中：1（1d4-1）钝击伤害外加 2（1d4）毒素伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-jimjar",
+        "name": "地底侏儒赌徒吉姆贾尔",
+        "size": "Small",
+        "creature_type": "Humanoid",
+        "alignment": "Chaotic Neutral",
+        "challenge_rating": "1",
+        "proficiency_bonus": 2,
+        "ac": 15,
+        "hp_max": 27,
+        "initiative_bonus": 3,
+        "speed": 30,
+        "stats": {
+          "strength": 10,
+          "dexterity": 16,
+          "constitution": 12,
+          "intelligence": 12,
+          "wisdom": 13,
+          "charisma": 13
+        },
+        "saving_throws": {},
+        "skills": {
+          "investigation": 3,
+          "perception": 5,
+          "sleight_of_hand": 5,
+          "stealth": 7
+        },
+        "senses": [
+          "黑暗视觉 120 尺"
+        ],
+        "languages": [
+          "通用语",
+          "侏儒语",
+          "地底通用语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "侏儒狡黠",
+            "description": "对抗魔法的智力、感知与魅力豁免检定具有优势。"
+          },
+          {
+            "name": "岩石伪装",
+            "description": "在多岩地底地形进行的敏捷（隐匿）检定具有优势。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "吉姆贾尔发动两次短剑或手弩攻击。"
+          },
+          {
+            "name": "短剑",
+            "description": "近战攻击检定：+5，触及 5 尺。命中：6（1d6+3）穿刺伤害。"
+          },
+          {
+            "name": "手弩",
+            "description": "远程攻击检定：+5，射程 30/120 尺。命中：6（1d6+3）穿刺伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
+      },
+      {
+        "monster_id": "mod-npc-ilvara",
+        "name": "卓尔女祭司伊尔瓦拉·米兹里姆",
+        "size": "Medium",
+        "creature_type": "Humanoid",
+        "alignment": "Neutral Evil",
+        "challenge_rating": "8",
+        "proficiency_bonus": 3,
+        "ac": 16,
+        "hp_max": 71,
+        "initiative_bonus": 2,
+        "speed": 30,
+        "stats": {
+          "strength": 10,
+          "dexterity": 14,
+          "constitution": 12,
+          "intelligence": 13,
+          "wisdom": 17,
+          "charisma": 18
+        },
+        "saving_throws": {
+          "constitution": 4,
+          "wisdom": 6,
+          "charisma": 7
+        },
+        "skills": {
+          "insight": 6,
+          "perception": 6,
+          "religion": 4,
+          "stealth": 5
+        },
+        "senses": [
+          "黑暗视觉 120 尺"
+        ],
+        "languages": [
+          "精灵语",
+          "深渊语",
+          "地底通用语"
+        ],
+        "damage_resistances": [],
+        "damage_immunities": [],
+        "damage_vulnerabilities": [],
+        "condition_immunities": [],
+        "traits": [
+          {
+            "name": "蛛后祭司施法",
+            "description": "施法关键属性感知（法术豁免 DC 15，法术攻击 +7），可施展命令术、定身人类、灵体武器、驱散魔法与疫病虫群。"
+          }
+        ],
+        "actions": [
+          {
+            "name": "多重攻击",
+            "description": "伊尔瓦拉发动两次触手魔杖鞭击。"
+          },
+          {
+            "name": "触手魔杖",
+            "description": "近战攻击检定：+6，触及 15 尺。命中：6（1d8+2）钝击伤害外加 9（2d8）毒素伤害。"
+          }
+        ],
+        "reactions": [],
+        "bonus_actions": [],
+        "notes": "",
+        "source": "module"
       }
     ]
   }

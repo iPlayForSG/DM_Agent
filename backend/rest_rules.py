@@ -188,17 +188,47 @@ def take_short_rest(
             "pact_slots_restored": pact_slots_restored,
         })
 
+    companion_patches: Dict[str, Any] = {}
+    for comp in state.scene_actors.values():
+        if not comp.is_companion or comp.defeat_state == "dead" or comp.hp_current >= comp.hp_max:
+            continue
+        hp_before = comp.hp_current
+        con_mod = (comp.stats.constitution - 10) // 2
+        die_size = comp.hit_die_size or 8
+        expr = f"1d{die_size}{con_mod:+d}" if con_mod else f"1d{die_size}"
+        with dice_context(kind="dice", actor=comp.name, label="盟友短休生命骰", reason="同行盟友短休恢复生命值"):
+            roll_total, _ = DiceRoller.roll(expr)
+        comp.hp_current = min(comp.hp_max, comp.hp_current + max(1, roll_total))
+        if comp.hp_current > 0 and comp.defeat_state == "unconscious":
+            comp.defeat_state = "active"
+        companion_patches[comp.combatant_id] = {
+            "hp_current": comp.hp_current,
+            "defeat_state": comp.defeat_state,
+        }
+        reports.append({
+            "character_id": comp.combatant_id,
+            "name": f"{comp.name}（同行盟友）",
+            "hp_before": hp_before,
+            "hp_after": comp.hp_current,
+            "hp_max": comp.hp_max,
+            "hit_dice_spent": 1,
+            "hit_dice_remaining": None,
+            "rolls": [],
+            "recovered_resources": [],
+            "pact_slots_restored": False,
+        })
+
     summary_parts = [f"{r['name']} HP {r['hp_before']}→{r['hp_after']}/{r['hp_max']}" for r in reports]
     summary = f"短休完成（1 小时）：{'；'.join(summary_parts)}"
     logic.append_adventure_log(summary)
-    patch = GameLogic._merge_patches(
-        time_patch,
-        {
-            "characters": char_patches,
-            "adventure_log": list(state.adventure_log),
-            "rules_time_seconds": state.rules_time_seconds,
-        },
-    )
+    rest_patch: Dict[str, Any] = {
+        "characters": char_patches,
+        "adventure_log": list(state.adventure_log),
+        "rules_time_seconds": state.rules_time_seconds,
+    }
+    if companion_patches:
+        rest_patch["scene_actors"] = companion_patches
+    patch = GameLogic._merge_patches(time_patch, rest_patch)
     return {
         "rest_type": "short_rest",
         "elapsed_seconds": 3600,
@@ -290,16 +320,47 @@ def take_long_rest(
             "gained_human_inspiration": gained_human_inspiration,
         })
 
+    companion_patches: Dict[str, Any] = {}
+    for comp in state.scene_actors.values():
+        if not comp.is_companion or comp.defeat_state == "dead":
+            continue
+        hp_before = comp.hp_current
+        comp.hp_current = comp.hp_max
+        comp.temp_hp = 0
+        comp.temp_hp_source = ""
+        if comp.exhaustion_level > 0:
+            comp.exhaustion_level = max(0, comp.exhaustion_level - 1)
+        if comp.defeat_state == "unconscious":
+            comp.defeat_state = "active"
+        companion_patches[comp.combatant_id] = {
+            "hp_current": comp.hp_current,
+            "temp_hp": 0,
+            "temp_hp_source": "",
+            "exhaustion_level": comp.exhaustion_level,
+            "defeat_state": comp.defeat_state,
+        }
+        reports.append({
+            "character_id": comp.combatant_id,
+            "name": f"{comp.name}（同行盟友）",
+            "hp_before": hp_before,
+            "hp_after": comp.hp_current,
+            "hp_max": comp.hp_max,
+            "hit_dice_remaining": None,
+            "exhaustion_before": 0,
+            "exhaustion_after": comp.exhaustion_level,
+            "gained_human_inspiration": False,
+        })
+
     summary = f"长休完成（8 小时）：{', '.join(r['name'] for r in reports)} 生命值、全部生命骰、法术位与职业资源已恢复。"
     logic.append_adventure_log(summary)
-    patch = GameLogic._merge_patches(
-        time_patch,
-        {
-            "characters": char_patches,
-            "adventure_log": list(state.adventure_log),
-            "rules_time_seconds": state.rules_time_seconds,
-        },
-    )
+    rest_patch: Dict[str, Any] = {
+        "characters": char_patches,
+        "adventure_log": list(state.adventure_log),
+        "rules_time_seconds": state.rules_time_seconds,
+    }
+    if companion_patches:
+        rest_patch["scene_actors"] = companion_patches
+    patch = GameLogic._merge_patches(time_patch, rest_patch)
     return {
         "rest_type": "long_rest",
         "elapsed_seconds": 28800,

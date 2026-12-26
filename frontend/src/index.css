@@ -6850,3 +6850,33 @@ button[class^="btn-"] {
     flex: 1 1 auto;
   }
 }
+
+/* ==========================================================================
+   同行盟友卡片（CompanionPanel）
+   ========================================================================== */
+.companion-panel {
+  border-top: 3px solid var(--accent-brass);
+}
+
+.party-card.party-card-companion {
+  border-color: var(--border-brass);
+  background: var(--surface-card);
+}
+
+.avatar.avatar-companion {
+  border-color: var(--border-brass);
+  background: var(--accent-brass-soft);
+  color: var(--accent-brass-strong);
+}
+
+.companion-role-note {
+  padding: 7px 10px;
+  border: 1px solid var(--border-brass);
+  border-left: 3px solid var(--accent-brass);
+  border-radius: var(--radius-sm);
+  background: var(--accent-brass-soft);
+  color: var(--ink-body);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  margin-bottom: 8px;
+}

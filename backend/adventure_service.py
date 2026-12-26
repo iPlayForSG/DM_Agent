@@ -9,7 +9,7 @@ import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from chronicle import append_chronicle_entry
-from models import AdventureHook, Character, GameState, stable_id
+from models import AdventureHook, Character, GameState, MonsterTemplate, stable_id
 from world_state import Discovery, WorldEntry
 
 
@@ -223,6 +223,40 @@ def seed_adventure_world(state: GameState, seed: Optional[Dict[str, Any]]) -> Li
     return inserted_ids
 
 
+def seed_adventure_monster_templates(state: GameState, seed: Optional[Dict[str, Any]]) -> List[str]:
+    """将预设模组附带的关键人物/专属头目数据板写入 state.monster_templates（不覆盖已存在的同名/同 ID 自定义模板）。"""
+    if not isinstance(seed, dict):
+        return []
+    raw_templates = seed.get("monster_templates") or []
+    if not isinstance(raw_templates, list) or not raw_templates:
+        return []
+
+    inserted: List[str] = []
+    for item in raw_templates:
+        if not isinstance(item, dict):
+            continue
+        try:
+            template = MonsterTemplate.model_validate(item)
+        except Exception:
+            continue
+        if not template.monster_id or template.monster_id in state.monster_templates:
+            continue
+        state.monster_templates[template.monster_id] = template
+        inserted.append(template.monster_id)
+    return inserted
+
+
+def ensure_selected_module_templates(state: GameState) -> List[str]:
+    """为已开局的内置模组存档按需补齐模组专属 NPC 模板，兼容旧存档无缝升级。"""
+    adv_id = str(getattr(state.campaign, "selected_adventure_id", "") or "").strip()
+    if not adv_id:
+        return []
+    module_seed = load_adventure_modules().get(adv_id)
+    if not module_seed:
+        return []
+    return seed_adventure_monster_templates(state, module_seed)
+
+
 def apply_selected_adventure(
     state: GameState,
     selected: AdventureHook,
@@ -278,6 +312,7 @@ def apply_selected_adventure(
             state.campaign.active_objectives = objectives
 
     seeded_ids = seed_adventure_world(state, module_seed)
+    seeded_template_ids = seed_adventure_monster_templates(state, module_seed)
     state.adventure_log.append(f"选择冒险：{selected.title}")
 
     if not state.campaign.chronicle_entries:
@@ -300,6 +335,7 @@ def apply_selected_adventure(
     return {
         "opening_message": opening_message,
         "seeded_entry_ids": seeded_ids,
+        "seeded_template_ids": seeded_template_ids,
     }
 
 

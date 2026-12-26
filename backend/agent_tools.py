@@ -55,6 +55,55 @@ class AgentToolExecution:
         return {"ok": True, **self.payload}
 
 
+_CANONICAL_SKILL_MAP: Dict[str, str] = {
+    "acrobatics": "Acrobatics",
+    "杂技": "Acrobatics",
+    "animal_handling": "Animal Handling",
+    "animal handling": "Animal Handling",
+    "驯兽": "Animal Handling",
+    "arcana": "Arcana",
+    "奥秘": "Arcana",
+    "athletics": "Athletics",
+    "运动": "Athletics",
+    "deception": "Deception",
+    "欺瞒": "Deception",
+    "history": "History",
+    "历史": "History",
+    "insight": "Insight",
+    "洞悉": "Insight",
+    "intimidation": "Intimidation",
+    "威吓": "Intimidation",
+    "investigation": "Investigation",
+    "调查": "Investigation",
+    "medicine": "Medicine",
+    "医药": "Medicine",
+    "nature": "Nature",
+    "自然": "Nature",
+    "perception": "Perception",
+    "察觉": "Perception",
+    "performance": "Performance",
+    "表演": "Performance",
+    "persuasion": "Persuasion",
+    "游说": "Persuasion",
+    "religion": "Religion",
+    "宗教": "Religion",
+    "sleight_of_hand": "Sleight of Hand",
+    "sleight of hand": "Sleight of Hand",
+    "巧手": "Sleight of Hand",
+    "stealth": "Stealth",
+    "隐匿": "Stealth",
+    "survival": "Survival",
+    "求生": "Survival",
+}
+
+
+def _canonical_skill_name(raw: str) -> str:
+    clean = " ".join(str(raw or "").split()).strip()
+    if not clean:
+        return ""
+    return _CANONICAL_SKILL_MAP.get(clean.casefold(), _CANONICAL_SKILL_MAP.get(clean, clean))
+
+
 class AgentToolService:
     """Runs DM tools without depending on orchestration runtime objects."""
 
@@ -170,13 +219,26 @@ class AgentToolService:
         return normalized
 
     def _load_monster_template(self, state: GameState, monster_ref: str) -> Optional[MonsterTemplate]:
-        monster = state.monster_templates.get(monster_ref)
+        from adventure_service import ensure_selected_module_templates
+
+        ensure_selected_module_templates(state)
+        clean_ref = str(monster_ref or "").strip()
+        if not clean_ref:
+            return None
+        monster = state.monster_templates.get(clean_ref)
         if monster:
             return monster
         for template in state.monster_templates.values():
-            if template.name == monster_ref:
+            if template.name.casefold() == clean_ref.casefold():
                 return template
-        return self.monster_storage.load_monster(monster_ref)
+        for template in state.monster_templates.values():
+            base = template.name.split("·")[0].split("（")[0].replace("“", "").replace("”", "").strip()
+            if len(base) >= 2 and (base.casefold() == clean_ref.casefold() or clean_ref in template.name):
+                return template
+        loaded = self.monster_storage.load_monster(clean_ref) if self.monster_storage else None
+        if loaded:
+            return loaded
+        return self.monster_storage.find_best_template(clean_ref) if (self.monster_storage and hasattr(self.monster_storage, "find_best_template")) else None
 
     def lookup_rules(self, state: GameState, query: str, n_results: int = 3) -> AgentToolExecution:
         normalized_query = (query or "").strip()
@@ -701,26 +763,28 @@ class AgentToolService:
                              ability_scores: Optional[Dict[str, int]] = None, template_ref: str = "",
                              hp_max: int = 10, ac: int = 10, saving_throws: Optional[Dict[str, int]] = None,
                              condition_immunities: Optional[List[str]] = None) -> AgentToolExecution:
+        from adventure_service import ensure_selected_module_templates
         from scene_actors import register_actor
+
+        ensure_selected_module_templates(state)
         template = None
         if template_ref:
-            clean_ref = str(template_ref).strip()
-            template = (
-                state.monster_templates.get(clean_ref)
-                or next(
-                    (t for t in state.monster_templates.values() if t.name.casefold() == clean_ref.casefold()),
-                    None,
-                )
-                or (
-                    (self.monster_storage.load_monster(clean_ref) or self.monster_storage.find_best_template(clean_ref))
-                    if self.monster_storage
-                    else None
-                )
-            )
+            template = self._load_monster_template(state, template_ref)
             if not template:
-                return self._error("未找到指定NPC模板，请使用 MM25 中英文怪物名、模板 ID，或传入完整六维 ability_scores")
-        elif not ability_scores and self.monster_storage:
-            template = self.monster_storage.find_best_template(f"{name} {source}")
+                return self._error("未找到指定NPC模板，请使用模组专属模板 ID、MM25 中英文怪物名，或传入完整六维 ability_scores")
+        elif not ability_scores:
+            clean_name = str(name or "").strip()
+            template = next(
+                (
+                    tmpl
+                    for tmpl in state.monster_templates.values()
+                    if tmpl.name.casefold() == clean_name.casefold()
+                    or (clean_name and (clean_name in tmpl.name or tmpl.name in clean_name))
+                ),
+                None,
+            )
+            if template is None and self.monster_storage:
+                template = self.monster_storage.find_best_template(f"{name} {source}")
         work = state.model_copy(deep=True)
         try:
             actor, reused = register_actor(GameLogic(work), name, creature_type, ability_scores, source,
@@ -728,11 +792,199 @@ class AgentToolService:
         except ValueError as exc:
             return self._error(str(exc))
         state.scene_actors, state.encounter = work.scene_actors, work.encounter
+        patch: Dict[str, Any] = {
+            "scene_actors": {key: value.model_dump(mode="json") for key, value in state.scene_actors.items()},
+            "encounter": state.encounter.model_dump(mode="json") if state.encounter else None,
+        }
+        if state.monster_templates:
+            patch["monster_templates"] = {k: v.model_dump(mode="json") for k, v in state.monster_templates.items()}
         return self._success(tool_name="scene.register_actor", summary=f"已确认场景人物：{actor.name}",
             payload={"actor": actor.model_dump(mode="json"), "reused": reused},
-            state_patch={"scene_actors": {key: value.model_dump(mode="json") for key, value in state.scene_actors.items()},
-                         "encounter": state.encounter.model_dump(mode="json") if state.encounter else None},
+            state_patch=patch,
             event_type="scene_actor_registered")
+
+    def recruit_companion(
+        self,
+        state: GameState,
+        name: str,
+        template_ref: str = "",
+        role: str = "",
+        source: str = "剧情同行",
+        creature_type: str = "humanoid",
+        ability_scores: Optional[Dict[str, int]] = None,
+        hp_max: int = 10,
+        ac: int = 10,
+        initiative_bonus: Optional[int] = None,
+        saving_throws: Optional[Dict[str, int]] = None,
+        condition_immunities: Optional[List[str]] = None,
+        combat_controller: str = "dm",
+    ) -> AgentToolExecution:
+        from adventure_service import ensure_selected_module_templates
+        from scene_actors import upsert_companion_actor
+
+        ensure_selected_module_templates(state)
+        clean_name = " ".join(str(name or "").split()).strip()
+        if not clean_name:
+            return self._error("招募同行盟友需要明确的人物名称。")
+
+        template = None
+        if str(template_ref or "").strip():
+            template = self._load_monster_template(state, template_ref)
+            if not template:
+                return self._error(f"未找到指定的同行盟友模板：{template_ref}")
+        else:
+            template = next(
+                (
+                    tmpl
+                    for tmpl in state.monster_templates.values()
+                    if tmpl.name.casefold() == clean_name.casefold()
+                    or clean_name in tmpl.name
+                    or tmpl.name in clean_name
+                ),
+                None,
+            )
+
+        work = state.model_copy(deep=True)
+        logic = GameLogic(work)
+        try:
+            actor, reused = upsert_companion_actor(
+                logic,
+                clean_name,
+                template=template,
+                role=role,
+                source=logic.resolve_display_label(source) if source else "剧情同行",
+                creature=creature_type,
+                ability_scores=ability_scores,
+                hp_max=hp_max,
+                ac=ac,
+                initiative_bonus=initiative_bonus,
+                saving_throws=saving_throws,
+                condition_immunities=condition_immunities,
+            )
+        except ValueError as exc:
+            return self._error(str(exc))
+
+        ctrl = "player" if str(combat_controller or "").strip().lower() == "player" else "dm"
+        work.combat_controllers[actor.combatant_id] = ctrl
+
+        if work.encounter and work.encounter.active and actor.combatant_id not in work.encounter.combatants:
+            ally_cmb = actor.model_copy(deep=True)
+            ally_cmb.side = "ally"
+            ally_cmb.is_companion = True
+            work.encounter.combatants[ally_cmb.combatant_id] = ally_cmb
+            work.encounter.initiative_order.append(ally_cmb.combatant_id)
+            logic.roll_initiative(ally_cmb.combatant_id)
+
+        world_patched = False
+        for entry in (work.world.entries or {}).values():
+            if getattr(entry.fact, "kind", "") == "npc" and (
+                entry.fact.title == clean_name
+                or clean_name in entry.fact.title
+                or entry.fact.title in clean_name
+            ):
+                if getattr(entry.fact, "actor_id", None) != actor.combatant_id:
+                    entry.fact.actor_id = actor.combatant_id
+                    world_patched = True
+
+        role_note = f"（{actor.companion_role}）" if actor.companion_role else ""
+        logic.append_adventure_log(f"同行盟友加入：{actor.name}{role_note}")
+
+        state.scene_actors = work.scene_actors
+        state.encounter = work.encounter
+        state.combat_controllers = work.combat_controllers
+        state.adventure_log = work.adventure_log
+        state.world = work.world
+
+        patch: Dict[str, Any] = {
+            "scene_actors": {k: v.model_dump(mode="json") for k, v in state.scene_actors.items()},
+            "combat_controllers": dict(state.combat_controllers),
+            "adventure_log": list(state.adventure_log),
+        }
+        if state.encounter is not None:
+            patch["encounter"] = state.encounter.model_dump(mode="json")
+        if state.monster_templates:
+            patch["monster_templates"] = {k: v.model_dump(mode="json") for k, v in state.monster_templates.items()}
+        if world_patched:
+            patch["world"] = state.world.model_dump(mode="json")
+
+        payload = {
+            "actor_id": actor.combatant_id,
+            "name": actor.name,
+            "side": actor.side,
+            "is_companion": True,
+            "companion_role": actor.companion_role,
+            "combat_controller": ctrl,
+            "template_id": actor.monster_template_id,
+            "hp_current": actor.hp_current,
+            "hp_max": actor.hp_max,
+            "ac": actor.ac,
+            "reused": reused,
+        }
+        return self._success(
+            tool_name="party.recruit_companion",
+            summary=f"同行盟友已随队：{actor.name}（HP {actor.hp_current}/{actor.hp_max}, AC {actor.ac}）",
+            payload=payload,
+            state_patch=patch,
+            event_type="companion_recruited",
+            content=actor.companion_role,
+        )
+
+    def dismiss_companion(
+        self,
+        state: GameState,
+        companion_ref: str,
+        reason: str = "",
+    ) -> AgentToolExecution:
+        clean_ref = str(companion_ref or "").strip()
+        if not clean_ref:
+            return self._error("请指定要解除同行状态的盟友名称或 ID。")
+
+        target = state.scene_actors.get(clean_ref)
+        if target is None:
+            target = next(
+                (
+                    actor
+                    for actor in state.scene_actors.values()
+                    if actor.name == clean_ref or (actor.is_companion and clean_ref in actor.name)
+                ),
+                None,
+            )
+        if target is None:
+            return self._error(f"未找到同行盟友：{clean_ref}")
+
+        target.is_companion = False
+        target.side = "neutral"
+        state.combat_controllers.pop(target.combatant_id, None)
+
+        if state.encounter and target.combatant_id in state.encounter.combatants:
+            logic_enc = GameLogic(state)
+            logic_enc.remove_combatant(target.combatant_id)
+
+        logic = GameLogic(state)
+        clean_reason = self.library.localize_game_terms(reason.strip()) if str(reason or "").strip() else "阶段同行告一段落"
+        logic.append_adventure_log(f"同行盟友暂别：{target.name}（{clean_reason}）")
+
+        patch: Dict[str, Any] = {
+            "scene_actors": {k: v.model_dump(mode="json") for k, v in state.scene_actors.items()},
+            "combat_controllers": dict(state.combat_controllers),
+            "adventure_log": list(state.adventure_log),
+        }
+        if state.encounter is not None:
+            patch["encounter"] = state.encounter.model_dump(mode="json")
+
+        return self._success(
+            tool_name="party.dismiss_companion",
+            summary=f"同行盟友已暂别：{target.name}",
+            payload={
+                "actor_id": target.combatant_id,
+                "name": target.name,
+                "is_companion": False,
+                "reason": clean_reason,
+            },
+            state_patch=patch,
+            event_type="companion_dismissed",
+            content=clean_reason,
+        )
 
     def check_spell_sequence(self, state: GameState, caster_ref: str, casts: List[Dict[str, Any]], preserve_effects: bool = True) -> AgentToolExecution:
         from action_preflight import check_spell_sequence
@@ -1803,14 +2055,14 @@ class AgentToolService:
             backstory=str(backstory or "").strip(),
             level=level, subclass_id=subclass_id,
             subclass_spell_variant=subclass_spell_variant, bonus_spells=bonus_spells or [],
-            ability_increases=ability_increases or {}, expertise_skills=expertise_skills or [],
+            ability_increases=ability_increases or {}, expertise_skills=[_canonical_skill_name(s) for s in (expertise_skills or []) if _canonical_skill_name(s)],
             mystic_arcanum=mystic_arcanum or {},
             species=str(species or "Human").strip() or "Human",
             race=str(species or "Human").strip() or "Human",
             background_name=str(background_name or "").strip(),
             class_name=str(class_name or "").strip(),
             ability_generation_method=str(ability_generation_method or "standard_array").strip().lower(),
-            skill_proficiencies={str(skill): 1 for skill in (skill_proficiencies or []) if str(skill).strip()},
+            skill_proficiencies={_canonical_skill_name(skill): 1 for skill in (skill_proficiencies or []) if _canonical_skill_name(skill)},
             starter_option_id=str(starter_option_id or "").strip(),
             starter_choice_ids={str(key): str(value) for key, value in (starter_choice_ids or {}).items()},
             alignment=str(alignment or "Neutral").strip() or "Neutral",
@@ -1870,6 +2122,209 @@ class AgentToolService:
             },
         )
 
+    def recruit_party_character(
+        self,
+        state: GameState,
+        name: str,
+        class_name: str,
+        species: str = "Human",
+        background_name: str = "",
+        ability_scores: Optional[Dict[str, int]] = None,
+        ability_generation_method: str = "standard_array",
+        skill_proficiencies: Optional[List[str]] = None,
+        cantrips: Optional[List[str]] = None,
+        prepared_spells: Optional[List[str]] = None,
+        starter_option_id: str = "",
+        starter_choice_ids: Optional[Dict[str, str]] = None,
+        alignment: str = "Neutral",
+        set_active: bool = False,
+        level: int = 1,
+        subclass_id: str = "",
+        subclass_spell_variant: str = "",
+        bonus_spells: Optional[List[str]] = None,
+        ability_increases: Optional[Dict[str, List[str]]] = None,
+        expertise_skills: Optional[List[str]] = None,
+        mystic_arcanum: Optional[Dict[str, str]] = None,
+        gender: str = "",
+        appearance: str = "",
+        personality: str = "",
+        backstory: str = "",
+        combat_controller: str = "dm",
+        reason: str = "",
+    ) -> AgentToolExecution:
+        from chronicle import append_chronicle_entry
+
+        limit = int(state.campaign.party_size_limit or 0)
+        if limit and len(state.characters) >= limit:
+            return self._error(f"当前正式队伍人数已达上限（{limit} 人）；若是阶段性随行 NPC，请改用 recruit_companion。")
+
+        clean_name = " ".join(str(name or "").split()).strip()
+        if not clean_name:
+            return self._error("招募正式队员需要非空的角色姓名。")
+        if any(existing.name == clean_name for existing in state.characters.values()):
+            return self._error(f"队伍中已存在名为 {clean_name} 的正式角色。")
+        if type(level) is not int or not 1 <= level <= 20:
+            return self._error("角色等级必须为 1 到 20 的整数。")
+
+        draft = Character(
+            name=clean_name,
+            gender=" ".join(str(gender or "").split()).strip(),
+            appearance=str(appearance or "").strip(),
+            personality=str(personality or "").strip(),
+            backstory=str(backstory or "").strip(),
+            level=level,
+            subclass_id=subclass_id,
+            subclass_spell_variant=subclass_spell_variant,
+            bonus_spells=bonus_spells or [],
+            ability_increases=ability_increases or {},
+            expertise_skills=[_canonical_skill_name(s) for s in (expertise_skills or []) if _canonical_skill_name(s)],
+            mystic_arcanum=mystic_arcanum or {},
+            species=str(species or "Human").strip() or "Human",
+            race=str(species or "Human").strip() or "Human",
+            background_name=str(background_name or "").strip(),
+            class_name=str(class_name or "").strip(),
+            ability_generation_method=str(ability_generation_method or "standard_array").strip().lower(),
+            skill_proficiencies={_canonical_skill_name(skill): 1 for skill in (skill_proficiencies or []) if _canonical_skill_name(skill)},
+            starter_option_id=str(starter_option_id or "").strip(),
+            starter_choice_ids={str(key): str(value) for key, value in (starter_choice_ids or {}).items()},
+            alignment=str(alignment or "Neutral").strip() or "Neutral",
+        )
+        if ability_scores:
+            draft.stats = Stats(**{
+                key: int(value)
+                for key, value in ability_scores.items()
+                if key in Stats.model_fields
+            })
+        draft.spells.cantrips = [str(item) for item in (cantrips or []) if str(item).strip()]
+        draft.spells.prepared = [str(item) for item in (prepared_spells or []) if str(item).strip()]
+
+        try:
+            draft = self.rules_catalog.apply_builder_defaults(draft)
+        except ValueError as exc:
+            return self._error(str(exc))
+        errors = self.rules_catalog.validate_character(draft, for_creation=True)
+        if errors:
+            return self._error(
+                "Character validation failed: " + "; ".join(errors),
+                response={"ok": False, "error": "Character validation failed", "errors": errors},
+            )
+
+        primary_before = state.get_primary_character_id()
+        state.characters[draft.character_id] = draft
+        if primary_before and not state.primary_character_id:
+            state.primary_character_id = primary_before
+        ctrl = "player" if str(combat_controller or "").strip().lower() == "player" else "dm"
+        state.combat_controllers[draft.character_id] = ctrl
+        if set_active or not state.active_character_id:
+            state.active_character_id = draft.character_id
+
+        for actor in state.scene_actors.values():
+            if actor.name == draft.name and actor.is_companion:
+                actor.is_companion = False
+                actor.side = "neutral"
+
+        clean_reason = self.library.localize_game_terms(reason.strip()) if str(reason or "").strip() else "剧情中正式加入冒险小队"
+        cls_cn = self.library.localize_game_terms(draft.class_name)
+        append_chronicle_entry(
+            state,
+            "event",
+            f"新队员正式入队 · {draft.name}",
+            f"{draft.name}（{cls_cn} {draft.level} 级）正式加入队伍：{clean_reason}",
+        )
+        GameLogic(state).append_adventure_log(f"正式队员入队：{draft.name}（{cls_cn} {draft.level} 级）")
+
+        patch: Dict[str, Any] = {
+            "characters": {k: v.model_dump(mode="json") for k, v in state.characters.items()},
+            "primary_character_id": state.primary_character_id,
+            "active_character_id": state.active_character_id,
+            "combat_controllers": dict(state.combat_controllers),
+            "scene_actors": {k: v.model_dump(mode="json") for k, v in state.scene_actors.items()},
+            "adventure_log": list(state.adventure_log),
+            "campaign": {"chronicle_entries": list(state.campaign.chronicle_entries)},
+        }
+        return self._success(
+            tool_name="character.recruit_party_member",
+            summary=f"新队员正式入队：{draft.name}（{cls_cn} {draft.level} 级）",
+            payload={
+                "character_id": draft.character_id,
+                "name": draft.name,
+                "class_name": draft.class_name,
+                "level": draft.level,
+                "hp_max": draft.hp_max,
+                "ac": draft.ac,
+                "combat_controller": ctrl,
+                "party_size": len(state.characters),
+            },
+            event_type="party_character_recruited",
+            content=clean_reason,
+            state_patch=patch,
+        )
+
+    def remove_party_character(
+        self,
+        state: GameState,
+        character_ref: str,
+        reason: str = "",
+    ) -> AgentToolExecution:
+        from chronicle import append_chronicle_entry
+
+        logic = GameLogic(state)
+        target = logic.get_character(character_ref)
+        if not target:
+            return self._error(f"未找到要离队的正式队员：{character_ref}")
+        if len(state.characters) <= 1:
+            return self._error("队伍至少需要保留一名正式角色，无法移除最后一名角色。")
+        if target.character_id == state.get_primary_character_id():
+            return self._error(f"{target.name} 是当前主控主角，不能由主持人工具移除出队。")
+
+        removed_id = target.character_id
+        removed_name = target.name
+        state.characters.pop(removed_id, None)
+        state.combat_controllers.pop(removed_id, None)
+        if state.active_character_id == removed_id:
+            state.active_character_id = state.get_primary_character_id()
+
+        if state.encounter:
+            linked_cmb = next(
+                (c for c in state.encounter.combatants.values() if c.linked_character_id == removed_id),
+                None,
+            )
+            if linked_cmb:
+                logic.remove_combatant(linked_cmb.combatant_id)
+
+        clean_reason = self.library.localize_game_terms(reason.strip()) if str(reason or "").strip() else "剧情中告别队伍"
+        append_chronicle_entry(
+            state,
+            "event",
+            f"队员离队 · {removed_name}",
+            f"{removed_name} 离开了冒险小队：{clean_reason}",
+        )
+        logic.append_adventure_log(f"正式队员离队：{removed_name}（{clean_reason}）")
+
+        patch: Dict[str, Any] = {
+            "characters": {k: v.model_dump(mode="json") for k, v in state.characters.items()},
+            "active_character_id": state.active_character_id,
+            "combat_controllers": dict(state.combat_controllers),
+            "adventure_log": list(state.adventure_log),
+            "campaign": {"chronicle_entries": list(state.campaign.chronicle_entries)},
+        }
+        if state.encounter is not None:
+            patch["encounter"] = state.encounter.model_dump(mode="json")
+
+        return self._success(
+            tool_name="character.remove_party_member",
+            summary=f"队员已离队：{removed_name}",
+            payload={
+                "removed_character_id": removed_id,
+                "name": removed_name,
+                "reason": clean_reason,
+                "party_size": len(state.characters),
+            },
+            event_type="party_character_removed",
+            content=clean_reason,
+            state_patch=patch,
+        )
+
     def select_adventure_hook(self, state: GameState, adventure_id: str) -> AgentToolExecution:
         if not state.characters:
             return self._error("Select an adventure only after at least one party member exists.")
@@ -1917,6 +2372,7 @@ class AgentToolService:
                 "scene": state.scene,
                 "adventure_log": state.adventure_log,
                 "world": state.world.model_dump(mode="json"),
+                "monster_templates": {k: v.model_dump(mode="json") for k, v in state.monster_templates.items()},
                 "campaign": {
                     "phase": state.campaign.phase,
                     "selected_adventure_id": state.campaign.selected_adventure_id,

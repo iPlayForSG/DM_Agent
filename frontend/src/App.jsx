@@ -19,6 +19,7 @@ import {
   CampaignChroniclePanel,
   CharacterStatusCard,
   CombatantPanel,
+  CompanionPanel,
   DmThinkingPanel,
   EvidencePanel,
   KnownWorldPanel,
@@ -2732,6 +2733,18 @@ export default function App() {
   const partyCharacters = Object.values(gameState?.characters || {});
   const activeCharacterId = gameState?.primary_character_id || partyCharacters[0]?.character_id || "";
   const characterActorById = Object.fromEntries(charActors.map((actor) => [actor.ref, actor]));
+  const allActorById = Object.fromEntries((actionOptions?.actors || []).map((actor) => [actor.ref, actor]));
+  const companionActors = Object.values(gameState?.scene_actors || {})
+    .filter((actor) => actor?.is_companion)
+    .map((actor) => ({
+      ...actor,
+      ref: actor.combatant_id,
+      combat_controller:
+        allActorById[actor.combatant_id]?.combat_controller ||
+        gameState?.combat_controllers?.[actor.combatant_id] ||
+        "dm",
+      ...(allActorById[actor.combatant_id] || {}),
+    }));
   const currentCombatant = encounter?.combatants?.[encounter.current_combatant_id];
   const statusProjectionCurrent = Boolean(gameState && actionOptions?.state_version === gameState.state_version);
   const combatStatusByRef = Object.fromEntries(
@@ -2740,9 +2753,12 @@ export default function App() {
   const playerDecisionAvailable =
     !encounter?.active ||
     Boolean(
-      currentCombatant?.side === "party" &&
+      (currentCombatant?.side === "party" &&
         currentCombatant?.linked_character_id &&
-        characterActorById[currentCombatant.linked_character_id]?.combat_controller === "player",
+        characterActorById[currentCombatant.linked_character_id]?.combat_controller === "player") ||
+        (currentCombatant?.is_companion &&
+          (allActorById[currentCombatant.combatant_id]?.combat_controller ||
+            gameState?.combat_controllers?.[currentCombatant.combatant_id]) === "player"),
     );
   const isSessionView = !["home", "new_game", "creator", "characters", "monsters"].includes(view);
   const modelReady = Boolean(llmHealth?.ready);
@@ -6127,6 +6143,13 @@ export default function App() {
                         </div>
                       )}
                     </section>
+                    <CompanionPanel
+                      companions={companionActors}
+                      encounter={encounter}
+                      onToggleControl={toggleCombatControl}
+                      controlDisabled={isGameMutationBusy || localActionsLocked}
+                      statusReady={statusProjectionCurrent}
+                    />
                     <SceneActorPanel actors={actionOptions?.actors} ready={statusProjectionCurrent} />
                     <CombatantPanel
                       encounter={encounter}
@@ -6172,6 +6195,13 @@ export default function App() {
               <div className="status-side-stack">
                 <EvidencePanel evidence={evidenceRecords} />
                 <KnownWorldPanel entries={knownWorldEntries} />
+                <CompanionPanel
+                  companions={companionActors}
+                  encounter={encounter}
+                  onToggleControl={toggleCombatControl}
+                  controlDisabled={isGameMutationBusy || localActionsLocked}
+                  statusReady={statusProjectionCurrent}
+                />
                 <SceneActorPanel actors={actionOptions?.actors} ready={statusProjectionCurrent} />
                 <CombatantPanel
                   encounter={encounter}

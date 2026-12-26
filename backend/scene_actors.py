@@ -85,30 +85,105 @@ def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=
             existing.creature_type = supplied_type
         return existing, True
     normalized_saves = _normalize_ability_map(saving_throws)
+    normalized_skills = {}
+    init_bonus = 0
     if template:
         stats = template.stats.model_copy(deep=True)
         creature = template.creature_type
         hp_max, ac = template.hp_max, template.ac
+        init_bonus = int(template.initiative_bonus or 0)
+        normalized_skills = dict(template.skills or {})
         normalized_saves, condition_immunities = dict(template.saving_throws or {}), template.condition_immunities
     else:
         normalized_abilities = _normalize_ability_map(ability_scores)
         if set(Stats.model_fields) - set(normalized_abilities):
             raise ValueError("无模板NPC需要明确六项属性，不能以默认属性代替目标的豁免资料")
         stats = Stats(**{k: normalized_abilities[k] for k in Stats.model_fields})
+        init_bonus = (stats.dexterity - 10) // 2
     if any(not 1 <= score <= 30 for score in stats.model_dump().values()) or hp_max <= 0 or ac <= 0:
         raise ValueError("场景人物的属性、生命或护甲数据无效")
     if not creature_type(creature):
         raise ValueError("场景人物需要明确生物类型")
     actor = Combatant(combatant_id=random_id("npc"), name=name, side="neutral", stats=stats,
                       creature_type=creature_type(creature), hp_max=hp_max, hp_current=hp_max, ac=ac,
+                      initiative_bonus=init_bonus, skills=normalized_skills,
                       saving_throws=normalized_saves, condition_immunities=list(condition_immunities or []),
                       monster_template_id=template.monster_id if template else None, source=source)
     logic.state.scene_actors[actor.combatant_id] = actor
     return actor, False
 
 
+def upsert_companion_actor(logic, name, *, template=None, role="", source="剧情同行",
+                           creature="", ability_scores=None, hp_max=10, ac=10,
+                           initiative_bonus=None, saving_throws=None, condition_immunities=None):
+    name = str(name or "").strip()
+    source = str(source or "剧情同行").strip() or "剧情同行"
+    role = str(role or "").strip()
+    if not name:
+        raise ValueError("招募同行盟友需要明确的人物名称。")
+    if logic.get_character(name):
+        raise ValueError(f"{name} 已是正式队伍角色，无需重复登记为临时同行盟友。")
+
+    existing = logic.get_combatant(name)
+    if existing and not existing.linked_character_id:
+        actor = logic.state.scene_actors.get(existing.combatant_id) or existing
+        if template and actor.monster_template_id != template.monster_id:
+            was_uninjured = actor.hp_current >= actor.hp_max
+            old_ratio = (actor.hp_current / actor.hp_max) if actor.hp_max > 0 else 1.0
+            actor.monster_template_id = template.monster_id
+            actor.creature_type = creature_type(template.creature_type)
+            actor.stats = template.stats.model_copy(deep=True)
+            actor.hp_max = template.hp_max
+            actor.hp_current = template.hp_max if was_uninjured else max(1, min(template.hp_max, round(template.hp_max * old_ratio)))
+            actor.ac = template.ac
+            actor.initiative_bonus = int(template.initiative_bonus or 0)
+            actor.skills = dict(template.skills or {})
+            actor.saving_throws = dict(template.saving_throws or {})
+            actor.condition_immunities = list(template.condition_immunities or [])
+        actor.side = "ally"
+        actor.is_companion = True
+        if role:
+            actor.companion_role = role
+        if source:
+            actor.source = source
+        logic.state.scene_actors[actor.combatant_id] = actor
+        if logic.state.encounter and existing.combatant_id in logic.state.encounter.combatants:
+            enc_actor = logic.state.encounter.combatants[existing.combatant_id]
+            for fld in ("side", "is_companion", "companion_role", "monster_template_id", "creature_type",
+                        "stats", "hp_max", "hp_current", "ac", "initiative_bonus", "skills", "saving_throws", "condition_immunities"):
+                setattr(enc_actor, fld, getattr(actor, fld))
+        return actor, True
+
+    actor, reused = register_actor(
+        logic,
+        name,
+        creature,
+        ability_scores,
+        source,
+        hp_max=hp_max,
+        ac=ac,
+        saving_throws=saving_throws,
+        condition_immunities=condition_immunities,
+        template=template,
+    )
+    if initiative_bonus is not None and not template:
+        actor.initiative_bonus = int(initiative_bonus)
+    actor.side = "ally"
+    actor.is_companion = True
+    actor.companion_role = role
+    logic.state.scene_actors[actor.combatant_id] = actor
+    return actor, reused
+
+
 def archive_inactive_encounter(state):
     if state.encounter and not state.encounter.active:
         for key, actor in state.encounter.combatants.items():
             if not actor.linked_character_id:
-                state.scene_actors[key] = actor.model_copy(deep=True)
+                existing = state.scene_actors.get(key)
+                copied = actor.model_copy(deep=True)
+                if existing and existing.is_companion:
+                    copied.is_companion = True
+                    copied.side = "ally"
+                    if not copied.companion_role:
+                        copied.companion_role = existing.companion_role
+                state.scene_actors[key] = copied

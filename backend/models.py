@@ -566,6 +566,8 @@ class Combatant(BaseModel):
     source: str = ""
     linked_character_id: Optional[str] = None
     monster_template_id: Optional[str] = None
+    is_companion: bool = False
+    companion_role: str = ""
     hp_current: int = 10
     hp_max: int = 10
     temp_hp: int = 0
@@ -951,10 +953,21 @@ class GameState(GameSnapshotFields):
         return self.primary_character_id if self.primary_character_id in self.characters else next(iter(self.characters), None)
 
     def is_player_controlled(self, character_id: str) -> bool:
-        return character_id in self.characters and (
-            character_id == self.get_primary_character_id()
-            or self.combat_controllers.get(character_id, "dm") == "player"
-        )
+        if not character_id:
+            return False
+        if character_id in self.characters:
+            return (
+                character_id == self.get_primary_character_id()
+                or self.combat_controllers.get(character_id, "dm") == "player"
+            )
+        companion = self.scene_actors.get(character_id)
+        if companion and companion.is_companion:
+            return self.combat_controllers.get(character_id, "dm") == "player"
+        if self.encounter:
+            combatant = self.encounter.combatants.get(character_id)
+            if combatant and combatant.is_companion:
+                return self.combat_controllers.get(character_id, "dm") == "player"
+        return False
 
     def get_active_char(self) -> Optional[Character]:
         if self.active_character_id and self.active_character_id in self.characters:
