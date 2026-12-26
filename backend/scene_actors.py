@@ -115,7 +115,8 @@ def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=
 
 def upsert_companion_actor(logic, name, *, template=None, role="", source="剧情同行",
                            creature="", ability_scores=None, hp_max=10, ac=10,
-                           initiative_bonus=None, saving_throws=None, condition_immunities=None):
+                           initiative_bonus=None, saving_throws=None, condition_immunities=None,
+                           conceal_stats=False):
     name = str(name or "").strip()
     source = str(source or "剧情同行").strip() or "剧情同行"
     role = str(role or "").strip()
@@ -142,6 +143,7 @@ def upsert_companion_actor(logic, name, *, template=None, role="", source="剧�
             actor.condition_immunities = list(template.condition_immunities or [])
         actor.side = "ally"
         actor.is_companion = True
+        actor.conceal_companion_stats = bool(conceal_stats)
         if role:
             actor.companion_role = role
         if source:
@@ -149,7 +151,7 @@ def upsert_companion_actor(logic, name, *, template=None, role="", source="剧�
         logic.state.scene_actors[actor.combatant_id] = actor
         if logic.state.encounter and existing.combatant_id in logic.state.encounter.combatants:
             enc_actor = logic.state.encounter.combatants[existing.combatant_id]
-            for fld in ("side", "is_companion", "companion_role", "monster_template_id", "creature_type",
+            for fld in ("side", "is_companion", "companion_role", "conceal_companion_stats", "monster_template_id", "creature_type",
                         "stats", "hp_max", "hp_current", "ac", "initiative_bonus", "skills", "saving_throws", "condition_immunities"):
                 setattr(enc_actor, fld, getattr(actor, fld))
         return actor, True
@@ -171,6 +173,7 @@ def upsert_companion_actor(logic, name, *, template=None, role="", source="剧�
     actor.side = "ally"
     actor.is_companion = True
     actor.companion_role = role
+    actor.conceal_companion_stats = bool(conceal_stats)
     logic.state.scene_actors[actor.combatant_id] = actor
     return actor, reused
 
@@ -184,6 +187,7 @@ def archive_inactive_encounter(state):
                 if existing and existing.is_companion:
                     copied.is_companion = True
                     copied.side = "ally"
+                    copied.conceal_companion_stats = existing.conceal_companion_stats
                     if not copied.companion_role:
                         copied.companion_role = existing.companion_role
                 state.scene_actors[key] = copied

@@ -68,6 +68,19 @@ def _sanitize_public_game_state(public: dict, raw_state: dict) -> None:
                 for inv in char.get("inventory") or []:
                     if isinstance(inv, dict) and "source" in inv:
                         inv["source"] = _sanitize_ref_label(inv.get("source"), mapping)
+    scene_actors = public.get("scene_actors")
+    if isinstance(scene_actors, dict):
+        for actor in scene_actors.values():
+            if isinstance(actor, dict) and actor.get("conceal_companion_stats"):
+                actor["hp_current"] = None
+                actor["hp_max"] = None
+                actor["temp_hp"] = 0
+                actor["ac"] = None
+                actor["initiative_bonus"] = None
+                actor["monster_template_id"] = None
+                actor["stats"] = None
+                actor["skills"] = {}
+                actor["saving_throws"] = {}
 
 from fastapi.responses import JSONResponse
 from models import RollRecord

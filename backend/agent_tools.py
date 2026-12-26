@@ -818,6 +818,7 @@ class AgentToolService:
         saving_throws: Optional[Dict[str, int]] = None,
         condition_immunities: Optional[List[str]] = None,
         combat_controller: str = "dm",
+        conceal_stats: bool = False,
     ) -> AgentToolExecution:
         from adventure_service import ensure_selected_module_templates
         from scene_actors import upsert_companion_actor
@@ -860,6 +861,7 @@ class AgentToolService:
                 initiative_bonus=initiative_bonus,
                 saving_throws=saving_throws,
                 condition_immunities=condition_immunities,
+                conceal_stats=conceal_stats,
             )
         except ValueError as exc:
             return self._error(str(exc))

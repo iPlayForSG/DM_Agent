@@ -463,7 +463,7 @@
             "fac-sea-ghost-smugglers"
           ]
         },
-        "basis": "荒宅潜伏暗桩（专属模板：mod-npc-ned-shakespear，CR 1 走私帮刺客内线）"
+        "basis": "荒宅二楼伪装受害者（专属模板：mod-npc-ned-shakespear；暴露真身前同行请设 conceal_stats=True）"
       },
       {
         "entry_id": "loc-alchemist-manor",
@@ -616,8 +616,8 @@
         "condition_immunities": [],
         "traits": [
           {
-            "name": "暗桩偷袭（1/回合）",
-            "description": "当攻击检定具有优势，或目标 5 尺内有另一名敌对小队的走私帮成员时，命中额外造成 7（2d6）穿刺伤害。"
+            "name": "偷袭（1/回合）",
+            "description": "当攻击检定具有优势，或目标 5 尺内有另一名未失能的友方时，命中额外造成 7（2d6）穿刺伤害。"
           },
           {
             "name": "灵巧动作",
@@ -1351,7 +1351,7 @@
             "qst-find-floon"
           ]
         },
-        "basis": "关键竖琴手剑客盟友（专属模板：mod-npc-renaer-neverember，CR 3 风流剑客，非普通贵族）"
+        "basis": "关键剑客盟友（专属模板：mod-npc-renaer-neverember，CR 3 风流剑客；其私下阵营人脉未向玩家主动揭露前勿写入公开标签）"
       },
       {
         "entry_id": "loc-yawning-portal",
@@ -1559,7 +1559,7 @@
             "description": "执行疾走（Dash）或撤离（Disengage）。"
           }
         ],
-        "notes": "《深水城：龙金劫》原设竖琴手风流剑客（Swashbuckler，CR 3），第一章可临时随队协助营救弗隆。",
+        "notes": "",
         "source": "module"
       },
       {

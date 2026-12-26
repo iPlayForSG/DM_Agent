@@ -568,6 +568,7 @@ class Combatant(BaseModel):
     monster_template_id: Optional[str] = None
     is_companion: bool = False
     companion_role: str = ""
+    conceal_companion_stats: bool = False
     hp_current: int = 10
     hp_max: int = 10
     temp_hp: int = 0

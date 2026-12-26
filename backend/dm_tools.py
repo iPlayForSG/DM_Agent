@@ -367,7 +367,14 @@ class RecruitCompanionArgs(BaseModel):
         default="",
         description="强烈推荐：优先填入模组专属模板 ID（如 'mod-npc-renaer-neverember'）或 MM2025 怪物模板 ID/名称；若已存在旧登记，传入新 template_ref 会自动升级套用权威数据板。",
     )
-    role: str = Field(default="", description="简短同行定位或当前随队目的（如 '竖琴手风流剑客 · 随队潜入下水道营救弗隆'）。")
+    role: str = Field(
+        default="",
+        description="面向玩家展示的同行定位（仅限玩家当前已知的表面身份与同行目的，如 '无冬家贵族剑客 · 随队潜入下水道营救弗隆'；严禁写入尚未揭露的秘密组织、隐藏真身或背叛企图！）。",
+    )
+    conceal_stats: bool = Field(
+        default=False,
+        description="若该同行 NPC 正在伪装弱小、隐瞒真实武力或怀有未揭露的背叛企图，设为 True，向玩家隐藏其真实特性、战斗动作与实力细节。",
+    )
     source: str = Field(default="剧情同行", description="来源说明或关联世界条目 ID。")
     creature_type: str = Field(default="humanoid", description="无模板自定义盟友时的生物类型。")
     ability_scores: Optional[Dict[str, int]] = Field(default=None, description="无模板自定义盟友时的六维属性字典。")

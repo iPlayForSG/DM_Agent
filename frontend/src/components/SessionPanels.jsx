@@ -450,16 +450,16 @@ function CompanionStatusCard({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const actorRef = companion.ref || companion.combatant_id;
-  const stats = companion.stats || {};
-  const traits = companion.traits || [];
-  const actionEntries = companion.action_entries || [];
-  const attacks = companion.attacks || [];
+  const concealed = Boolean(companion.conceal_companion_stats);
+  const stats = companion.stats || null;
+  const traits = concealed ? [] : companion.traits || [];
+  const actionEntries = concealed ? [] : companion.action_entries || [];
+  const attacks = concealed ? [] : companion.attacks || [];
   const statuses = companion.status_effects || [];
   const defeatState = companion.defeat_state || "active";
   const controller = companion.combat_controller === "player" ? "player" : "dm";
   const creatureLabel = companion.creature_type ? localizeCreatureType(companion.creature_type) : "盟友";
   const subtitleParts = ["同行盟友", creatureLabel];
-  if (companion.challenge_rating) subtitleParts.push(`CR ${companion.challenge_rating}`);
 
   return (
     <details
@@ -473,7 +473,7 @@ function CompanionStatusCard({
           <strong>{companion.name}</strong>
           <span>{subtitleParts.join(" · ")}</span>
         </span>
-        {onToggleControl && (
+        {onToggleControl && !concealed && (
           <button
             type="button"
             className="combat-control-button"
@@ -491,7 +491,9 @@ function CompanionStatusCard({
           </button>
         )}
         <span className="party-card-hp">
-          {formatHpBarLabel(companion.hp_current, companion.hp_max)}
+          {concealed || companion.hp_max == null
+            ? "实力未明"
+            : formatHpBarLabel(companion.hp_current, companion.hp_max)}
         </span>
       </summary>
 
@@ -499,50 +501,58 @@ function CompanionStatusCard({
         {companion.companion_role && (
           <div className="companion-role-note">{companion.companion_role}</div>
         )}
-        <div className="hp-bar">
-          <div
-            className="fill"
-            style={{
-              width: `${
-                companion.hp_max > 0
-                  ? Math.max(0, Math.min(100, (companion.hp_current / companion.hp_max) * 100))
-                  : 0
-              }%`,
-            }}
-          />
-          <span className="text">{formatHpBarLabel(companion.hp_current, companion.hp_max)}</span>
-        </div>
+        {concealed || companion.hp_max == null ? (
+          <p className="info-text">该同行人物的真实身手与底细尚未在战斗中显露。</p>
+        ) : (
+          <>
+            <div className="hp-bar">
+              <div
+                className="fill"
+                style={{
+                  width: `${
+                    companion.hp_max > 0
+                      ? Math.max(0, Math.min(100, (companion.hp_current / companion.hp_max) * 100))
+                      : 0
+                  }%`,
+                }}
+              />
+              <span className="text">{formatHpBarLabel(companion.hp_current, companion.hp_max)}</span>
+            </div>
 
-        <div className="party-vitals">
-          <span>
-            <DescriptionTooltip {...getTermTooltip("护甲等级", "护甲")} /> {companion.ac}
-          </span>
-          <span>
-            <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} />{" "}
-            {formatSigned(companion.initiative_bonus || 0)}
-          </span>
-          <span>类型 {creatureLabel}</span>
-        </div>
+            <div className="party-vitals">
+              <span>
+                <DescriptionTooltip {...getTermTooltip("护甲等级", "护甲")} /> {companion.ac}
+              </span>
+              <span>
+                <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} />{" "}
+                {formatSigned(companion.initiative_bonus || 0)}
+              </span>
+              <span>类型 {creatureLabel}</span>
+            </div>
 
-        <div className="stats-hex compact">
-          {STATS.map((stat) => {
-            const score = stats[stat] ?? 10;
-            const abilityInfo = getAbilityTooltip(stat, { score });
-            return (
-              <div key={stat} className="stat-point">
-                <span className="label">
-                  <DescriptionTooltip
-                    label={localizeStat(stat)}
-                    metadata={abilityInfo.metadata}
-                    description={abilityInfo.description}
-                  />
-                </span>
-                <span className="val">{score}</span>
-                <span className="mod">{formatAbilityModifier(score)}</span>
+            {stats && (
+              <div className="stats-hex compact">
+                {STATS.map((stat) => {
+                  const score = stats[stat] ?? 10;
+                  const abilityInfo = getAbilityTooltip(stat, { score });
+                  return (
+                    <div key={stat} className="stat-point">
+                      <span className="label">
+                        <DescriptionTooltip
+                          label={localizeStat(stat)}
+                          metadata={abilityInfo.metadata}
+                          description={abilityInfo.description}
+                        />
+                      </span>
+                      <span className="val">{score}</span>
+                      <span className="mod">{formatAbilityModifier(score)}</span>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </div>
+            )}
+          </>
+        )}
 
         {(statuses.length > 0 || defeatState !== "active") && (
           <div className="tags">

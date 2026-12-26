@@ -192,6 +192,29 @@ class CompanionAndModuleTemplateTests(unittest.TestCase):
         self.assertTrue(departed.ok, departed.error)
         self.assertEqual(len(state.characters), 2)
 
+    def test_concealed_companion_hides_true_statblock_from_player_projection(self) -> None:
+        from player_projection import player_payload
+
+        state = self._build_waterdeep_state()
+        res = self.service.recruit_companion(
+            state,
+            name="内德",
+            template_ref="mon-mm25-spy",
+            role="衣衫褴褛的受困旅人",
+            conceal_stats=True,
+        )
+        self.assertTrue(res.ok, res.error)
+        comp_id = res.payload["actor_id"]
+        # Authoritative backend state still holds real spy HP/AC for DM combat checks
+        self.assertEqual(state.scene_actors[comp_id].hp_max, 27)
+        # Player projection strips hidden HP, AC, template ID, and stats
+        projected = player_payload({"game_state": state.model_dump(mode="json")})["game_state"]
+        pub_comp = projected["scene_actors"][comp_id]
+        self.assertIsNone(pub_comp["hp_max"])
+        self.assertIsNone(pub_comp["ac"])
+        self.assertIsNone(pub_comp["monster_template_id"])
+        self.assertIsNone(pub_comp["stats"])
+
 
 if __name__ == "__main__":
     unittest.main()
