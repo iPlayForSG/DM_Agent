@@ -109,12 +109,18 @@ class CombatControlTests(unittest.TestCase):
         result,_,_=self.run_turn([call('advance_turn'),call('advance_turn'),AIMessage(content='轮到你的队员。')],'继续战斗。')
         self.assertEqual(result.game_state.campaign.reply_min_chars,1000)
 
-    def test_no_capable_player_stops_for_companion_takeover(self):
+    def test_no_capable_player_advances_one_bounded_round_then_stops_without_infinite_loop(self):
         for c in [self.hero,self.buddy]:
             GameLogic(self.state).update_target_hp(c.character_id,-1000)
-        self.assertTrue(handoff_ready(self.state,initial_flow(self.state)))
-        result,rolls,_=self.run_turn([AIMessage(content='玩家角色都无法行动。可以接管仍站着的队友。')],'继续战斗。')
-        self.assertEqual(rolls,[])
+        self.assertFalse(handoff_ready(self.state,initial_flow(self.state)))
+        result,rolls,model=self.run_turn([
+            call('advance_turn'),
+            self.attack(self.enemy.combatant_id,self.ally.character_id),call('advance_turn'),
+            self.attack(self.ally.character_id,self.enemy.combatant_id),call('advance_turn'),
+            AIMessage(content='在场队友与敌方完成本轮交锋，等待下一步推进或接管。')],'继续战斗。')
+        self.assertEqual(len([r for r in rolls if r.kind=='attack']),2)
+        self.assertLess(result.game_state.characters[self.ally.character_id].hp_current,100)
+        self.assertLess(result.game_state.encounter.combatants[self.enemy.combatant_id].hp_current,100)
         self.assertEqual(result.game_state.characters[self.hero.character_id].hp_current,0)
 
     def test_repeated_failure_rolls_back_and_never_publishes_progress_as_final(self):

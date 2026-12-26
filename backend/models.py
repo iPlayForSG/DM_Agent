@@ -629,6 +629,7 @@ class EncounterState(BaseModel):
     turn_reaction_used: bool = False
     turn_reaction_tool: str = ""
     reactions_used: Dict[str, bool] = Field(default_factory=dict)
+    auto_death_save_rounds: Dict[str, int] = Field(default_factory=dict)
     initiative_order: List[str] = Field(default_factory=list)
     combatants: Dict[str, Combatant] = Field(default_factory=dict)
 

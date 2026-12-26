@@ -2969,6 +2969,29 @@ button[class^="btn-"] {
 
 .combat-continue-bar {
   background: var(--accent-brass-soft);
+  flex-wrap: wrap;
+}
+
+.combat-continue-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.combat-takeover-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  border: 1px solid var(--border-brass);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 252, 244, 0.78);
+  color: var(--accent-brass-strong);
+  font-weight: 600;
+}
+
+.combat-takeover-btn:hover:not(:disabled) {
+  background: #fffdf8;
 }
 
 .combat-continue {

@@ -21,15 +21,51 @@ def player_actor(state, actor):
     return False
 
 
+def _capable_players(state) -> bool:
+    encounter = state.encounter
+    if not encounter or not encounter.active:
+        return False
+    return any(
+        player_actor(state, actor) and GameLogic._combatant_can_take_turn(actor)
+        for actor in encounter.combatants.values()
+    )
+
+
+def _capable_companions(state) -> bool:
+    encounter = state.encounter
+    if not encounter or not encounter.active:
+        return False
+    return any(
+        ((actor.side == "party" and actor.linked_character_id in state.characters) or (actor.is_companion and actor.side in {"party", "ally"}))
+        and not player_actor(state, actor)
+        and GameLogic._combatant_can_take_turn(actor)
+        for actor in encounter.combatants.values()
+    )
+
+
 def initial_flow(state):
     encounter = state.encounter
     current = encounter.get_current_combatant() if encounter and encounter.active else None
+    has_capable_player = _capable_players(state)
+    capable_total = (
+        sum(1 for actor in encounter.combatants.values() if GameLogic._combatant_can_take_turn(actor))
+        if (encounter and encounter.active)
+        else 0
+    )
+    spent_offset = (
+        1
+        if (encounter and encounter.active and current and (encounter.turn_action_used or not GameLogic._combatant_can_take_turn(current)))
+        else 0
+    )
     return {
         "input_actor_id": actor_ref(current) if player_actor(state, current) else (state.active_character_id if state.is_player_controlled(state.active_character_id) else state.get_primary_character_id()),
         "action_done": bool(current and player_actor(state, current) and encounter.turn_action_used),
         "stop_at_player": bool(encounter and encounter.active and (not current or not player_actor(state, current) or not GameLogic._combatant_can_take_turn(current))),
         "combat": bool(encounter and encounter.active),
         "started_in_combat": bool(encounter and encounter.active),
+        "started_with_capable_player": has_capable_player,
+        "auto_advances": 0,
+        "auto_max_advances": max(1, capable_total + spent_offset),
     }
 
 
@@ -39,16 +75,31 @@ def handoff_ready(state, flow):
         return False
     current = encounter.get_current_combatant()
     different_player = bool(current and flow.get("input_actor_id") and actor_ref(current) != flow["input_actor_id"])
-    if (flow.get("stop_at_player") or different_player) and player_actor(state, current) and GameLogic._combatant_can_take_turn(current):
+    if (
+        (flow.get("stop_at_player") or different_player or not flow.get("started_with_capable_player", True))
+        and player_actor(state, current)
+        and GameLogic._combatant_can_take_turn(current)
+    ):
         return True
-    # 倒地的主控不能令 DM 队友无止境自动作战；留给玩家接管仍可行动的队友或同行盟友。
-    capable_players = any(player_actor(state, actor) and GameLogic._combatant_can_take_turn(actor) for actor in encounter.combatants.values())
-    capable_companions = any(
-        ((actor.side == "party" and actor.linked_character_id in state.characters) or (actor.is_companion and actor.side in {"party", "ally"}))
-        and GameLogic._combatant_can_take_turn(actor)
+    capable_players = _capable_players(state)
+    if capable_players:
+        return False
+    capable_companions = _capable_companions(state)
+    if not capable_companions:
+        return False
+    # 若本回合开局时主控角色尚能行动、中途刚被击倒昏迷，则在当前敌方回合推进完毕后立即暂停交还玩家查看危局
+    if flow.get("started_with_capable_player", True):
+        if current and current.side == "enemy" and encounter.turn_action_used:
+            return False
+        return True
+    # 若本回合开局时所有玩家主控均已倒地/失能（玩家点击“继续战斗/推进本轮战况”），则有界推进 1 整轮盟友+敌方交锋与死亡豁免后暂停汇报，绝不无止境循环
+    has_active_enemy = any(
+        actor.side == "enemy" and GameLogic._combatant_can_take_turn(actor)
         for actor in encounter.combatants.values()
     )
-    return not capable_players and capable_companions
+    if not has_active_enemy:
+        return False
+    return int(flow.get("auto_advances") or 0) >= max(1, int(flow.get("auto_max_advances") or 1))
 
 
 def needs_advance(state, flow):
@@ -68,12 +119,22 @@ def finishing_tools(state):
 def after_tool(before, after, flow, tool_name):
     result = dict(flow)
     result["combat"] = bool(flow.get("combat") or (after.encounter and after.encounter.active))
+    if not result.get("started_in_combat") and after.encounter and after.encounter.active and "started_with_capable_player" not in flow:
+        result["started_with_capable_player"] = _capable_players(after)
     current = before.encounter.get_current_combatant() if before.encounter and before.encounter.active else None
     if current and player_actor(before, current) and actor_ref(current) == flow.get("input_actor_id"):
         if tool_name == "advance_turn" and before.encounter.turn_order_started:
             result["stop_at_player"] = True
         elif after.encounter and after.encounter.turn_action_used:
             result["action_done"] = True
+    if (
+        tool_name == "advance_turn"
+        and not result.get("started_with_capable_player", True)
+        and after.encounter
+        and after.encounter.active
+        and not _capable_players(after)
+    ):
+        result["auto_advances"] = int(result.get("auto_advances") or 0) + 1
     return result
 
 
@@ -244,4 +305,11 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
         return common + "STOP: the next player decision is reached, or no player can act. Write the final in-world narration of the events already resolved, preserving any pre-combat story and giving significant combat moments room, then leave the next player's decision (or companion takeover if all players are unable to act). Do not execute more tools."
     if needs_advance(state, flow):
         return common + "The input player's action is already spent. Never repeat a primary action. Resolve ONLY an explicitly declared legal bonus action if still available; otherwise call advance_turn now. Do not invent optional player actions."
+    if not _capable_players(state) and _capable_companions(state):
+        return (
+            common
+            + "All player-controlled characters are currently downed or incapacitated while friendly allies remain active: "
+            "resolve ONE full round of active ally and enemy turns now (advance_turn automatically settles start-of-turn Death Saves for 0-HP dying party members; if all enemies are defeated, call end_encounter). "
+            "Batch THIS current combatant's complete turn sequence into ONE tool_calls array, stopping at advance_turn."
+        )
     return common + "Batch THIS current combatant's complete turn sequence (e.g. bonus/feature, all attacks or save-ability/spell, and trailing advance_turn) into ONE tool_calls array, stopping at advance_turn."

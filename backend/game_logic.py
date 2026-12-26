@@ -1201,6 +1201,8 @@ class GameLogic:
                 character.death_save_successes = 0
                 character.death_save_failures = 0
                 character.is_stable = False
+                if self.state.encounter:
+                    self.state.encounter.auto_death_save_rounds.pop(character.character_id, None)
                 self._apply_defeat_state(character, "active")
             elif was_at_zero and effective_damage > 0:
                 if effective_damage >= character.hp_max:
@@ -2548,6 +2550,53 @@ class GameLogic:
         # 初始化由 _start_turn_order_if_ready 处理；编辑/重掷先攻不能重开当前动作槽。
         return {"combatant": combatant, "total": total, "detail": detail, "expression": expression, "roll_mode": roll_mode}
 
+    @staticmethod
+    def format_death_save_summary(result: Dict[str, Any]) -> str:
+        outcome_text = {
+            "critical_recovery": "自然 20！恢复 1 点生命值并恢复意识",
+            "critical_failure": "自然 1！记录 2 次失败",
+            "success": "成功",
+            "failure": "失败",
+            "dead": "三次失败 -> 角色阵亡",
+            "stabilized": "三次成功 -> 伤势稳定",
+        }.get(result["outcome"], result["outcome"])
+        return (
+            f"{result['character_name']} 死亡豁免 {result['total']} -> {outcome_text} "
+            f"(成功 {result['death_save_successes']}/3，失败 {result['death_save_failures']}/3)"
+        )
+
+    def _combatant_needs_death_save(self, combatant: Optional[Combatant]) -> bool:
+        if not combatant or not combatant.linked_character_id:
+            return False
+        character = self.state.characters.get(combatant.linked_character_id)
+        if not character:
+            return False
+        if character.hp_current > 0 or character.defeat_state != "unconscious" or character.is_stable:
+            return False
+        encounter = self.state.encounter
+        if encounter and encounter.active:
+            if encounter.auto_death_save_rounds.get(character.character_id) == encounter.round_number:
+                return False
+        return True
+
+    def _maybe_settle_turn_death_save(self, combatant: Optional[Combatant]) -> Optional[Dict[str, Any]]:
+        if not combatant or not self._combatant_needs_death_save(combatant):
+            return None
+        encounter = self.state.encounter
+        char_id = str(combatant.linked_character_id)
+        ds = self.roll_death_save(char_id)
+        if encounter and encounter.active:
+            encounter.auto_death_save_rounds[char_id] = encounter.round_number
+        summary = self.format_death_save_summary(ds)
+        self.effect_events.append(
+            {
+                "type": "death_save",
+                "summary": summary,
+                **{k: v for k, v in ds.items() if k != "patch"},
+            }
+        )
+        return ds
+
     def advance_turn(self) -> Optional[Combatant]:
         if (self.state.active_spell_effects or self.state.granted_dice) and self.state.encounter and self.state.encounter.active:
             from spell_effects import advance_with_effects
@@ -2561,28 +2610,26 @@ class GameLogic:
                 return encounter.get_current_combatant()
             return None
 
-        eligible_order = [
-            combatant_id
-            for combatant_id in encounter.initiative_order
-            if self._combatant_can_take_turn(encounter.combatants.get(combatant_id))
-        ]
-        if not eligible_order:
-            encounter.current_combatant_id = None
-            return None
+        order = list(encounter.initiative_order)
+        current_id = encounter.current_combatant_id
+        cursor = order.index(current_id) if current_id in order else -1
+        for offset in range(1, len(order) + 1):
+            index = (cursor + offset) % len(order)
+            if index == 0 and cursor >= 0:
+                encounter.round_number += 1
+                self.state.rules_time_seconds += 6
+            next_actor = encounter.combatants.get(order[index])
+            if not next_actor:
+                continue
+            encounter.current_combatant_id = next_actor.combatant_id
+            if next_actor.defeat_state != "dead":
+                self._reset_turn_action_state(encounter)
+            self._maybe_settle_turn_death_save(next_actor)
+            if self._combatant_can_take_turn(next_actor):
+                return next_actor
 
-        if encounter.current_combatant_id not in eligible_order:
-            encounter.current_combatant_id = eligible_order[0]
-            self._reset_turn_action_state(encounter)
-            return encounter.get_current_combatant()
-
-        current_index = eligible_order.index(encounter.current_combatant_id)
-        next_index = (current_index + 1) % len(eligible_order)
-        if next_index == 0:
-            encounter.round_number += 1
-            self.state.rules_time_seconds += 6
-        encounter.current_combatant_id = eligible_order[next_index]
-        self._reset_turn_action_state(encounter)
-        return encounter.get_current_combatant()
+        encounter.current_combatant_id = None
+        return None
 
     # Encounter summaries feed logs, HTTP responses, and DM context.
     def summarize_encounter(self) -> Dict[str, Any]:

@@ -2750,16 +2750,52 @@ export default function App() {
   const combatStatusByRef = Object.fromEntries(
     (actionOptions?.actors || []).map((actor) => [actor.ref, actor.status_entries || []]),
   );
+  const isCombatantPlayerControlled = (cmb) =>
+    Boolean(
+      (cmb?.side === "party" &&
+        cmb?.linked_character_id &&
+        characterActorById[cmb.linked_character_id]?.combat_controller === "player") ||
+        (cmb?.is_companion &&
+          (allActorById[cmb.combatant_id]?.combat_controller ||
+            gameState?.combat_controllers?.[cmb.combatant_id]) === "player"),
+    );
+  const canCombatantTakeTurnInUi = (cmb) => {
+    if (!cmb || Number(cmb.hp_current ?? 0) <= 0 || (cmb.defeat_state || "active") !== "active") {
+      return false;
+    }
+    const incapSet = new Set([
+      "incapacitated",
+      "unconscious",
+      "paralyzed",
+      "stunned",
+      "petrified",
+      "失能",
+      "昏迷",
+      "昏迷不醒",
+      "麻痹",
+      "震慑",
+      "石化",
+    ]);
+    return !(cmb.status_effects || []).some((s) => incapSet.has(String(s || "").trim().toLowerCase()));
+  };
+  const anyCapablePlayerCombatant = Object.values(encounter?.combatants || {}).some(
+    (cmb) => isCombatantPlayerControlled(cmb) && canCombatantTakeTurnInUi(cmb),
+  );
+  const takeoverCandidates = Object.values(encounter?.combatants || {})
+    .filter(
+      (cmb) =>
+        (cmb?.side === "party" || cmb?.side === "ally") &&
+        (Boolean(cmb?.linked_character_id) || Boolean(cmb?.is_companion)) &&
+        canCombatantTakeTurnInUi(cmb) &&
+        !isCombatantPlayerControlled(cmb),
+    )
+    .map((cmb) => ({
+      ref: cmb.linked_character_id || cmb.combatant_id,
+      name: cmb.name,
+    }));
   const playerDecisionAvailable =
     !encounter?.active ||
-    Boolean(
-      (currentCombatant?.side === "party" &&
-        currentCombatant?.linked_character_id &&
-        characterActorById[currentCombatant.linked_character_id]?.combat_controller === "player") ||
-        (currentCombatant?.is_companion &&
-          (allActorById[currentCombatant.combatant_id]?.combat_controller ||
-            gameState?.combat_controllers?.[currentCombatant.combatant_id]) === "player"),
-    );
+    Boolean(isCombatantPlayerControlled(currentCombatant) && canCombatantTakeTurnInUi(currentCombatant));
   const isSessionView = !["home", "new_game", "creator", "characters", "monsters"].includes(view);
   const modelReady = Boolean(llmHealth?.ready);
   const shouldExpandModelPanel = isModelPanelOpen || Boolean(!isLobbyLoading && llmHealth && !llmHealth.ready);
@@ -5399,15 +5435,47 @@ export default function App() {
                   )}
                   {encounter?.active && !playerDecisionAvailable && !localActionsLocked && (
                     <div className="combat-continue-bar">
-                      <span>当前轮到非玩家控制单位行动</span>
-                      <button
-                        type="button"
-                        className="btn-secondary combat-continue"
-                        disabled={isGameMutationBusy}
-                        onClick={() => submitChatMessage("继续战斗，结算到下一位玩家行动。")}
-                      >
-                        继续战斗至玩家行动
-                      </button>
+                      <span>
+                        {anyCapablePlayerCombatant
+                          ? `当前轮到非玩家控制单位行动${currentCombatant?.name ? `（${currentCombatant.name}）` : ""}`
+                          : takeoverCandidates.length > 0
+                            ? "主控角色已倒地或失能 · 可推进一轮盟友作战与死亡豁免，或接管在场同伴"
+                            : "己方在场成员均已失去行动能力"}
+                      </span>
+                      <div className="combat-continue-actions">
+                        {!anyCapablePlayerCombatant &&
+                          takeoverCandidates.slice(0, 2).map((ally) => (
+                            <button
+                              key={ally.ref}
+                              type="button"
+                              className="btn-text combat-takeover-btn"
+                              disabled={isGameMutationBusy || isControlSaving}
+                              onClick={() => toggleCombatControl(ally.ref, "player")}
+                            >
+                              接管 {ally.name}
+                            </button>
+                          ))}
+                        <button
+                          type="button"
+                          className="btn-secondary combat-continue"
+                          disabled={isGameMutationBusy}
+                          onClick={() =>
+                            submitChatMessage(
+                              anyCapablePlayerCombatant
+                                ? "继续战斗，结算到下一位玩家行动。"
+                                : takeoverCandidates.length > 0
+                                  ? "继续推进本轮战斗，结算在场盟友与敌方行动及倒地角色的死亡豁免。"
+                                  : "己方在场成员均已倒下，请结算当前战局结果与后续发展。",
+                            )
+                          }
+                        >
+                          {anyCapablePlayerCombatant
+                            ? "继续战斗至玩家行动"
+                            : takeoverCandidates.length > 0
+                              ? "推进本轮战况"
+                              : "推进战局收尾"}
+                        </button>
+                      </div>
                     </div>
                   )}
 

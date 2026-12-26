@@ -2120,9 +2120,17 @@ class AgentToolService:
             "effect_events": list(logic.effect_events),
             "round_number": state.encounter.round_number if state.encounter else 0,
         }
+        summary = f"回合推进至 {combatant.name}" if combatant else "所有战斗员暂时无法行动"
+        event_summaries = [
+            str(ev.get("summary") or "").strip()
+            for ev in logic.effect_events
+            if ev.get("type") in {"death_save", "spell_save"} and str(ev.get("summary") or "").strip()
+        ]
+        if event_summaries:
+            summary += " | " + " | ".join(event_summaries)
         return self._success(
             tool_name="encounter.advance_turn",
-            summary=f"回合推进至 {combatant.name}" if combatant else "所有战斗员暂时无法行动",
+            summary=summary,
             payload=payload,
             event_type="turn_advanced",
             state_patch=GameLogic._merge_patches({"encounter": state.encounter.model_dump(mode="json") if state.encounter else None, "active_character_id": state.active_character_id}, effect_patch(logic)),
@@ -3023,23 +3031,24 @@ class AgentToolService:
         reason: str = "",
     ) -> AgentToolExecution:
         logic = GameLogic(state)
+        char_obj = logic.get_character(character_ref)
+        if (
+            char_obj
+            and state.encounter
+            and state.encounter.active
+            and state.encounter.auto_death_save_rounds.get(char_obj.character_id) == state.encounter.round_number
+        ):
+            return self._error(
+                f"{char_obj.name} 在第 {state.encounter.round_number} 轮先攻推进时已自动结算过死亡豁免，本轮无需重复投掷。"
+            )
         try:
             result = logic.roll_death_save(character_ref, roll_mode=roll_mode)
         except ValueError as exc:
             return self._error(str(exc))
+        if char_obj and state.encounter and state.encounter.active:
+            state.encounter.auto_death_save_rounds[char_obj.character_id] = state.encounter.round_number
 
-        outcome_text = {
-            "critical_recovery": "自然 20！恢复 1 点生命值并恢复意识",
-            "critical_failure": "自然 1！记录 2 次失败",
-            "success": "成功",
-            "failure": "失败",
-            "dead": "三次失败 -> 角色阵亡",
-            "stabilized": "三次成功 -> 伤势稳定",
-        }.get(result["outcome"], result["outcome"])
-        summary = (
-            f"{result['character_name']} 死亡豁免 {result['total']} -> {outcome_text} "
-            f"(成功 {result['death_save_successes']}/3，失败 {result['death_save_failures']}/3)"
-        )
+        summary = logic.format_death_save_summary(result)
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         payload = {k: v for k, v in result.items() if k != "patch"}

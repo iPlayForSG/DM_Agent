@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from agent_tools import AgentToolExecution, AgentToolService, merge_patch
 from chronicle import compile_campaign_chronicle, compute_anchored_history_start
-from combat_flow import after_tool as update_combat_flow, guidance as combat_guidance, initial_flow, narrative_scope
+from combat_flow import after_tool as update_combat_flow, guidance as combat_guidance, handoff_ready, initial_flow, narrative_scope
 from d20_bonuses import decision_context, graph_decision, replay_pending_rolls
 from dm_tools import BATCH_SAFE_TOOLS, PRE_CHECK_PREP_TOOLS, SIMULTANEOUS_CHECK_TOOLS, TOOL_SPECS, ToolCatalog
 from game_logic import GameLogic
@@ -536,12 +536,21 @@ class DMEngine:
                     non_attack_actions.add("use_item")
                 names = [n for n in names if n not in non_attack_actions]
             logic = GameLogic(state)
-            party_can_act = any(
-                c.side == "party" and logic._combatant_can_take_turn(c)
+            friendly_can_act = any(
+                c.side in {"party", "ally"} and logic._combatant_can_take_turn(c)
                 for c in state.encounter.combatants.values()
             )
-            if not party_can_act and "advance_turn" in names:
+            if not friendly_can_act and "advance_turn" in names:
                 names = [n for n in names if n != "advance_turn"]
+            has_pending_death_save = any(
+                ch.hp_current <= 0
+                and ch.defeat_state == "unconscious"
+                and not ch.is_stable
+                and state.encounter.auto_death_save_rounds.get(ch.character_id) != state.encounter.round_number
+                for ch in state.characters.values()
+            )
+            if not has_pending_death_save and "roll_death_save" in names:
+                names = [n for n in names if n != "roll_death_save"]
         return names
 
     def _build_instruction_for_state(
@@ -1009,23 +1018,25 @@ class DMEngine:
         encounter = state.encounter
         if not encounter or not encounter.active:
             return False
+        flow = dict(graph_state.get("combat_flow") or initial_flow(state))
+        if handoff_ready(state, flow):
+            return False
         current = encounter.get_current_combatant()
         if not current:
             return False
         logic = GameLogic(state)
-        if not logic._combatant_can_take_turn(current):
-            return False
         current_ref = current.linked_character_id or (current.combatant_id if current.is_companion else "")
-        if current_ref and state.is_player_controlled(current_ref):
+        if current_ref and state.is_player_controlled(current_ref) and logic._combatant_can_take_turn(current):
             return False
-        # Only pending if at least one player-controlled combatant is still able to take turns
-        has_player_actor = any(
-            (c.linked_character_id or (c.combatant_id if c.is_companion else ""))
-            and state.is_player_controlled(c.linked_character_id or c.combatant_id)
-            and logic._combatant_can_take_turn(c)
+        has_friendly_actor = any(
+            c.side in {"party", "ally"} and logic._combatant_can_take_turn(c)
             for c in encounter.combatants.values()
         )
-        return has_player_actor
+        has_enemy_actor = any(
+            c.side == "enemy" and logic._combatant_can_take_turn(c)
+            for c in encounter.combatants.values()
+        )
+        return has_friendly_actor and has_enemy_actor
 
     # -----------------------------------------------------------------------
     # Graph Nodes (5 nodes total)
@@ -1486,14 +1497,14 @@ class DMEngine:
                             c.side == "enemy" and c.defeat_state == "active" and c.hp_current > 0
                             for c in state.encounter.combatants.values()
                         )
-                        has_living_party = any(
-                            c.side == "party" and c.defeat_state == "active" and c.hp_current > 0
+                        has_living_friendly = any(
+                            c.side in {"party", "ally"} and logic_guard._combatant_can_take_turn(c)
                             for c in state.encounter.combatants.values()
                         )
                         if not has_living_enemy:
                             batch_tactical_pause_reason = "场上敌方单位已全部被击败，已停在 advance_turn 前；请确认是否直接调用 end_encounter 收尾战斗。"
-                        elif not has_living_party:
-                            batch_tactical_pause_reason = "队伍正式成员均已倒下，已停在 advance_turn 前；请确认战局收尾或后续裁定。"
+                        elif not has_living_friendly:
+                            batch_tactical_pause_reason = "己方与在场盟友均已失去行动能力，已停在 advance_turn 前；请确认战局收尾或后续裁定。"
                         elif state.pending_spell_attacks:
                             batch_tactical_pause_reason = "存在待结算的法术攻击（cast_id），请先调用 attack_target 结算后再推进回合。"
                         elif batch_needs_dm_spell_followup:
@@ -1915,7 +1926,7 @@ class DMEngine:
         missing_saves: List[str] = []
         for tr in raw_tool_results:
             for ev in ((tr.get("payload") or {}).get("effect_events") or []):
-                if ev.get("type") == "spell_save" and ev.get("summary"):
+                if ev.get("type") in {"spell_save", "death_save"} and ev.get("summary"):
                     marker = f"*骰点｜{ev['summary']}*"
                     if ev["summary"] not in response_text and marker not in missing_saves:
                         missing_saves.append(marker)

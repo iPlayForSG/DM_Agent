@@ -460,6 +460,89 @@ class AtomicSavesAndCombatBatchingTests(unittest.TestCase):
         # 幂等校验：模型已写时不重复追加
         self.assertEqual(DMEngine._ensure_feature_annotations(annotated, fake_results), annotated)
 
+    def test_downed_party_with_standing_companion_advances_one_round_with_auto_death_saves_and_nat20_revival(self) -> None:
+        state = build_test_state(True)
+        state.campaign.selected_adventure_id = "mod-waterdeep-vault"
+        hero = state.get_active_char()
+        hero.name = "沐瑞安"
+        hero.hp_current = 9
+        hero.hp_max = 9
+
+        paladin = Character(name="沐诗雨", class_name="Paladin", level=1, hp_current=11, hp_max=11, ac=16)
+        state.characters[paladin.character_id] = paladin
+
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+        comp = service.recruit_companion(state, name="雷纳尔·无冬", template_ref="mod-npc-renaer-neverember", role="无冬家贵族剑客")
+        self.assertTrue(comp.ok, comp.error)
+        renaer_id = comp.payload["actor_id"]
+
+        logic = GameLogic(state)
+        enc = logic.start_encounter(["半兽人审讯官格鲁姆沙"], enemy_hp=35, enemy_ac=12)
+        boss = next(c for c in enc.combatants.values() if c.side == "enemy")
+        logic.set_initiative(renaer_id, 20)
+        logic.set_initiative(hero.character_id, 18)
+        logic.set_initiative(paladin.character_id, 15)
+        logic.set_initiative(boss.combatant_id, 10)
+
+        # 精确复现存档《看看呢》卡住现场：两名正式队员 0 HP 昏迷，雷纳尔 66/66 站立，当前停在已用完动作的格鲁姆沙身上
+        logic.update_target_hp(hero.character_id, -9)
+        logic.update_target_hp(paladin.character_id, -11)
+        logic.add_status(paladin.character_id, "Stunned")
+        enc.current_combatant_id = boss.combatant_id
+        enc.turn_action_used = True
+        enc.round_number = 3
+
+        engine = DMEngine(DummyRAGEngine(), tool_service=service, enable_model=True, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+
+        # 1) advance_turn 必须保留在可用工具内（因为友方同行盟友雷纳尔仍在作战）
+        allowed_now = engine._allowed_tools_for_state(state)
+        self.assertIn("advance_turn", allowed_now)
+
+        # 2) 点击“继续战斗，结算到下一位玩家行动。” -> 推进至雷纳尔 -> 雷纳尔三连击 + advance_turn 自动结算两人死亡豁免 -> 格鲁姆沙反击 + advance_turn -> 单轮有界收束
+        model = RecordingCombatModel([
+            AIMessage(content="", tool_calls=[{"id": "a0", "name": "advance_turn", "args": {}}]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "r1", "name": "attack_target", "args": {"attacker_ref": renaer_id, "target_ref": boss.combatant_id, "attack_name": "匕首", "attack_bonus": 5, "damage_expression": "1d4+3", "damage_type": "piercing"}},
+                    {"id": "r2", "name": "attack_target", "args": {"attacker_ref": renaer_id, "target_ref": boss.combatant_id, "attack_name": "刺剑", "attack_bonus": 5, "damage_expression": "1d8+3", "damage_type": "piercing"}},
+                    {"id": "r3", "name": "attack_target", "args": {"attacker_ref": renaer_id, "target_ref": boss.combatant_id, "attack_name": "刺剑", "attack_bonus": 5, "damage_expression": "1d8+3", "damage_type": "piercing"}},
+                    {"id": "r4", "name": "advance_turn", "args": {}},
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "b1", "name": "attack_target", "args": {"attacker_ref": boss.combatant_id, "target_ref": renaer_id, "attack_name": "铁钉头锤", "attack_bonus": 4, "damage_expression": "1d8+2", "damage_type": "bludgeoning"}},
+                    {"id": "b2", "name": "advance_turn", "args": {}},
+                ],
+            ),
+            AIMessage(content="雷纳尔快剑连刺逼退格鲁姆沙，昏迷中的兄妹二人仍在生死边缘挣扎。"),
+        ])
+        engine._model = model
+        with patch("game_logic.random.randint", side_effect=lambda a, b: min(b, 12)):
+            res = engine.run_turn(state, "继续战斗，结算到下一位玩家行动。")
+        self.assertEqual(res.turn_status, "completed", res.response)
+        after_state = res.game_state
+        # 雷纳尔确实打出伤害，格鲁姆沙确实反击，且沐瑞安与沐诗雨各自自动完成了第 4 轮死亡豁免（14 >= 10 -> 成功 1/3）
+        after_boss = after_state.encounter.combatants[boss.combatant_id]
+        self.assertLess(after_boss.hp_current, 35)
+        self.assertEqual(after_state.characters[hero.character_id].death_save_successes, 1)
+        self.assertEqual(after_state.characters[paladin.character_id].death_save_successes, 1)
+        # 即使模型正文未手写死亡豁免徽标，_finalize_turn 也会自动补齐两条公开死亡豁免骰点
+        self.assertIn("沐瑞安 死亡豁免", res.response)
+        self.assertIn("沐诗雨 死亡豁免", res.response)
+
+        # 3) 验证死亡豁免掷出自然 20 时：advance_turn 立即让角色恢复 1 HP 苏醒并把行动权交回该玩家角色！
+        with patch("game_logic.random.randint", return_value=20):
+            adv_nat20 = service.advance_turn(after_state)
+        self.assertTrue(adv_nat20.ok, adv_nat20.error)
+        revived_hero = after_state.characters[hero.character_id]
+        self.assertEqual(revived_hero.hp_current, 1)
+        self.assertEqual(revived_hero.defeat_state, "active")
+        self.assertEqual(after_state.encounter.get_current_combatant().linked_character_id, hero.character_id)
+
 
 if __name__ == "__main__":
     unittest.main()

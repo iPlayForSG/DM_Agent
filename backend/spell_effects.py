@@ -46,10 +46,16 @@ def effect_patch(logic):
              "scene_actors": {key: value.model_dump(mode='json') for key, value in state.scene_actors.items()},
              "characters": {key: {"status_effects": list(value.status_effects), "concentration_spell": value.concentration_spell,
                                   "concentration_spell_level": value.concentration_spell_level, "temp_hp": value.temp_hp,
-                                  "temp_hp_source": value.temp_hp_source, "hp_current": value.hp_current} for key, value in state.characters.items()}}
+                                  "temp_hp_source": value.temp_hp_source, "hp_current": value.hp_current,
+                                  "defeat_state": value.defeat_state, "death_save_successes": value.death_save_successes,
+                                  "death_save_failures": value.death_save_failures, "is_stable": value.is_stable} for key, value in state.characters.items()}}
     if state.encounter:
-        patch['encounter'] = {"combatants": {key: {"status_effects": list(value.status_effects), "temp_hp": value.temp_hp,
-                                                  "temp_hp_source": value.temp_hp_source, "hp_current": value.hp_current} for key, value in state.encounter.combatants.items()}}
+        patch['encounter'] = {
+            "auto_death_save_rounds": dict(state.encounter.auto_death_save_rounds),
+            "combatants": {key: {"status_effects": list(value.status_effects), "temp_hp": value.temp_hp,
+                                 "temp_hp_source": value.temp_hp_source, "hp_current": value.hp_current,
+                                 "defeat_state": value.defeat_state} for key, value in state.encounter.combatants.items()},
+        }
     return patch
 
 
@@ -386,6 +392,7 @@ def advance_with_effects(logic):
         if next_actor.defeat_state != 'dead':
             # 失能也会进入自己的回合；反应额度此时恢复，不能延迟到解除控制后的下一轮。
             logic._reset_turn_action_state(encounter)
+        logic._maybe_settle_turn_death_save(next_actor)
         if logic._combatant_can_take_turn(next_actor):
             return next_actor
         if next_actor.defeat_state != 'dead':
