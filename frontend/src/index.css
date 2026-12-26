@@ -2517,6 +2517,18 @@ button[class^="btn-"] {
   font-variant-numeric: tabular-nums;
 }
 
+/* 职业/单位特性与治疗结算：古黄铜金加粗徽标 */
+.message.dm .narrative-feature-result {
+  color: var(--accent-brass-strong);
+  background: var(--accent-brass-soft);
+  border: 1px solid var(--border-brass);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-style: normal;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
 /* 物品与金币增减：翠绿左边框标记 */
 .message.dm .narrative-inventory-change {
   color: #256957;

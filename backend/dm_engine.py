@@ -1522,6 +1522,60 @@ class DMEngine:
     def _node_commit_turn(self, graph_state: DMTurnState) -> Dict[str, Any]:
         return self._finalize_turn(dict(graph_state))
 
+    @staticmethod
+    def _ensure_feature_annotations(response_text: str, tool_results: List[Dict[str, Any]]) -> str:
+        """当本回合调用了公开的 use_feature（含搭配的 adjust_hp 治疗/生命结算）而模型漏写行内标记时，自动补入对应段落。"""
+        if not response_text or not tool_results:
+            return response_text
+        paragraphs = [part.strip() for part in re.split(r"\n\s*\n", response_text) if part.strip()]
+        if not paragraphs:
+            return response_text
+
+        idx = 0
+        total = len(tool_results)
+        while idx < total:
+            tr = tool_results[idx] or {}
+            if tr.get("tool_name") == "feature.use" and tr.get("status", "success") == "success":
+                payload = tr.get("payload") or {}
+                if str(payload.get("visibility") or "public").lower() != "hidden":
+                    actor_name = str(payload.get("actor_name") or "").strip()
+                    feat_name = str(payload.get("feature_name_display") or payload.get("feature_name") or "").strip()
+                    raw_summary = str(tr.get("summary") or "").split(" | ")[0].strip()
+                    hp_suffix = ""
+                    if idx + 1 < total:
+                        nxt = tool_results[idx + 1] or {}
+                        if nxt.get("tool_name") == "target.adjust_hp" and nxt.get("status", "success") == "success":
+                            hp_core = str(nxt.get("summary") or "").split(" | ")[0].strip()
+                            if hp_core:
+                                hp_suffix = f" -> {hp_core}"
+                                idx += 1
+                    already_tagged = bool(
+                        feat_name
+                        and re.search(
+                            rf"\*\*(?:特性|战斗)｜[^\n*]*{re.escape(feat_name)}[^\n*]*\*\*",
+                            "\n\n".join(paragraphs),
+                        )
+                    )
+                    if raw_summary and not already_tagged:
+                        marker = f"**特性｜{raw_summary}{hp_suffix}**"
+                        target_p = next(
+                            (
+                                p_i
+                                for p_i, p_text in enumerate(paragraphs)
+                                if (actor_name and actor_name in p_text) and (not feat_name or feat_name in p_text)
+                            ),
+                            None,
+                        )
+                        if target_p is None and feat_name:
+                            target_p = next((p_i for p_i, p_text in enumerate(paragraphs) if feat_name in p_text), None)
+                        if target_p is None and actor_name:
+                            target_p = next((p_i for p_i, p_text in enumerate(paragraphs) if actor_name in p_text), None)
+                        if target_p is None:
+                            target_p = len(paragraphs) - 1
+                        paragraphs[target_p] = f"{paragraphs[target_p]} {marker}"
+            idx += 1
+        return "\n\n".join(paragraphs).strip()
+
     def _finalize_turn(self, graph_state: Dict[str, Any]) -> Dict[str, Any]:
         status = str(graph_state.get("turn_status") or "completed")
         initial = GameState.model_validate(graph_state["initial_game_state"])
@@ -1583,9 +1637,18 @@ class DMEngine:
         response_text = self.clean_player_response(graph_state.get("final_response") or "")
         if not response_text:
             response_text = "局势已按规则结算完毕，请告诉我你接下来的行动。"
-        response_text = ensure_inventory_annotations(response_text, inventory_annotations(initial, state))
+        lib = getattr(self.tool_service, "library", None) if self.tool_service else None
+        if lib is None:
+            from library import Library
+            lib = Library()
+        response_text = ensure_inventory_annotations(
+            response_text,
+            inventory_annotations(initial, state, localize=lib.localize_game_terms),
+        )
+        raw_tool_results = list(graph_state.get("tool_results") or [])
+        response_text = self._ensure_feature_annotations(response_text, raw_tool_results)
         missing_saves: List[str] = []
-        for tr in (graph_state.get("tool_results") or []):
+        for tr in raw_tool_results:
             for ev in ((tr.get("payload") or {}).get("effect_events") or []):
                 if ev.get("type") == "spell_save" and ev.get("summary"):
                     marker = f"*骰点｜{ev['summary']}*"

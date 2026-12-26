@@ -145,3 +145,37 @@ class RecoveryInventoryTests(unittest.TestCase):
         self.assertIn('+2（现有 2）',result['final_response'])
         self.assertNotIn('+99',result['final_response'])
         self.assertEqual(result['final_response'].count('**物品｜'),1)
+
+    def test_finalize_localizes_english_item_names_and_backfills_feature_healing_callout(self):
+        before = self.state.model_copy(deep=True)
+        before.characters[self.hero].inventory.append(InventoryItem(name='Javelin', quantity=6, type='weapon'))
+        after = before.model_copy(deep=True)
+        after.characters[self.hero].inventory[-1].quantity = 5
+        tool_results = [
+            {
+                'tool_name': 'feature.use',
+                'status': 'success',
+                'summary': '沐诗雨 使用特性：圣疗（附赠动作），消耗 5 点 圣疗之手（0 剩余） | 治疗兄长',
+                'payload': {'actor_name': '沐诗雨', 'feature_name_display': '圣疗', 'visibility': 'public'},
+            },
+            {
+                'tool_name': 'target.adjust_hp',
+                'status': 'success',
+                'summary': '沐瑞安 HP +5 -> 7/9 | 圣疗回血',
+                'payload': {'target_name': '沐瑞安', 'amount': 5},
+            },
+        ]
+        raw_text = '沐诗雨施展圣疗稳住伤势，随后反手抽出一支标枪掷向孔隙。\n\n战斗转入下一轮。'
+        result = self.runner._finalize_turn({
+            'game_state': after.model_dump(mode='json'),
+            'initial_game_state': before.model_dump(mode='json'),
+            'tool_results': tool_results,
+            'final_response': raw_text,
+            'turn_status': 'completed',
+        })
+        final_text = result['final_response']
+        self.assertIn('：标枪 -1（现有 5）**', final_text)
+        self.assertNotIn('Javelin', final_text)
+        self.assertIn('**特性｜沐诗雨 使用特性：圣疗（附赠动作），消耗 5 点 圣疗之手（0 剩余） -> 沐瑞安 HP +5 -> 7/9**', final_text)
+        # Verify the localized 标枪 marker attached to paragraph 1 (not stranded after paragraph 2)
+        self.assertTrue(final_text.endswith('战斗转入下一轮。'), final_text)
