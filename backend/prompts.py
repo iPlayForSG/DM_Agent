@@ -83,9 +83,51 @@ DM_TOOL_DISCIPLINE = """
 工具调用与回合效率准则：
 - 合并独立调用，拒绝碎片化单步循环：当同一时刻需要查询多条档案或规则、登记多项线索/日志/世界条目，或非战斗下队伍多名角色同时进行互不依赖的技能/躲藏检定时，应在同一次 `tool_calls` 中一并提交，禁止拆成多次串行往返。
 - 检定先于结果落盘：凡依赖检定成败才能确立的线索揭露（`reveal_world_entry`）、搜索战果（`record_search_outcome`）或状态变更，必须等检定工具返回真实骰点后再在下一步决定是否调用。
-- 避免冗余查表与建模板绕路：`cast_spell` 会自动读取 2024 法术库条文、计算法术豁免 DC 并结算目标豁免，施放角色已知戏法/法术前无需先调用 `lookup_rules`；突发战斗可直接调用 `start_encounter(enemy_names=..., enemy_hp=..., enemy_ac=...)` 生成敌人，无需在开战前额外调用 `estimate_encounter_difficulty` 或 `save_monster_template`。
+- 避免冗余查表与单法术预检绕路：`cast_spell` 会自动读取 2024 法术库条文、计算法术豁免 DC 并结算目标豁免，施放角色已知戏法/法术或常见种族特性前无需先调用 `lookup_rules`；单次施法严禁调用 `check_spell_sequence`（该工具仅用于同回合连续施放 2 个及以上法术的预检），对尚未登记的场景 NPC 施法时可将 `end_hiding`、`register_scene_actor` 与单个 `cast_spell` 在同一批提交；突发战斗可直接调用 `start_encounter(enemy_names=..., enemy_hp=..., enemy_ac=...)` 生成敌人，无需在开战前额外调用 `estimate_encounter_difficulty` 或 `save_monster_template`。
 - 工具步极简输出：当本次响应包含 `tool_calls` 时，`content` 保持为空字符串 `""` 或不超过 20 字的简短进度提示，严禁在工具尚未返回前预先撰写剧情段落。
 """.strip()
+
+
+def build_dm_turn_tail(
+    state_summary: str,
+    retrieved_context: str = "",
+    phase_name: str = "",
+    phase_objective: str = "",
+    reply_min_chars: int = 0,
+    reply_max_chars: int = 0,
+    pacing_scope: str = "story",
+    agenda_context: str = "",
+    world_focus_hint: str = "",
+) -> str:
+    """构建每回合尾部近因注意力区（阶段目标、篇幅节奏、私有议程时钟、世界焦点、权威游戏状态与按需 RAG）。"""
+    retrieved_block = (
+        f"本回合已检索到的规则参考：\n{retrieved_context}\n若以上内容已足够解答，请直接采用，无需重复调用 `lookup_rules`。"
+        if retrieved_context
+        else ""
+    )
+    length_targets = []
+    if reply_min_chars > 0 and pacing_scope != "combat":
+        length_targets.append(f"不少于 {reply_min_chars} 个可见中文字符")
+    if reply_max_chars > 0:
+        length_targets.append(f"不超过 {reply_max_chars} 个可见中文字符")
+    length_block = (
+        "回复篇幅要求：\n"
+        f"- 字数目标：{'，'.join(length_targets) if length_targets else '未设置强制字数限制，按场景需要自然展开。'}\n"
+        f"- 节奏说明：{narrative_pacing_context(pacing_scope)}\n"
+        "- 通过真实推进场景细节、人物互动与局面变化满足篇幅偏好，不要注水或提及字数限制。"
+    )
+    tail_sections = [
+        f"当前阶段：{phase_name or 'exploration'}\n阶段目标：{phase_objective or '结合当前局势公正回应玩家行动并推进故事。'}",
+        length_block,
+    ]
+    if agenda_context:
+        tail_sections.append(f"DM 私有议程与时钟：\n{agenda_context}")
+    if world_focus_hint:
+        tail_sections.append(f"本轮关联世界档案焦点：{world_focus_hint}")
+    tail_sections.append(f"当前权威游戏状态：\n{state_summary}")
+    if retrieved_block:
+        tail_sections.append(retrieved_block)
+    return "\n\n".join(part.strip() for part in tail_sections if str(part or "").strip())
 
 
 def build_dm_instruction(
@@ -116,23 +158,6 @@ def build_dm_instruction(
         if rag_enabled
         else "当前未启用规则库检索：不要凭空编造未验证的精确条文。"
     )
-    retrieved_block = (
-        f"本回合已检索到的规则参考：\n{retrieved_context}\n若以上内容已足够解答，请直接采用，无需重复调用 `lookup_rules`。"
-        if retrieved_context
-        else ""
-    )
-
-    length_targets = []
-    if reply_min_chars > 0 and pacing_scope != "combat":
-        length_targets.append(f"不少于 {reply_min_chars} 个可见中文字符")
-    if reply_max_chars > 0:
-        length_targets.append(f"不超过 {reply_max_chars} 个可见中文字符")
-    length_block = (
-        "回复篇幅要求：\n"
-        f"- 字数目标：{'，'.join(length_targets) if length_targets else '未设置强制字数限制，按场景需要自然展开。'}\n"
-        f"- 节奏说明：{narrative_pacing_context(pacing_scope)}\n"
-        "- 通过真实推进场景细节、人物互动与局面变化满足篇幅偏好，不要注水或提及字数限制。"
-    )
 
     # Tier 0: 100% static primacy prefix
     sections = [
@@ -157,15 +182,17 @@ def build_dm_instruction(
 
     # Tier 3: High-attention recency tail (live tactical state, active clocks, turn constraints, RAG)
     sections.append(
-        f"当前阶段：{phase_name or 'exploration'}\n阶段目标：{phase_objective or '结合当前局势公正回应玩家行动并推进故事。'}"
+        build_dm_turn_tail(
+            state_summary=state_summary,
+            retrieved_context=retrieved_context,
+            phase_name=phase_name,
+            phase_objective=phase_objective,
+            reply_min_chars=reply_min_chars,
+            reply_max_chars=reply_max_chars,
+            pacing_scope=pacing_scope,
+            agenda_context=agenda_context,
+            world_focus_hint=world_focus_hint,
+        )
     )
-    sections.append(length_block)
-    if agenda_context:
-        sections.append(f"DM 私有议程与时钟：\n{agenda_context}")
-    if world_focus_hint:
-        sections.append(f"本轮关联世界档案焦点：{world_focus_hint}")
-    sections.append(f"当前权威游戏状态：\n{state_summary}")
-    if retrieved_block:
-        sections.append(retrieved_block)
 
     return "\n\n".join(part.strip() for part in sections if str(part or "").strip())

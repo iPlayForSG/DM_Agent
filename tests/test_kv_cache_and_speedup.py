@@ -364,6 +364,207 @@ class KvCacheAndSpeedupTests(unittest.TestCase):
         self.assertEqual(len(created), 2)
         self.assertTrue(any(ev.get("type") == "turn.completed" for ev in fg_events))
 
+    def test_tool_message_eliminates_double_payload_and_readonly_live_state_and_double_escaping(self) -> None:
+        state = build_test_state(True)
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+        engine = DMEngine(DummyRAGEngine(), tool_service=service, enable_model=True, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+
+        model = RecordingMessagesModel([
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "r1", "name": "lookup_rules", "args": {"query": "Friends 交友术", "n_results": 2}}],
+            ),
+            AIMessage(content="查明条文后继续行动。"),
+        ])
+        engine._model = model
+        res = engine.run_turn(state, "确认交友术的施法规则。")
+        self.assertEqual(res.turn_status, "completed")
+
+        step2_msgs = model.captured_messages[1]
+        tool_msg = next(m for m in step2_msgs if isinstance(m, ToolMessage))
+        parsed_tool = json.loads(tool_msg.content)
+        # 1) 不再把整个 execution.payload 在顶层与 "payload" 键各重复序列化一遍
+        self.assertNotIn("payload", parsed_tool)
+        # 2) 纯只读查询未改变任何游戏状态，不再冗余附带 live_state
+        self.assertNotIn("live_state", parsed_tool)
+        # 3) transcript 序列化将 ToolMessage.content 解析为原生对象，彻底消除二次 JSON 转义膨胀
+        transcript, _ = CodingAgentCLIChatModel._serialize_transcript_and_tools(step2_msgs, [])
+        tool_entry = next(item for item in transcript if item["role"] == "tool")
+        self.assertIsInstance(tool_entry["content"], dict)
+        self.assertEqual(tool_entry.get("name"), "lookup_rules")
+
+    def test_prep_plus_cast_spell_batches_in_one_step_and_check_spell_sequence_accepts_target_ref(self) -> None:
+        state = build_test_state(True)
+        hero = state.characters[state.active_character_id]
+        hero.class_name = "Warlock"
+        hero.spells.cantrips = ["交友术"]
+        hero.spells.prepared = ["交友术"]
+
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+        engine = DMEngine(DummyRAGEngine(), tool_service=service, enable_model=True, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+        allowed = engine._allowed_tools_for_state(state)
+
+        # check_spell_sequence 同时兼容单数 target_ref 与列表 target_refs
+        seq_res = engine._execute_single_tool(
+            state,
+            "check_spell_sequence",
+            {
+                "caster_ref": hero.name,
+                "casts": [{"spell_name": "交友术", "target_ref": hero.name}],
+            },
+            allowed,
+        )
+        self.assertTrue(seq_res.ok, seq_res.error)
+        self.assertTrue(seq_res.payload.get("valid"))
+
+        # 非战斗下 [end_hiding, register_scene_actor, cast_spell] 在单步内一气呵成，不再把 cast_spell 截断到下一步
+        batch_calls = [
+            {"id": "c1", "name": "end_hiding", "args": {"actor_ref": hero.name, "reason": "主动现身"}},
+            {
+                "id": "c2",
+                "name": "register_scene_actor",
+                "args": {"name": "黑羽剑客", "creature_type": "Monstrosity", "hp_max": 13, "ac": 13},
+            },
+            {
+                "id": "c3",
+                "name": "cast_spell",
+                "args": {"caster_ref": hero.name, "spell_name": "交友术", "target_ref": "黑羽剑客"},
+            },
+        ]
+        selected = engine._select_executable_tool_batch(batch_calls, state=state)
+        self.assertEqual([c["name"] for c in selected], ["end_hiding", "register_scene_actor", "cast_spell"])
+
+    def test_isolated_gemini_home_copies_only_auth_files_and_excludes_global_mcp_and_skills(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as fake_src, tempfile.TemporaryDirectory() as fake_dst:
+            src_root = Path(fake_src)
+            (src_root / "antigravity-cli").mkdir(parents=True)
+            (src_root / "config" / "skills" / "heavy-skill").mkdir(parents=True)
+            (src_root / "oauth_creds.json").write_text("{}", encoding="utf-8")
+            (src_root / "antigravity-cli" / "jetski_state.pbtxt").write_text("ok", encoding="utf-8")
+            (src_root / "config" / "mcp_config.json").write_text('{"mcpServers":{"ida":{}}}', encoding="utf-8")
+            (src_root / "config" / "skills" / "heavy-skill" / "SKILL.md").write_text("heavy", encoding="utf-8")
+
+            with patch.dict(os.environ, {"AGY_SOURCE_GEMINI_DIR": str(src_root)}, clear=False):
+                iso = antigravity_transport._prepare_isolated_gemini_home(Path(fake_dst) / "iso")
+            self.assertIsNotNone(iso)
+            assert iso is not None
+            self.assertTrue((iso / "oauth_creds.json").is_file())
+            self.assertTrue((iso / "antigravity-cli" / "jetski_state.pbtxt").is_file())
+            self.assertFalse((iso / "config" / "mcp_config.json").exists())
+            self.assertFalse((iso / "config" / "skills").exists())
+
+    def test_antigravity_cross_turn_session_reuse_protects_game_slot_from_world_prep_and_rotates_on_rollback(self) -> None:
+        from test_antigravity_transport import AVAILABLE_AGY_MODELS, FakeAcpProcess
+
+        class ScriptedAcpProcess(FakeAcpProcess):
+            def __init__(self, idx: int):
+                self.idx = idx
+                self._sid_counter = 0
+                super().__init__()
+
+            def _handle(self, req: dict) -> None:
+                method = req.get("method")
+                req_id = req.get("id")
+                if method == "session/new":
+                    self._sid_counter += 1
+                    sid = f"sess-p{self.idx}-{self._sid_counter}"
+                    self._active_sid = sid
+                    self._emit({
+                        "id": req_id,
+                        "result": {
+                            "sessionId": sid,
+                            "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]},
+                            "models": {
+                                "currentModelId": "gemini-4-hydrogen-high",
+                                "availableModels": [{"modelId": m, "name": m} for m in AVAILABLE_AGY_MODELS],
+                            },
+                        },
+                    })
+                    return
+                if method == "session/prompt":
+                    sid = req["params"]["sessionId"]
+                    self._emit({
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": '{"content":"阁楼木梯传来轻响。","tool_calls":[]}'},
+                            },
+                        },
+                    })
+                    self._emit({"id": req_id, "result": {"stopReason": "end_turn"}})
+                    return
+                super()._handle(req)
+
+        procs: list[ScriptedAcpProcess] = []
+
+        def spawn_proc(*_args, **_kwargs):
+            p = ScriptedAcpProcess(len(procs))
+            procs.append(p)
+            return p
+
+        state = build_test_state(True)
+        state.game_id = "game-cache-reuse"
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+        engine = DMEngine(
+            DummyRAGEngine(),
+            tool_service=service,
+            model_provider=ANTIGRAVITY_CLI_PROVIDER,
+            model_name="gemini-4-hydrogen",
+            reasoning_effort="high",
+            cli_command="agy",
+            enable_model=True,
+            checkpoint_mode="memory",
+        )
+        self.addCleanup(engine.close)
+
+        with patch("antigravity_transport.subprocess.Popen", side_effect=spawn_proc), patch(
+            "antigravity_transport._stop_process"
+        ), patch("antigravity_transport._cleanup_conversations_async"), patch(
+            "model_backends.resolve_cli_command", return_value="/fake/agy"
+        ):
+            # Turn 1: 在 Slot 0 上开启 sess-p0-1
+            r1 = engine.run_turn(state, "推开旧仓库的侧门。")
+            self.assertEqual(r1.turn_status, "completed")
+            state_after_t1 = r1.game_state
+
+            # 模拟回合间后台 WorldPrep（无 session_context 且 effort=low）-> 自动走 Slot 1，绝不驱逐 Slot 0 的热会话
+            bg_model = CodingAgentCLIChatModel(
+                provider=ANTIGRAVITY_CLI_PROVIDER,
+                command="agy",
+                model_name="gemini-4-hydrogen",
+                reasoning_effort="low",
+                timeout_s=15,
+            )
+            _ = bg_model.invoke([SystemMessage(content="WorldPrep"), HumanMessage(content="prep")])
+            self.assertEqual(len(procs), 2)
+
+            # Turn 2（正常顺延）：复用 Slot 0 的 sess-p0-1，不触发 session/close，仅发送增量回合状态与新行动
+            r2 = engine.run_turn(state_after_t1, "借着月光查看地上的脚印。")
+            self.assertEqual(r2.turn_status, "completed")
+
+            slot0_methods = [req.get("method") for req in procs[0].requests if "method" in req]
+            self.assertEqual(slot0_methods.count("session/new"), 1)
+            self.assertEqual(slot0_methods.count("session/close"), 0)
+            self.assertEqual(slot0_methods.count("session/prompt"), 2)
+            second_prompt_text = [req for req in procs[0].requests if req.get("method") == "session/prompt"][1][
+                "params"
+            ]["prompt"][0]["text"]
+            self.assertIn("NEW_PLAYER_TURN_AUTHORITATIVE_STATE:", second_prompt_text)
+            self.assertIn("NEW_PLAYER_ACTION_JSON:", second_prompt_text)
+
+            # 模拟玩家点击回滚/重试（传入回退后的 state_after_t1 而非 r2.game_state）-> 立即检测到历史分叉并轮换新会话
+            r2_retry = engine.run_turn(state_after_t1, "改从二楼天窗翻入。")
+            self.assertEqual(r2_retry.turn_status, "completed")
+            slot0_methods_after_rollback = [req.get("method") for req in procs[0].requests if "method" in req]
+            self.assertEqual(slot0_methods_after_rollback.count("session/close"), 1)
+            self.assertEqual(slot0_methods_after_rollback.count("session/new"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

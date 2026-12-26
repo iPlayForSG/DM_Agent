@@ -57,7 +57,7 @@ from models import (
     TurnTrace,
 )
 from inventory_narration import ensure_inventory_annotations, inventory_annotations
-from prompts import build_dm_instruction
+from prompts import build_dm_instruction, build_dm_turn_tail
 from roll_capture import capture_rolls, settle_rolls, tool_roll_context
 from storage import GAME_DIR
 from token_usage import TokenUsageCapture, capture_token_usage, merge_token_usage, record_model_usage
@@ -93,6 +93,7 @@ class DMTurnState(TypedDict, total=False):
     messages: Annotated[List[BaseMessage], add_messages]
     phase: str
     instruction: str
+    session_context: Dict[str, Any]
     allowed_tools: List[str]
     combat_flow: Dict[str, Any]
     rag_context: str
@@ -438,6 +439,88 @@ class DMEngine:
             instruction = instruction + "\n\n" + combat_guidance(state, flow_obj, initial_state_dict)
         return phase, instruction, allowed
 
+    def _build_session_context(
+        self,
+        state: GameState,
+        user_input: str,
+        *,
+        rag_context: str = "",
+        combat_flow: Optional[Dict[str, Any]] = None,
+        initial_state_dict: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        base_state = GameState.model_validate(initial_state_dict) if isinstance(initial_state_dict, dict) else state
+        visible = [
+            (str(m.role or ""), str(m.content or ""))
+            for m in (base_state.chat_history or [])
+            if m.kind != "tool_result"
+        ]
+        curr_sig = hashlib.sha256(
+            json.dumps(visible, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:16]
+        has_prev_pair = len(visible) >= 2 and visible[-2][0] == "user" and visible[-1][0] == "assistant"
+        prev_sig = (
+            hashlib.sha256(
+                json.dumps(visible[:-2], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()[:16]
+            if has_prev_pair
+            else ""
+        )
+        phase = ToolCatalog.effective_phase(state)
+        allowed = self._allowed_tools_for_state(state)
+        logic = GameLogic(state)
+        raw_summary = logic.get_state_summary()
+        state_summary = (
+            raw_summary
+            if len(raw_summary) <= PROMPT_CONTEXT_MAX_CHARS
+            else (
+                raw_summary[: PROMPT_CONTEXT_MAX_CHARS // 2 - 4]
+                + "\n...\n"
+                + raw_summary[-(PROMPT_CONTEXT_MAX_CHARS // 2 - 4) :]
+            )
+        )
+        visible_count = len([m for m in (state.chat_history or []) if m.kind != "tool_result"])
+        anchored_cutoff = compute_anchored_history_start(visible_count)
+        chronicle = compile_campaign_chronicle(
+            state,
+            max_chars=PROMPT_CONTEXT_MAX_CHARS,
+            recent_chat_window=12,
+            anchored_cutoff=anchored_cutoff,
+        )
+        clipped_rag = self._clip_head(str(rag_context or ""), PROMPT_CONTEXT_MAX_CHARS)
+        can_advance_clock = "advance_world_clock" in allowed
+        can_record_world = "record_world_entry" in allowed
+        world_ctx = state.world.context(user_input, max_chars=2400, separate_active_clocks=True)
+        focus_ids = state.world.focus_ids(user_input)
+        world_focus_hint = "、".join(focus_ids) if focus_ids else ""
+        agenda_ctx = agenda_context(state, can_advance=can_advance_clock, can_record=can_record_world)
+        flow_obj = combat_flow or initial_flow(state)
+        scope = narrative_scope(state, flow_obj, initial_state_dict)
+        turn_tail = build_dm_turn_tail(
+            state_summary=state_summary,
+            retrieved_context=clipped_rag,
+            phase_name=phase,
+            phase_objective=ToolCatalog.phase_objective(phase),
+            reply_min_chars=int(state.campaign.reply_min_chars or 0),
+            reply_max_chars=int(state.campaign.reply_max_chars or 0),
+            pacing_scope=scope,
+            agenda_context=agenda_ctx,
+            world_focus_hint=world_focus_hint,
+        )
+        if flow_obj.get("combat") or (state.encounter and state.encounter.active):
+            turn_tail = turn_tail + "\n\n" + combat_guidance(state, flow_obj, initial_state_dict)
+        return {
+            "game_id": str(base_state.game_id or base_state.title or "default-game"),
+            "curr_history_sig": curr_sig,
+            "has_prev_pair": has_prev_pair,
+            "prev_history_sig": prev_sig,
+            "prev_user_input": visible[-2][1] if has_prev_pair else "",
+            "prev_assistant_reply": visible[-1][1] if has_prev_pair else "",
+            "curr_user_input": str(user_input or ""),
+            "chronicle": chronicle,
+            "world_context": world_ctx,
+            "turn_tail": turn_tail,
+        }
+
     @staticmethod
     def _clip_tail(text: str, limit: int = PROMPT_CONTEXT_MAX_CHARS) -> str:
         raw = str(text or "")
@@ -570,6 +653,10 @@ class DMEngine:
                     if name not in PRE_CHECK_PREP_TOOLS:
                         only_prep_so_far = False
                     continue
+                # 允许非战斗场景下“end_hiding / register_scene_actor 等前置准备 -> 单个 cast_spell”同批一次性结算，施法后立即停下供 DM 查看豁免/效果
+                if not in_combat and only_prep_so_far and check_count == 0 and name == "cast_spell":
+                    selected.append(tc)
+                    break
                 # 允许非战斗场景下“set_scene / advance_time 等前置准备 -> 1~3 个队伍同步技能/潜行检定”一并执行，检定后立即停下看点数
                 if not in_combat and only_prep_so_far and name in SIMULTANEOUS_CHECK_TOOLS and check_count < MAX_SIMULTANEOUS_CHECKS:
                     args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
@@ -701,6 +788,13 @@ class DMEngine:
             combat_flow=flow,
             initial_state_dict=graph_state.get("initial_game_state"),
         )
+        session_context = self._build_session_context(
+            state,
+            user_input,
+            rag_context=rag_context,
+            combat_flow=flow,
+            initial_state_dict=graph_state.get("initial_game_state"),
+        )
         trace = NodeTrace(
             node_name="prepare_turn",
             status="completed",
@@ -715,6 +809,7 @@ class DMEngine:
             "world_prep_token_usage": world_prep_token_usage,
             "phase": phase,
             "instruction": instruction,
+            "session_context": session_context,
             "allowed_tools": allowed,
             "combat_flow": flow,
             "rag_context": rag_context,
@@ -813,8 +908,16 @@ class DMEngine:
         if cached_instruction and current_phase == graph_state.get("phase"):
             phase = current_phase
             instruction = cached_instruction
+            session_context = dict(graph_state.get("session_context") or {})
         else:
             phase, instruction, allowed = self._build_instruction_for_state(
+                state,
+                user_input,
+                rag_context=str(graph_state.get("rag_context") or ""),
+                combat_flow=graph_state.get("combat_flow"),
+                initial_state_dict=graph_state.get("initial_game_state"),
+            )
+            session_context = self._build_session_context(
                 state,
                 user_input,
                 rag_context=str(graph_state.get("rag_context") or ""),
@@ -831,7 +934,10 @@ class DMEngine:
         bound = model.bind_tools(structured_tools) if hasattr(model, "bind_tools") and structured_tools else model
         if hasattr(bound, "bind"):
             try:
-                bound = bound.bind(timeout=remaining_turn_seconds(self.cli_timeout_s))
+                bind_kwargs: Dict[str, Any] = {"timeout": remaining_turn_seconds(self.cli_timeout_s)}
+                if isinstance(model, CodingAgentCLIChatModel) and session_context:
+                    bind_kwargs["session_context"] = session_context
+                bound = bound.bind(**bind_kwargs)
             except Exception:
                 pass
 
@@ -903,6 +1009,7 @@ class DMEngine:
         return {
             "phase": phase,
             "instruction": instruction,
+            "session_context": session_context,
             "allowed_tools": allowed,
             "messages": [ai_msg],
             "final_response": _extract_text(ai_msg.content) if not tool_calls else graph_state.get("final_response", ""),
@@ -1029,6 +1136,7 @@ class DMEngine:
         consecutive_errors = int(graph_state.get("consecutive_tool_errors") or 0)
         tool_messages: List[ToolMessage] = []
         last_error_text = ""
+        batch_changed_state = False
 
         with decision_context(graph_decision), replay_pending_rolls(replay_draws):
             for idx, call_item in enumerate(pending_calls):
@@ -1039,7 +1147,7 @@ class DMEngine:
                 if consecutive_errors >= 3:
                     tool_messages.append(
                         ToolMessage(
-                            content=json.dumps({"ok": False, "error": "前序工具连续失败，已中止本批后续调用。"}, ensure_ascii=False),
+                            content=json.dumps({"ok": False, "error": "前序工具连续失败，已中止本批后续调用。"}, ensure_ascii=False, separators=(",", ":")),
                             tool_call_id=cur_id,
                             name=cur_name,
                         )
@@ -1052,6 +1160,8 @@ class DMEngine:
 
                 if execution.ok:
                     consecutive_errors = 0
+                    if execution.state_patch or before_state != state:
+                        batch_changed_state = True
                     combat_flow = update_combat_flow(before_state, state, combat_flow, cur_name)
                     if execution.tool_result is not None:
                         tr_dict = execution.tool_result.model_dump(mode="json")
@@ -1072,8 +1182,20 @@ class DMEngine:
                         state_delta = merge_patch(state_delta, execution.state_patch)
                     payload_out: Dict[str, Any] = {"ok": True}
                     if execution.payload:
-                        payload_out.update(execution.payload)
-                        payload_out["payload"] = execution.payload
+                        if cur_name == "lookup_rules" and isinstance(execution.payload.get("snippets"), list):
+                            payload_out.update({
+                                k: v for k, v in execution.payload.items() if k != "snippets"
+                            })
+                            payload_out["snippets"] = [
+                                {
+                                    k: s[k]
+                                    for k in ("source", "heading", "content")
+                                    if isinstance(s, dict) and s.get(k)
+                                }
+                                for s in execution.payload["snippets"]
+                            ]
+                        else:
+                            payload_out.update(execution.payload)
                     if execution.tool_result is not None:
                         payload_out["summary"] = execution.tool_result.summary
                 else:
@@ -1083,15 +1205,16 @@ class DMEngine:
                     if execution.payload:
                         payload_out["detail"] = execution.payload
 
-                if idx == len(pending_calls) - 1 and consecutive_errors < 3:
+                in_active_combat = bool(combat_flow.get("combat") or (state.encounter and state.encounter.active))
+                if idx == len(pending_calls) - 1 and consecutive_errors < 3 and (batch_changed_state or in_active_combat):
                     live_sync = GameLogic(state).get_live_tactical_delta()
-                    if combat_flow.get("combat") or (state.encounter and state.encounter.active):
+                    if in_active_combat:
                         live_sync += "\n" + combat_guidance(state, combat_flow, graph_state.get("initial_game_state"))
                     payload_out["live_state"] = live_sync
 
                 tool_messages.append(
                     ToolMessage(
-                        content=json.dumps(payload_out, ensure_ascii=False, default=str),
+                        content=json.dumps(payload_out, ensure_ascii=False, separators=(",", ":"), default=str),
                         tool_call_id=cur_id,
                         name=cur_name,
                     )

@@ -7,7 +7,9 @@ from collections import deque
 import json
 import logging
 import os
+from pathlib import Path
 import queue
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -21,6 +23,8 @@ logger = logging.getLogger(__name__)
 _SESSION_POOL_LOCK = threading.Lock()
 _WARM_SESSIONS: dict[str, List["_WarmAntigravitySession"]] = {}
 _MAX_WARM_SESSIONS_PER_KEY = 2
+_MAX_REUSED_TURNS_PER_SESSION = 6
+_MAX_REUSED_STEPS_PER_SESSION = 20
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")
 _TRANSIENT_MARKERS = (
@@ -54,13 +58,48 @@ def _sanitized_agy_env() -> dict[str, str]:
     return env
 
 
-def acp_server_command(executable: str) -> list[str]:
-    return [
+def _prepare_isolated_gemini_home(target_dir: Path) -> Optional[Path]:
+    """构建仅含 Google AI Plan 登录凭据、剔除全局重型 MCP 与第三方 Skills 的纯净 gemini-dir，每步可削减 5k+ 无关工具 Token。"""
+    if os.getenv("AGY_ISOLATE_GEMINI_DIR", "1").strip().lower() in {"0", "false", "no"}:
+        return None
+    raw_source = os.getenv("AGY_SOURCE_GEMINI_DIR", "").strip()
+    source_dir = Path(raw_source) if raw_source else (Path.home() / ".gemini")
+    if not source_dir.is_dir():
+        return None
+    try:
+        iso_appdata = target_dir / "antigravity-cli"
+        iso_appdata.mkdir(parents=True, exist_ok=True)
+        (target_dir / "config").mkdir(parents=True, exist_ok=True)
+        copied_auth = False
+        for fname in ("oauth_creds.json", "google_accounts.json", "installation_id", "state.json"):
+            src = source_dir / fname
+            if src.is_file():
+                shutil.copy2(src, target_dir / fname)
+                if fname == "oauth_creds.json":
+                    copied_auth = True
+        source_appdata = source_dir / "antigravity-cli"
+        for fname in ("jetski_state.pbtxt", "installation_id"):
+            src = source_appdata / fname
+            if src.is_file():
+                shutil.copy2(src, iso_appdata / fname)
+                if fname == "jetski_state.pbtxt":
+                    copied_auth = True
+        return target_dir if copied_auth else None
+    except Exception:
+        return None
+
+
+def acp_server_command(executable: str, *, gemini_dir: Optional[str] = None) -> list[str]:
+    cmd = [
         executable,
         "acp",
         "--include-default-customizations=false",
+        "--disable-telemetry",
         "--sandbox",
     ]
+    if gemini_dir:
+        cmd.append(f"--gemini-dir={gemini_dir}")
+    return cmd
 
 
 def resolve_acp_model_id(
@@ -125,15 +164,26 @@ def resolve_acp_model_id(
     return raw_model
 
 
-def _cleanup_conversations_async(executable: str, session_ids: List[str], env: dict[str, str]) -> None:
+def _cleanup_conversations_async(
+    executable: str,
+    session_ids: List[str],
+    env: dict[str, str],
+    gemini_dir: Optional[str] = None,
+) -> None:
     ids = [sid for sid in session_ids if sid]
     if not ids:
         return
 
     def _run_clean() -> None:
+        if gemini_dir and not os.path.isdir(gemini_dir):
+            return
         try:
+            cmd = [executable]
+            if gemini_dir:
+                cmd.append(f"--gemini-dir={gemini_dir}")
+            cmd.extend(["conversations", "clean", "-y", *ids])
             subprocess.run(
-                [executable, "conversations", "clean", "-y", *ids],
+                cmd,
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -177,12 +227,24 @@ class _WarmAntigravitySession:
         self._active_sent_non_sys: List[str] = []
         self._active_sent_count: int = 0
         self._active_prompt_steps: int = 0
+        self._active_turn_count: int = 0
+        self._active_game_id: str = ""
+        self._active_pre_turn_history_sig: str = ""
+        self._active_turn_user_input: str = ""
+        self._active_last_assistant_text: str = ""
+        self._active_last_chronicle: str = ""
+        self._active_last_world_context: str = ""
         self._temp_dir = tempfile.TemporaryDirectory(prefix="dm-agent-agy-daemon-")
-        self.directory = self._temp_dir.name
+        base_temp = Path(self._temp_dir.name)
+        workspace_dir = base_temp / "workspace"
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+        self.directory = str(workspace_dir)
+        iso_home = _prepare_isolated_gemini_home(base_temp / "gemini_home")
+        self.isolated_gemini_dir: Optional[str] = str(iso_home) if iso_home is not None else None
         self.messages: queue.Queue = queue.Queue()
         self.errors: deque[str] = deque(maxlen=8)
         self.process = subprocess.Popen(
-            acp_server_command(executable),
+            acp_server_command(executable, gemini_dir=self.isolated_gemini_dir),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -344,7 +406,12 @@ class _WarmAntigravitySession:
             return
         batch = list(self._ephemeral_session_ids)
         self._ephemeral_session_ids.clear()
-        _cleanup_conversations_async(self.executable, batch, self.env)
+        _cleanup_conversations_async(
+            self.executable,
+            batch,
+            self.env,
+            gemini_dir=self.isolated_gemini_dir,
+        )
 
     def _reset_active_conversation_tracking(self) -> None:
         self._active_session_id = ""
@@ -353,6 +420,13 @@ class _WarmAntigravitySession:
         self._active_sent_non_sys = []
         self._active_sent_count = 0
         self._active_prompt_steps = 0
+        self._active_turn_count = 0
+        self._active_game_id = ""
+        self._active_pre_turn_history_sig = ""
+        self._active_turn_user_input = ""
+        self._active_last_assistant_text = ""
+        self._active_last_chronicle = ""
+        self._active_last_world_context = ""
 
     def _close_session_id(self, session_id: str) -> bool:
         if not session_id:
@@ -435,36 +509,84 @@ class _WarmAntigravitySession:
         transcript: List[Dict[str, Any]] = []
         serialized_non_sys: List[str] = []
         next_tools_json = ""
+        session_ctx: Optional[Dict[str, Any]] = None
         if isinstance(turn_envelope, dict) and isinstance(turn_envelope.get("transcript"), list):
             transcript = list(turn_envelope["transcript"])
             next_tools_json = str(turn_envelope.get("tools_json") or "")
+            if isinstance(turn_envelope.get("session_context"), dict):
+                session_ctx = dict(turn_envelope["session_context"])
             if len(transcript) >= 2:
                 serialized_non_sys = [
                     json.dumps(item, ensure_ascii=False, separators=(",", ":"), default=str)
                     for item in transcript[1:]
                 ]
 
-        can_reuse_open_session = (
+        can_reuse_intra_turn = (
             bool(self._active_session_id)
-            and self._active_prompt_steps < 16
+            and self._active_prompt_steps < _MAX_REUSED_STEPS_PER_SESSION
             and requested_model_key == self._active_model_key
             and len(transcript) > self._active_sent_count >= 2
             and len(serialized_non_sys) > len(self._active_sent_non_sys) >= 1
             and serialized_non_sys[: len(self._active_sent_non_sys)] == self._active_sent_non_sys
         )
 
+        can_reuse_cross_turn = (
+            not can_reuse_intra_turn
+            and bool(self._active_session_id)
+            and self._active_turn_count < _MAX_REUSED_TURNS_PER_SESSION
+            and self._active_prompt_steps < (_MAX_REUSED_STEPS_PER_SESSION - 2)
+            and requested_model_key == self._active_model_key
+            and len(transcript) == 2
+            and isinstance(session_ctx, dict)
+            and bool(self._active_game_id)
+            and str(session_ctx.get("game_id") or "") == self._active_game_id
+            and bool(session_ctx.get("has_prev_pair"))
+            and str(session_ctx.get("prev_history_sig") or "") == self._active_pre_turn_history_sig
+            and str(session_ctx.get("prev_user_input") or "") == self._active_turn_user_input
+        )
+
         try:
-            if can_reuse_open_session:
+            if can_reuse_intra_turn:
                 session_id = self._active_session_id
-                delta_entries = transcript[self._active_sent_count :]
+                raw_delta = transcript[self._active_sent_count :]
+                # 模型自身的上一条 AIMessage 已在同会话上下文中，仅回传实际执行的 ToolMessage / 系统追问增量，避免重复传输大体积工具入参
+                compact_delta = [entry for entry in raw_delta if entry.get("role") != "ai"] or raw_delta
                 tools_changed = bool(next_tools_json and next_tools_json != self._active_tools_json)
                 effective_prompt = (
                     (f"UPDATED_AVAILABLE_TOOLS_JSON:\n{next_tools_json}\n\n" if tools_changed else "")
                     + "INCREMENTAL_CONVERSATION_APPEND_JSON:\n"
-                    + json.dumps(delta_entries, ensure_ascii=False, separators=(",", ":"), default=str)
-                    + "\n\nContinue adjudicating this D&D 5e 2024 turn from the newly appended tool call(s) and tool result(s) above. "
+                    + json.dumps(compact_delta, ensure_ascii=False, separators=(",", ":"), default=str)
+                    + "\n\nContinue adjudicating this D&D 5e 2024 turn from the newly executed tool result(s) above "
+                    "(only the tool_call_id(s) returned above were executed in this batch; invoke any remaining needed tools if applicable). "
                     "Obey all prior system rules and return raw JSON only matching REQUIRED_JSON_SCHEMA without markdown fences."
                 )
+            elif can_reuse_cross_turn and session_ctx is not None:
+                session_id = self._active_session_id
+                tools_changed = bool(next_tools_json and next_tools_json != self._active_tools_json)
+                next_chronicle = str(session_ctx.get("chronicle") or "")
+                next_world = str(session_ctx.get("world_context") or "")
+                turn_tail = str(session_ctx.get("turn_tail") or "")
+                committed_prev_reply = str(session_ctx.get("prev_assistant_reply") or "")
+                parts: List[str] = []
+                if tools_changed:
+                    parts.append(f"UPDATED_AVAILABLE_TOOLS_JSON:\n{next_tools_json}")
+                if next_chronicle and next_chronicle != self._active_last_chronicle:
+                    parts.append(f"UPDATED_CAMPAIGN_CHRONICLE:\n{next_chronicle}")
+                if next_world and next_world != self._active_last_world_context:
+                    parts.append(f"UPDATED_WORLD_ARCHIVE:\n{next_world}")
+                if committed_prev_reply and committed_prev_reply != self._active_last_assistant_text:
+                    parts.append(f"COMMITTED_PREVIOUS_TURN_FINAL_TEXT:\n{committed_prev_reply}")
+                if turn_tail:
+                    parts.append(f"NEW_PLAYER_TURN_AUTHORITATIVE_STATE:\n{turn_tail}")
+                parts.append(
+                    "NEW_PLAYER_ACTION_JSON:\n"
+                    + json.dumps(transcript[1], ensure_ascii=False, separators=(",", ":"), default=str)
+                )
+                parts.append(
+                    "Start adjudicating this new player turn in D&D 5e 2024 using the updated authoritative state above and all prior system rules. "
+                    "Return raw JSON only matching REQUIRED_JSON_SCHEMA without markdown fences."
+                )
+                effective_prompt = "\n\n".join(parts)
             else:
                 if self._active_session_id:
                     if not self._close_active_conversation():
@@ -546,9 +668,32 @@ class _WarmAntigravitySession:
                         self._active_tools_json = next_tools_json
                         self._active_sent_non_sys = serialized_non_sys
                         self._active_sent_count = len(transcript)
-                        self._active_prompt_steps = (
-                            (self._active_prompt_steps + 1) if can_reuse_open_session else 1
-                        )
+                        reused_any = can_reuse_intra_turn or can_reuse_cross_turn
+                        self._active_prompt_steps = (self._active_prompt_steps + 1) if reused_any else 1
+                        if can_reuse_intra_turn:
+                            self._active_turn_count = max(1, self._active_turn_count)
+                        elif can_reuse_cross_turn:
+                            self._active_turn_count += 1
+                        else:
+                            self._active_turn_count = 1
+                        try:
+                            parsed_out = json.loads(full_text)
+                            if isinstance(parsed_out, dict) and not parsed_out.get("tool_calls"):
+                                self._active_last_assistant_text = str(parsed_out.get("content") or "").strip()
+                        except Exception:
+                            pass
+                        if isinstance(session_ctx, dict) and session_ctx.get("game_id"):
+                            self._active_game_id = str(session_ctx.get("game_id") or "")
+                            self._active_pre_turn_history_sig = str(session_ctx.get("curr_history_sig") or "")
+                            self._active_turn_user_input = str(session_ctx.get("curr_user_input") or "")
+                            self._active_last_chronicle = str(session_ctx.get("chronicle") or "")
+                            self._active_last_world_context = str(session_ctx.get("world_context") or "")
+                        elif not can_reuse_intra_turn:
+                            self._active_game_id = ""
+                            self._active_pre_turn_history_sig = ""
+                            self._active_turn_user_input = ""
+                            self._active_last_chronicle = ""
+                            self._active_last_world_context = ""
                     break
 
                 if value.get("method") != "session/update":
@@ -641,10 +786,21 @@ def stream_antigravity_events(
             dead_sessions = [item for item in bucket if not item.is_alive()]
             for dead in dead_sessions:
                 bucket.remove(dead)
-            # 优先匹配正在承载当前多步回合增量上下文的会话槽，确保 90%+ 同会话 KV Cache 命中
-            if isinstance(turn_envelope, dict) and isinstance(turn_envelope.get("transcript"), list) and len(turn_envelope["transcript"]) > 2:
+            # 1) 优先匹配正在承载当前多步回合增量上下文的会话槽
+            env_transcript = (
+                turn_envelope.get("transcript")
+                if isinstance(turn_envelope, dict) and isinstance(turn_envelope.get("transcript"), list)
+                else None
+            )
+            env_session_ctx = (
+                turn_envelope.get("session_context")
+                if isinstance(turn_envelope, dict) and isinstance(turn_envelope.get("session_context"), dict)
+                else None
+            )
+            env_game_id = str((env_session_ctx or {}).get("game_id") or "")
+            if env_transcript and len(env_transcript) > 2:
                 first_non_sys = json.dumps(
-                    turn_envelope["transcript"][1], ensure_ascii=False, separators=(",", ":"), default=str
+                    env_transcript[1], ensure_ascii=False, separators=(",", ":"), default=str
                 )
                 for candidate in bucket:
                     if (
@@ -657,9 +813,22 @@ def stream_antigravity_events(
                         acquired = True
                         reused = True
                         break
+            # 2) 其次匹配同一存档（game_id）跨回合热会话，保留已预热的云端 TPU 副本 KV Cache
+            if session is None and env_game_id:
+                for candidate in bucket:
+                    if (
+                        candidate._active_session_id
+                        and candidate._active_game_id == env_game_id
+                        and candidate.lock.acquire(blocking=False)
+                    ):
+                        session = candidate
+                        acquired = True
+                        reused = True
+                        break
+            # 3) 对于无 game_id 的后台任务（如 WorldPrep）或新存档，优先使用未绑定特定存档跨回合热会话的槽位或扩容第 2 槽位，避免驱逐前台热存档会话
             if session is None:
                 for candidate in bucket:
-                    if candidate.lock.acquire(blocking=False):
+                    if not candidate._active_game_id and candidate.lock.acquire(blocking=False):
                         session = candidate
                         acquired = True
                         reused = True
@@ -669,6 +838,13 @@ def stream_antigravity_events(
                 session.lock.acquire()
                 acquired = True
                 bucket.append(session)
+            if session is None:
+                for candidate in bucket:
+                    if candidate.lock.acquire(blocking=False):
+                        session = candidate
+                        acquired = True
+                        reused = True
+                        break
         for dead in dead_sessions:
             dead.close()
 

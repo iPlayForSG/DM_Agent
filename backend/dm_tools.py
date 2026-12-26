@@ -150,7 +150,9 @@ class RegisterSceneActorArgs(BaseModel):
 
 class CheckSpellSequenceArgs(BaseModel):
     caster_ref: str
-    casts: List[Dict[str, Any]]
+    casts: List[Dict[str, Any]] = Field(
+        description="连续施法列表（每项含 spell_name、可选 slot_level、target_ref 或 target_refs）；施放单个法术请勿调用此工具，直接调用 cast_spell。"
+    )
     preserve_effects: bool = Field(default=True)
 
 
@@ -453,7 +455,11 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     "search_hidden": ToolSpec("search_hidden", "按 2024 规则搜索或被动察觉躲藏中的目标。", SearchHiddenArgs),
     "end_hiding": ToolSpec("end_hiding", "结束角色的躲藏状态。", EndHidingArgs),
     "register_scene_actor": ToolSpec("register_scene_actor", "将已出场的非队伍 NPC 登记为可被法术/检定选中的场景单位。", RegisterSceneActorArgs),
-    "check_spell_sequence": ToolSpec("check_spell_sequence", "预检多法术连续施放的专注与规则兼容性。", CheckSpellSequenceArgs),
+    "check_spell_sequence": ToolSpec(
+        "check_spell_sequence",
+        "仅用于同一回合连续施放 2 个及以上法术时的动作经济与专注兼容性预检；施放单个法术请勿调用此工具，直接调用 cast_spell（对尚未登记的场景 NPC 施法前请先 register_scene_actor）。",
+        CheckSpellSequenceArgs,
+    ),
     "report_rule_conflict": ToolSpec("report_rule_conflict", "当玩家意图与 D&D 规则冲突时中止本回合写入并向玩家清晰说明。", ReportRuleConflictArgs),
     "request_player_choice": ToolSpec("request_player_choice", "在真正未决的关键分岔处暂停回合并请求玩家选择。", RequestPlayerChoiceArgs),
     "start_encounter": ToolSpec("start_encounter", "开始战斗遭遇、生成敌人并按 2024 规则掷先攻。", StartEncounterArgs),

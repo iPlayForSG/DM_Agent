@@ -432,7 +432,12 @@ class CodingAgentCLIChatModel(BaseChatModel):
 
         tools = list(kwargs.get("tools") or [])
         prompt = self._build_prompt(messages, tools, kwargs.get("tool_choice"))
-        turn_envelope = self._build_turn_envelope(messages, tools, kwargs.get("tool_choice"))
+        turn_envelope = self._build_turn_envelope(
+            messages,
+            tools,
+            kwargs.get("tool_choice"),
+            session_context=kwargs.get("session_context"),
+        )
         final_agent_text = ""
         streamed_structured_text = ""
         streamed_content = ""
@@ -866,10 +871,23 @@ class CodingAgentCLIChatModel(BaseChatModel):
     ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         transcript = []
         for message in messages:
+            role = getattr(message, "type", message.__class__.__name__)
+            raw_content: Any = getattr(message, "content", "")
+            # 避免 ToolMessage JSON 字符串在外层 transcript JSON 序列化时发生二次引号/换行转义膨胀（\" 与 \\n）
+            if role == "tool" and isinstance(raw_content, str):
+                stripped_content = raw_content.strip()
+                if stripped_content.startswith("{") and stripped_content.endswith("}"):
+                    try:
+                        raw_content = json.loads(stripped_content)
+                    except ValueError:
+                        pass
             entry: Dict[str, Any] = {
-                "role": getattr(message, "type", message.__class__.__name__),
-                "content": getattr(message, "content", ""),
+                "role": role,
+                "content": raw_content,
             }
+            tool_name = getattr(message, "name", "")
+            if role == "tool" and tool_name:
+                entry["name"] = tool_name
             message_tool_calls = getattr(message, "tool_calls", None)
             if message_tool_calls:
                 entry["tool_calls"] = message_tool_calls
@@ -891,13 +909,18 @@ class CodingAgentCLIChatModel(BaseChatModel):
         messages: Sequence[BaseMessage],
         tools: List[Dict[str, Any]],
         tool_choice: Any,
+        *,
+        session_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         transcript, flat_tools = cls._serialize_transcript_and_tools(messages, tools)
-        return {
+        envelope: Dict[str, Any] = {
             "transcript": transcript,
             "tools_json": json.dumps(flat_tools, ensure_ascii=False, separators=(",", ":"), default=str),
             "tool_choice": tool_choice,
         }
+        if isinstance(session_context, dict) and session_context:
+            envelope["session_context"] = dict(session_context)
+        return envelope
 
     @classmethod
     def _build_prompt(cls, messages: Sequence[BaseMessage], tools: List[Dict[str, Any]], tool_choice: Any) -> str:

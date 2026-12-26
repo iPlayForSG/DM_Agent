@@ -26,7 +26,11 @@ def check_spell_sequence(state, rules, caster_ref, casts, preserve_effects=True)
         rule = rule_for(details)
         if not rule and not rules.get_spell_attack_profile(caster, validation["spell_name"], slot):
             raise RulesUnavailable(f"{validation['spell_name']}尚缺可执行规则资料")
-        targets = validate_targets(logic, caster, cast.get("target_refs") or [], slot, rule) if rule else []
+        raw_targets = list(cast.get("target_refs") or [])
+        single_target = str(cast.get("target_ref") or "").strip()
+        if single_target and single_target not in raw_targets:
+            raw_targets.insert(0, single_target)
+        targets = validate_targets(logic, caster, raw_targets, slot, rule) if rule else []
         cost = rules.spell_action_cost(details)
         if work.encounter and work.encounter.active:
             logic.require_actor_slot_available(caster.character_id, cost, "cast_spell")
