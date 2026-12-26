@@ -1337,6 +1337,34 @@ class GameLogic:
             return {'character': character, 'item': item, 'patch': result['patch']}
 
         normalized_source = self.resolve_display_label(source) if source else ""
+        from item_effects import lookup_item_rules
+        from rules_catalog import RuleCatalog
+        from starter_shop import get_shop_item_by_name
+
+        pack_lookup_name = rules_name.strip() if rules_name else normalized_name
+        unpacked_items = RuleCatalog().unpack_equipment_pack_into_character(
+            character,
+            pack_lookup_name,
+            quantity=max(1, quantity),
+            source=normalized_source,
+        )
+        if unpacked_items:
+            pack_meta = get_shop_item_by_name(pack_lookup_name) or {"name": normalized_name}
+            patch = {
+                "characters": {
+                    character.character_id: {
+                        "inventory": [entry.model_dump(mode="json") for entry in character.inventory]
+                    }
+                }
+            }
+            return {
+                "character": character,
+                "item": unpacked_items[0],
+                "pack_name": pack_meta["name"],
+                "unpacked_items": unpacked_items,
+                "patch": self._route_actor_patch(patch),
+            }
+
         existing = next((entry for entry in character.inventory if entry.name == normalized_name), None)
         previous = existing
         if existing:
@@ -1380,8 +1408,6 @@ class GameLogic:
             )
 
         # 先在副本上验证与补全，再发布库存；资料错误不能留下半次拾取。
-        from item_effects import lookup_item_rules
-        from rules_catalog import RuleCatalog
         for field, value in {"rules_name": rules_name, "healing_expression": healing_expression,
                              "effect_description": effect_description, "spell_name": spell_name}.items():
             if value:
@@ -1417,6 +1443,59 @@ class GameLogic:
         }
         return {"character": character, "item": item, "patch": self._route_actor_patch(patch)}
 
+    def find_inventory_item(
+        self,
+        character: Optional[Character],
+        item_name: str,
+        *,
+        require_positive_quantity: bool = False,
+    ) -> Optional[InventoryItem]:
+        if not character:
+            return None
+        normalized = str(item_name or "").strip()
+        if not normalized:
+            return None
+
+        from item_effects import lookup_item_rules
+
+        target_key = normalized.casefold().replace("’", "'")
+        target_def = lookup_item_rules(normalized) or {}
+        canonical_target = str(target_def.get("name") or "").strip().casefold().replace("’", "'")
+
+        def _matches(entry: InventoryItem) -> bool:
+            raw_name = str(entry.name or "").strip()
+            raw_rules = str(entry.rules_name or "").strip()
+            candidates = {
+                raw_name.casefold().replace("’", "'"),
+                raw_rules.casefold().replace("’", "'"),
+                str(self._library.localize_game_terms(raw_name) or "").strip().casefold().replace("’", "'"),
+                str(self._library.localize_game_terms(raw_rules) or "").strip().casefold().replace("’", "'") if raw_rules else "",
+            }
+            if canonical_target:
+                entry_def = lookup_item_rules(raw_rules or raw_name) or {}
+                entry_canonical = str(entry_def.get("name") or "").strip().casefold().replace("’", "'")
+                if entry_canonical:
+                    candidates.add(entry_canonical)
+            candidates.discard("")
+            return target_key in candidates or (bool(canonical_target) and canonical_target in candidates)
+
+        exact_positive = next(
+            (entry for entry in character.inventory if int(entry.quantity or 0) > 0 and entry.name == normalized),
+            None,
+        )
+        if exact_positive is not None:
+            return exact_positive
+        alias_positive = next(
+            (entry for entry in character.inventory if int(entry.quantity or 0) > 0 and _matches(entry)),
+            None,
+        )
+        if alias_positive is not None or require_positive_quantity:
+            return alias_positive
+        return next(
+            (entry for entry in character.inventory if entry.name == normalized or _matches(entry)),
+            None,
+        )
+
     def use_inventory_item(
         self,
         user_ref: str,
@@ -1435,7 +1514,7 @@ class GameLogic:
         if not normalized_name:
             raise ValueError("Item name is required")
 
-        item = next((entry for entry in user.inventory if entry.name == normalized_name), None)
+        item = self.find_inventory_item(user, normalized_name)
         if not item:
             raise ValueError(f"Item not found: {normalized_name}")
         if item.quantity < quantity:
@@ -1445,6 +1524,8 @@ class GameLogic:
             )
 
         item.quantity -= quantity
+        if item.quantity <= 0:
+            user.inventory = [entry for entry in user.inventory if int(entry.quantity or 0) > 0]
         patch = {
             "characters": {
                 user.character_id: {
@@ -2471,6 +2552,33 @@ class GameLogic:
                     )
         return "\n".join(parts)
 
+    def _format_character_inventory_summary(self, character: Character) -> str:
+        from rules_catalog import RuleCatalog
+
+        catalog = RuleCatalog()
+        parts: List[str] = []
+        for raw_item in character.inventory:
+            qty = int(raw_item.quantity or 0)
+            if qty <= 0:
+                continue
+            item = catalog.enrich_inventory_item(character, raw_item)
+            label = self._library.localize_game_terms(item.name)
+            qty_suffix = f"×{qty}" if (qty > 1 or item.type == "currency") else ""
+            meta: List[str] = []
+            if item.is_equipped:
+                meta.append("已装备")
+            if item.damage_expression:
+                dmg_type = self._library.localize_game_terms(item.damage_type) if item.damage_type else ""
+                meta.append(f"{item.damage_expression}{dmg_type}")
+            elif item.healing_expression:
+                meta.append(f"治疗{item.healing_expression}")
+            elif item.type == "scroll" and item.spell_name:
+                lvl = f"{item.spell_level}环:" if item.spell_level is not None else ""
+                meta.append(f"{lvl}{item.spell_name}")
+            meta_suffix = f"({'/'.join(meta)})" if meta else ""
+            parts.append(f"{label}{qty_suffix}{meta_suffix}")
+        return ", ".join(parts) if parts else "无"
+
     def get_state_summary(self) -> str:
         # The DM prompt gets a compact but stateful snapshot instead of raw JSON.
         from chronicle import format_campaign_time
@@ -2583,6 +2691,7 @@ class GameLogic:
                 ]
                 if persona_bits:
                     lines.append(f"  Persona ({character.name}): {' | '.join(persona_bits)}")
+                lines.append(f"  Inventory ({character.name}): {self._format_character_inventory_summary(character)}")
 
         for character in self.state.characters.values():
             if character.class_features:

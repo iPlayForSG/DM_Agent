@@ -839,7 +839,9 @@ export function CharacterStatusCard({
   const [inventoryOpen, setInventoryOpen] = useState(true);
   const stats = character?.stats || {};
   const resources = Object.entries(actor?.resources || character?.resources || {});
-  const inventory = actor?.items?.length ? actor.items : character?.inventory || [];
+  const inventory = (actor?.items?.length ? actor.items : character?.inventory || []).filter(
+    (item) => Number(item?.quantity ?? 1) > 0,
+  );
   const spells = actor?.spells || character?.spells || {};
   const cantrips = spells.cantrips || [];
   const prepared = spells.prepared || [];

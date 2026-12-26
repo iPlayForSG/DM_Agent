@@ -101,10 +101,34 @@ def guidance(state, flow, initial_payload=None):
     character = state.characters.get(current.linked_character_id) if (current and current.linked_character_id) else None
     if character:
         # 主持上下文最初只装配一次；轮到托管队友时必须提供它此刻的装备/法术，不能沿用主角或臆造攻击。
+        from library import Library
+        from rules_catalog import RuleCatalog
+
+        lib = Library()
+        catalog = RuleCatalog()
+        usable_items = []
+        for raw_item in character.inventory:
+            if int(raw_item.quantity or 0) <= 0 or raw_item.type in {"weapon", "armor", "currency", "focus"}:
+                continue
+            enriched = catalog.enrich_inventory_item(character, raw_item)
+            entry_info = {
+                "name": enriched.name,
+                "name_display": lib.localize_game_terms(enriched.name),
+                "quantity": enriched.quantity,
+                "type": enriched.type,
+            }
+            if enriched.healing_expression:
+                entry_info["healing_expression"] = enriched.healing_expression
+            if enriched.damage_expression:
+                entry_info["damage_expression"] = enriched.damage_expression
+                if enriched.damage_type:
+                    entry_info["damage_type"] = enriched.damage_type
+            usable_items.append(entry_info)
         sheet = {
             "actor_ref": character.character_id,
             "name": character.name,
             "weapons": [item.model_dump(mode="json") for item in character.inventory if item.type == "weapon" and item.quantity > 0],
+            "usable_items": usable_items,
             "spells": character.spells.model_dump(mode="json"),
             "concentration_spell": character.concentration_spell,
             "status_effects": character.status_effects,

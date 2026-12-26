@@ -313,6 +313,9 @@ def apply_selected_adventure(
 
     seeded_ids = seed_adventure_world(state, module_seed)
     seeded_template_ids = seed_adventure_monster_templates(state, module_seed)
+    from rules_catalog import unpack_game_equipment_packs
+
+    unpack_game_equipment_packs(state)
     state.adventure_log.append(f"选择冒险：{selected.title}")
 
     if not state.campaign.chronicle_entries:

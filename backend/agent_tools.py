@@ -468,6 +468,38 @@ class AgentToolService:
             return self._error(f"Character not found: {character_ref}")
 
         item = result["item"]
+        unpacked_items = result.get("unpacked_items")
+        if unpacked_items:
+            pack_name = str(result.get("pack_name") or item_name)
+            pack_display = self.library.localize_game_terms(pack_name)
+            unpacked_preview = "、".join(
+                f"{self.library.localize_game_terms(sub.name)}×{sub.quantity}"
+                if sub.quantity > 1
+                else self.library.localize_game_terms(sub.name)
+                for sub in unpacked_items
+            )
+            payload = {
+                "character_id": result["character"].character_id,
+                "character_name": result["character"].name,
+                "item_name": pack_name,
+                "item_name_display": pack_display,
+                "quantity": quantity,
+                "item_type": "pack",
+                "item_type_display": self.library.localize_game_terms("pack"),
+                "unpacked": True,
+                "unpacked_items": [sub.model_dump(mode="json") for sub in unpacked_items],
+                "notes": notes,
+                "source": source,
+                "tags": list(tags or []),
+                "item": item.model_dump(mode="json"),
+            }
+            return self._success(
+                tool_name="character.add_inventory_item",
+                summary=f"{result['character'].name} 获得并拆开 {quantity} x {pack_display}（{unpacked_preview}）",
+                payload=payload,
+                event_type="inventory_item_added",
+                state_patch=result["patch"],
+            )
         payload = {
             "character_id": result["character"].character_id,
             "character_name": result["character"].name,
@@ -1590,7 +1622,7 @@ class AgentToolService:
         from item_effects import item_action_cost
         logic = GameLogic(state)
         user_preview = logic.get_character(user_ref)
-        item_preview = next((entry for entry in (user_preview.inventory if user_preview else []) if entry.name == item_name.strip()), None)
+        item_preview = logic.find_inventory_item(user_preview, item_name, require_positive_quantity=True)
         action_cost = item_action_cost(item_preview, item_name)
         try:
             logic.require_turn_slot_available(action_cost, "use_item")
@@ -2090,6 +2122,7 @@ class AgentToolService:
                 response={"ok": False, "error": "Character validation failed", "errors": errors},
             )
 
+        self.rules_catalog.unpack_character_equipment_packs(draft)
         state.characters[draft.character_id] = draft
         if set_active or not state.active_character_id:
             state.active_character_id = draft.character_id
@@ -2211,6 +2244,7 @@ class AgentToolService:
                 response={"ok": False, "error": "Character validation failed", "errors": errors},
             )
 
+        self.rules_catalog.unpack_character_equipment_packs(draft)
         primary_before = state.get_primary_character_id()
         state.characters[draft.character_id] = draft
         if primary_before and not state.primary_character_id:
@@ -2373,6 +2407,7 @@ class AgentToolService:
             state_patch={
                 "scene": state.scene,
                 "adventure_log": state.adventure_log,
+                "characters": {k: v.model_dump(mode="json") for k, v in state.characters.items()},
                 "world": state.world.model_dump(mode="json"),
                 "monster_templates": {k: v.model_dump(mode="json") for k, v in state.monster_templates.items()},
                 "campaign": {

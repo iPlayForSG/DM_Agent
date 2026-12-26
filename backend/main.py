@@ -1024,6 +1024,8 @@ def _build_item_options(character: Character):
     from item_effects import effect_display
     options = []
     for raw_item in character.inventory:
+        if int(raw_item.quantity or 0) <= 0:
+            continue
         item = rule_catalog.enrich_inventory_item(character, raw_item)
         catalog_item = get_shop_item_by_name(item.rules_name or item.name) or {}
         description = str(catalog_item.get("description") or catalog_item.get("desc") or "").strip()

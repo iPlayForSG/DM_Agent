@@ -539,7 +539,11 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     "cast_spell": ToolSpec("cast_spell", "施放法术（支持升环与仪式施法 as_ritual=True）。", CastSpellArgs),
     "end_concentration": ToolSpec("end_concentration", "主动结束施法者的专注。", EndConcentrationArgs),
     "advance_time": ToolSpec("advance_time", "在非战斗阶段推进游戏内时间并结算持续法术到期与重复豁免。", AdvanceTimeArgs),
-    "use_item": ToolSpec("use_item", "使用角色背包中的消耗品或道具。", UseItemArgs),
+    "use_item": ToolSpec(
+        "use_item",
+        "使用并扣减角色背包中的消耗品或单次耗材（支持中英文名，如药水、圣水、燃油瓶、火把、铁蒺藜、滚珠、口粮；不消耗本体的永久器具如提灯、火绒盒、撬棍、盗贼工具无需调用此工具扣减数量）。",
+        UseItemArgs,
+    ),
     "use_feature": ToolSpec("use_feature", "使用职业特性、怪物特性、附赠动作或反应。", UseFeatureArgs),
     "set_initiative": ToolSpec("set_initiative", "手动设定战斗单位的先攻值。", SetInitiativeArgs),
     "roll_initiative": ToolSpec("roll_initiative", "为战斗单位掷先攻。", CombatantRefArgs),

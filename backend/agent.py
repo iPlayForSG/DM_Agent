@@ -697,12 +697,19 @@ class DMAgent:
     def create_new_game(
         self, characters: List[Character], game_id: str = "", title: str = ""
     ) -> GameState:
-        state = GameState(game_id=game_id, title=title or game_id)
+        from rules_catalog import RuleCatalog
 
-        for character in characters:
+        state = GameState(game_id=game_id, title=title or game_id)
+        catalog = RuleCatalog()
+        copied_characters: List[Character] = []
+
+        for raw_character in characters:
+            character = raw_character.model_copy(deep=True)
+            catalog.unpack_character_equipment_packs(character)
             state.characters[character.character_id] = character
-        if characters:
-            state.active_character_id = characters[0].character_id
+            copied_characters.append(character)
+        if copied_characters:
+            state.active_character_id = copied_characters[0].character_id
 
         return state
 

@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from library import Library, TERM_TRANSLATIONS
 from models import Character, GameState, InventoryItem, PendingCustomEquipment, ResourcePool, SpellSlot, Stats
 from item_effects import enrich_effect_fields, lookup_item_rules
-from starter_shop import get_shop_catalog, get_shop_item, get_shop_item_by_name
+from starter_shop import expand_equipment_pack, get_shop_catalog, get_shop_item, get_shop_item_by_name
 
 DATA_PATH = os.path.join(os.path.dirname(__file__), "data", "character_builder_2024.json")
 
@@ -622,6 +622,149 @@ class RuleCatalog:
 
         character.inventory = normalized_inventory
 
+    def _build_unpacked_sub_items(
+        self,
+        character: Character,
+        components: List[tuple[Dict[str, Any], int]],
+        *,
+        source: str = "",
+    ) -> List[InventoryItem]:
+        sub_items: List[InventoryItem] = []
+        for shop_entry, total_qty in components:
+            raw = InventoryItem(
+                name=shop_entry["name"],
+                quantity=int(total_qty),
+                is_equipped=bool(shop_entry.get("auto_equip", False)),
+                type=shop_entry.get("type", "gear"),
+                notes=shop_entry.get("notes", ""),
+                source=source,
+                tags=list(shop_entry.get("tags", [])),
+                damage_type=shop_entry.get("damage_type", ""),
+                armor_class_bonus=int(shop_entry.get("armor_class_bonus", 0) or 0),
+                properties=list(shop_entry.get("properties", [])),
+            )
+            sub_items.append(self.enrich_inventory_item(character, raw))
+        return sub_items
+
+    def _can_stack_unpacked_item(
+        self,
+        character: Character,
+        existing: InventoryItem,
+        candidate: InventoryItem,
+    ) -> bool:
+        if int(existing.quantity or 0) <= 0 or existing.type == "currency" or candidate.type == "currency":
+            return False
+        if bool(existing.is_equipped) != bool(candidate.is_equipped):
+            return False
+        if str(existing.notes or "").strip() != str(candidate.notes or "").strip():
+            return False
+        existing_enriched = self.enrich_inventory_item(character, existing)
+        candidate_enriched = self.enrich_inventory_item(character, candidate)
+        cand_keys = {
+            str(candidate_enriched.name or "").strip().casefold(),
+            str(candidate_enriched.rules_name or "").strip().casefold(),
+            str(self.library.localize_game_terms(candidate_enriched.name) or "").strip().casefold(),
+        }
+        exist_keys = {
+            str(existing_enriched.name or "").strip().casefold(),
+            str(existing_enriched.rules_name or "").strip().casefold(),
+            str(self.library.localize_game_terms(existing_enriched.name) or "").strip().casefold(),
+        }
+        cand_keys.discard("")
+        exist_keys.discard("")
+        if not (cand_keys & exist_keys):
+            return False
+        for field in (
+            "damage_expression",
+            "damage_type",
+            "healing_expression",
+            "effect_description",
+            "spell_name",
+            "spell_level",
+        ):
+            if getattr(existing_enriched, field) != getattr(candidate_enriched, field):
+                return False
+        return True
+
+    def unpack_character_equipment_packs(self, character: Character) -> bool:
+        """将角色背包中的冒险套组（type == 'pack' 或套组名称）原地拆散为独立标准物品并合并同类项。"""
+        has_pack = any(
+            int(item.quantity or 0) > 0
+            and expand_equipment_pack(item.rules_name or item.name, item.quantity) is not None
+            for item in character.inventory
+        )
+        if not has_pack:
+            return False
+
+        next_inventory: List[InventoryItem] = []
+        for entry in character.inventory:
+            qty = int(entry.quantity or 0)
+            components = (
+                expand_equipment_pack(entry.rules_name or entry.name, qty)
+                if qty > 0
+                else None
+            )
+            if components:
+                for sub_item in self._build_unpacked_sub_items(character, components, source=entry.source or ""):
+                    match = next(
+                        (prev for prev in next_inventory if self._can_stack_unpacked_item(character, prev, sub_item)),
+                        None,
+                    )
+                    if match is not None:
+                        match.quantity += sub_item.quantity
+                    else:
+                        next_inventory.append(sub_item)
+                continue
+
+            if qty > 0:
+                match = next(
+                    (prev for prev in next_inventory if self._can_stack_unpacked_item(character, prev, entry)),
+                    None,
+                )
+                if match is not None:
+                    match.quantity += qty
+                    continue
+            next_inventory.append(entry)
+
+        character.inventory = next_inventory
+        return True
+
+    def unpack_equipment_pack_into_character(
+        self,
+        character: Character,
+        pack_name: str,
+        *,
+        quantity: int = 1,
+        source: str = "",
+    ) -> Optional[List[InventoryItem]]:
+        """向角色背包添加套组时直接拆散为独立物品并排在钱币之前。"""
+        from money import denomination
+
+        components = expand_equipment_pack(pack_name, quantity)
+        if not components:
+            return None
+        sub_items = self._build_unpacked_sub_items(character, components, source=source)
+        non_coins: List[InventoryItem] = []
+        coin_items: List[InventoryItem] = []
+        for existing in character.inventory:
+            if existing.type == "currency" or denomination(existing.name):
+                coin_items.append(existing)
+            else:
+                non_coins.append(existing)
+
+        for sub_item in sub_items:
+            match = next(
+                (prev for prev in non_coins if self._can_stack_unpacked_item(character, prev, sub_item)),
+                None,
+            )
+            if match is not None:
+                match.quantity += sub_item.quantity
+            else:
+                non_coins.append(sub_item.model_copy(deep=True))
+
+        character.inventory = [*non_coins, *coin_items]
+        return sub_items
+
     def _calculate_starting_ac(self, character: Character) -> int:
         dexterity_modifier = self.get_ability_modifier(character, "dexterity")
         shield_bonus = 0
@@ -1045,3 +1188,13 @@ class RuleCatalog:
         slot = character.spells.slots.get(str(slot_level))
         if slot:
             slot.used += 1
+
+
+def unpack_game_equipment_packs(state: GameState) -> bool:
+    """确保游戏存档中所有正式队员的冒险套组均已拆散为独立可结算物品。"""
+    catalog = RuleCatalog()
+    changed = False
+    for character in state.characters.values():
+        if catalog.unpack_character_equipment_packs(character):
+            changed = True
+    return changed

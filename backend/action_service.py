@@ -413,7 +413,7 @@ class GameActionService:
         from item_effects import item_action_cost
         logic = GameLogic(state)
         user_preview = logic.get_character(user_ref)
-        item_preview = next((entry for entry in (user_preview.inventory if user_preview else []) if entry.name == item_name.strip()), None)
+        item_preview = logic.find_inventory_item(user_preview, item_name, require_positive_quantity=True)
         action_cost = item_action_cost(item_preview, item_name)
         logic.require_turn_slot_available(action_cost, "use_item")
         result = logic.use_inventory_item(
@@ -539,6 +539,37 @@ class GameActionService:
             raise ValueError(f"Character not found for inventory update: {character_ref}")
 
         item = result["item"]
+        unpacked_items = result.get("unpacked_items")
+        if unpacked_items:
+            pack_name = str(result.get("pack_name") or item_name)
+            pack_display = self.library.localize_game_terms(pack_name)
+            unpacked_preview = "、".join(
+                f"{self.library.localize_game_terms(sub.name)}×{sub.quantity}"
+                if sub.quantity > 1
+                else self.library.localize_game_terms(sub.name)
+                for sub in unpacked_items
+            )
+            return self._append_result(
+                state,
+                summary=f"{result['character'].name} 获得并拆开 {max(1, quantity)} x {pack_display}（{unpacked_preview}）",
+                event_type="inventory_item_added",
+                payload={
+                    "character_id": result["character"].character_id,
+                    "character_name": result["character"].name,
+                    "item_name": pack_name,
+                    "item_name_display": pack_display,
+                    "quantity": max(1, quantity),
+                    "item_type": "pack",
+                    "item_type_display": self.library.localize_game_terms("pack"),
+                    "unpacked": True,
+                    "unpacked_items": [sub.model_dump(mode="json") for sub in unpacked_items],
+                    "notes": notes,
+                    "source": source,
+                    "tags": list(tags or []),
+                    "item": item.model_dump(mode="json"),
+                },
+                patch=result["patch"],
+            )
         return self._append_result(
             state,
             summary=f"{result['character'].name} 获得 {item.quantity if quantity <= 0 else quantity} x {self.library.localize_game_terms(item.name)}",

@@ -189,7 +189,9 @@ class GameStorage:
                 data = json.load(handle)
             state = GameState.model_validate(data)
             from class_resources import migrate_game
+            from rules_catalog import unpack_game_equipment_packs
             migrate_game(state, data)
+            unpack_game_equipment_packs(state)
             if not state.game_id:
                 state.game_id = game_id
             if not state.title:
@@ -248,7 +250,9 @@ class GameStorage:
                 data = json.load(handle)
             state = GameState.model_validate(data)
             from class_resources import migrate_game
+            from rules_catalog import unpack_game_equipment_packs
             migrate_game(state, data)
+            unpack_game_equipment_packs(state)
             state.game_id = game_id
             state.title = state.title or game_id
             return state

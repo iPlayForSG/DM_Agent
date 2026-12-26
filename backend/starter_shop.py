@@ -573,6 +573,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "holy_water",
         "name": "Holy Water",
+        "aliases": ["圣水", "圣水瓶"],
         "type": "consumable",
         "cost_gp": 25,
         "damage_expression": "2d8",
@@ -605,6 +606,14 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
         "description": "供一名小型或中型生物野外露宿的保暖铺盖；睡在铺盖中时自动通过抵抗极寒环境的豁免检定。",
     },
     {
+        "id": "blanket",
+        "name": "Blanket",
+        "aliases": ["毯子", "毛毯"],
+        "type": "gear",
+        "cost_gp": 1,
+        "description": "厚实保暖毛毯，供露营休整时防寒防潮或临时包覆伤员。",
+    },
+    {
         "id": "tent",
         "name": "Tent",
         "type": "gear",
@@ -621,6 +630,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "rope",
         "name": "Rope",
+        "aliases": ["麻绳", "绳索", "绳子"],
         "type": "gear",
         "cost_gp": 1,
         "description": "50尺结实麻绳。可以操作动作打结或捆绑处于受擒、失能或束缚状态的生物（挣脱需动作通过难度15的敏捷检定，扯断需难度20的力量检定）。",
@@ -655,6 +665,14 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
         "description": "每份10支火把。点燃后燃烧1小时，提供半径20尺明亮光照与额外20尺微光光照；近战挥击命中造成1点火焰伤害。",
     },
     {
+        "id": "lamp",
+        "name": "Lamp",
+        "aliases": ["油灯"],
+        "type": "gear",
+        "cost_gp": 1,
+        "description": "使用燃油照明的便携油灯，提供半径15尺明亮光照与额外30尺微光光照（每瓶燃油可燃烧6小时）。",
+    },
+    {
         "id": "hooded_lantern",
         "name": "Hooded Lantern",
         "type": "gear",
@@ -671,10 +689,11 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "oil_bundle",
         "name": "Oil Flask",
+        "aliases": ["燃油", "燃油瓶", "灯油", "火油"],
         "type": "gear",
         "cost_gp": 1,
         "bundle_size": 5,
-        "description": "每份5瓶燃油。每瓶可供提灯燃烧6小时；也可投掷泼洒生物或5尺地面，点燃后造成额外5点火焰伤害。",
+        "description": "每份5瓶燃油。每瓶可供提灯或油灯燃烧6小时；也可投掷泼洒生物或5尺地面，点燃后造成额外5点火焰伤害。",
     },
     {
         "id": "candle_bundle",
@@ -694,6 +713,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "rations_bundle",
         "name": "Rations",
+        "aliases": ["口粮", "干粮", "旅行口粮"],
         "type": "gear",
         "cost_gp": 1,
         "bundle_size": 2,
@@ -709,6 +729,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "caltrops",
         "name": "Caltrops",
+        "aliases": ["铁蒺藜"],
         "type": "gear",
         "cost_gp": 1,
         "description": "以操作动作撒满邻近5尺方格；首次踏入该区域的生物须通过难度15的敏捷豁免，失败受1点穿刺伤害且本回合速度归零。",
@@ -716,6 +737,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "ball_bearings",
         "name": "Ball Bearings",
+        "aliases": ["滚珠", "钢珠"],
         "type": "gear",
         "cost_gp": 1,
         "description": "以操作动作撒满10尺方形地面；首次踏入该区域的生物须通过难度10的敏捷豁免，失败则摔倒陷入倒地状态。",
@@ -737,6 +759,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "chain",
         "name": "Chain",
+        "aliases": ["铁链", "锁链"],
         "type": "gear",
         "cost_gp": 5,
         "description": "10尺重铁链。可以操作动作束缚受擒、失能或已受束缚的目标（挣脱需难度18敏捷检定，扯断需难度20力量检定）。",
@@ -758,6 +781,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "iron_spikes",
         "name": "Iron Spikes",
+        "aliases": ["铁钉"],
         "type": "gear",
         "cost_gp": 1,
         "description": "一组10枚铁钉。可以钝器楔入木门缝隙封门，或钉入岩壁固定绳索与铁链。",
@@ -765,6 +789,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "steel_mirror",
         "name": "Steel Mirror",
+        "aliases": ["钢镜", "镜子", "小镜子"],
         "type": "gear",
         "cost_gp": 5,
         "description": "抛光手持钢镜，既可整理伪装，也能安全探看转角盲区或反射光线传递暗号。",
@@ -838,6 +863,32 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
         "type": "gear",
         "cost_gp": 10,
         "description": "1盎司瓶装墨水与墨水笔套装，足够抄录约500页笔记、信函或卷轴。",
+    },
+    {
+        "id": "ink",
+        "name": "Ink",
+        "aliases": ["墨水"],
+        "type": "gear",
+        "cost_gp": 10,
+        "description": "1盎司瓶装书写墨水，配合墨水笔可誊写约500页文书、地图或笔记。",
+    },
+    {
+        "id": "ink_pen",
+        "name": "Ink Pen",
+        "aliases": ["墨水笔"],
+        "type": "gear",
+        "cost_gp": 1,
+        "bundle_size": 5,
+        "description": "每份5支蘸水墨水笔，配合墨水在纸张或羊皮纸上书写记录。",
+    },
+    {
+        "id": "paper_bundle",
+        "name": "Paper",
+        "aliases": ["纸张", "白纸"],
+        "type": "gear",
+        "cost_gp": 1,
+        "bundle_size": 5,
+        "description": "每份5张平整书写纸，适合记录信函、口供、契约与草图。",
     },
     {
         "id": "parchment_bundle",
@@ -1250,6 +1301,7 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
     {
         "id": "reference_book",
         "name": "Book",
+        "aliases": ["参考书籍", "书籍", "书本"],
         "type": "book",
         "cost_gp": 25,
         "description": "记载特定历史、自然或神学学识的非虚构典籍；查阅相关专题时，对应的智力（奥秘、历史、自然或宗教）检定获得加5加值。",
@@ -1286,6 +1338,88 @@ STARTER_SHOP_ITEMS: List[Dict[str, Any]] = [
 
 _SHOP_BY_ID = {item["id"]: item for item in STARTER_SHOP_ITEMS}
 
+# PHB 2024 冒险套组（XPHB p.224-228）精确内容物拆分表；开局入局或游戏中获得套组时自动拆散入包。
+EQUIPMENT_PACK_CONTENTS: Dict[str, List[tuple[str, int]]] = {
+    "burglars_pack": [
+        ("Backpack", 1),
+        ("Ball Bearings", 1),
+        ("Bell", 1),
+        ("Candle", 10),
+        ("Crowbar", 1),
+        ("Hooded Lantern", 1),
+        ("Oil Flask", 7),
+        ("Rations", 5),
+        ("Rope", 1),
+        ("Tinderbox", 1),
+        ("Waterskin", 1),
+    ],
+    "diplomats_pack": [
+        ("Chest", 1),
+        ("Fine Clothes", 1),
+        ("Ink", 1),
+        ("Ink Pen", 5),
+        ("Lamp", 1),
+        ("Map or Scroll Case", 2),
+        ("Oil Flask", 4),
+        ("Paper", 5),
+        ("Parchment", 5),
+        ("Perfume", 1),
+        ("Tinderbox", 1),
+    ],
+    "dungeoneers_pack": [
+        ("Backpack", 1),
+        ("Caltrops", 1),
+        ("Crowbar", 1),
+        ("Oil Flask", 2),
+        ("Rations", 10),
+        ("Rope", 1),
+        ("Tinderbox", 1),
+        ("Torch", 10),
+        ("Waterskin", 1),
+    ],
+    "entertainers_pack": [
+        ("Backpack", 1),
+        ("Bedroll", 1),
+        ("Bell", 1),
+        ("Bullseye Lantern", 1),
+        ("Costume", 3),
+        ("Steel Mirror", 1),
+        ("Oil Flask", 8),
+        ("Rations", 9),
+        ("Tinderbox", 1),
+        ("Waterskin", 1),
+    ],
+    "explorers_pack": [
+        ("Backpack", 1),
+        ("Bedroll", 1),
+        ("Oil Flask", 2),
+        ("Rations", 10),
+        ("Rope", 1),
+        ("Tinderbox", 1),
+        ("Torch", 10),
+        ("Waterskin", 1),
+    ],
+    "priests_pack": [
+        ("Backpack", 1),
+        ("Blanket", 1),
+        ("Holy Water", 1),
+        ("Lamp", 1),
+        ("Rations", 7),
+        ("Robes", 1),
+        ("Tinderbox", 1),
+    ],
+    "scholars_pack": [
+        ("Backpack", 1),
+        ("Book", 1),
+        ("Ink", 1),
+        ("Ink Pen", 1),
+        ("Lamp", 1),
+        ("Oil Flask", 10),
+        ("Parchment", 10),
+        ("Tinderbox", 1),
+    ],
+}
+
 
 def get_shop_catalog() -> List[Dict[str, Any]]:
     return deepcopy(STARTER_SHOP_ITEMS)
@@ -1297,11 +1431,12 @@ def get_shop_item(item_id: str) -> Optional[Dict[str, Any]]:
 
 
 def get_shop_item_by_name(name: str) -> Optional[Dict[str, Any]]:
-    normalized = str(name or "").strip().casefold()
+    normalized = str(name or "").strip().casefold().replace("’", "'")
     if not normalized:
         return None
     for entry in STARTER_SHOP_ITEMS:
         names = {
+            entry["id"].casefold(),
             entry["name"].casefold(),
             TERM_TRANSLATIONS.get(entry["name"], "").casefold(),
             *(str(alias).strip().casefold() for alias in entry.get("aliases", [])),
@@ -1310,3 +1445,21 @@ def get_shop_item_by_name(name: str) -> Optional[Dict[str, Any]]:
         if normalized in names:
             return deepcopy(entry)
     return None
+
+
+def expand_equipment_pack(name: str, pack_quantity: int = 1) -> Optional[List[tuple[Dict[str, Any], int]]]:
+    """若名称对应 PHB 2024 冒险套组，返回 [(shop_entry, total_quantity), ...]；否则返回 None。"""
+    pack_entry = get_shop_item_by_name(name)
+    if not pack_entry:
+        return None
+    components = EQUIPMENT_PACK_CONTENTS.get(pack_entry["id"])
+    if not components:
+        return None
+    multiplier = max(1, int(pack_quantity or 1))
+    expanded: List[tuple[Dict[str, Any], int]] = []
+    for sub_name, sub_qty in components:
+        sub_entry = get_shop_item_by_name(sub_name)
+        if not sub_entry:
+            raise ValueError(f"Equipment pack component missing from shop catalog: {sub_name}")
+        expanded.append((sub_entry, sub_qty * multiplier))
+    return expanded
