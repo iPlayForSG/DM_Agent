@@ -5478,6 +5478,9 @@ export default function App() {
                         {isReplyLengthSaving ? "保存中..." : "应用"}
                       </button>
                     </div>
+                    <p className="info-text" style={{ marginTop: 6, fontSize: "0.78rem" }}>
+                      常规剧情按此区间展开；入战与战斗轮次中，DM 会自动将字数目标酌情收敛为剧情设定的 60%–80%。
+                    </p>
                     {replyLengthMessage && <div className="chat-control-note">{replyLengthMessage}</div>}
                   </details>
 

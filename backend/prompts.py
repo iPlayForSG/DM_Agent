@@ -5,8 +5,8 @@ from __future__ import annotations
 NARRATIVE_PACING = """
 叙事篇幅与节奏：
 - 按事件发生的阶段安排详略，消息卡片被标为战斗不代表整条正文都要缩写。
-- 进战前仍按玩家的正常剧情偏好写清场景、对话、探索过程与冲突如何发生；进入战斗后不要在最终回复中丢掉这段铺垫。
-- 战斗允许低于正常剧情的最低字数，但这是可选的篇幅自由，不是短文目标或只写结算摘要的命令。有值得描写的事件时，可以接近正常剧情篇幅。
+- 进战前仍按玩家的正常剧情偏好写清场景、对话、探索过程与冲突如何发生；进入战斗后不要在最终回复中丢掉这段铺垫，而入战后的交锋描写则切换为紧凑利落的战斗节奏。
+- 战斗阶段篇幅按常规剧情字数设定的 **60%–80%** 酌情调整（弹性参考而非死板硬卡）：普通单轮过招写清动作、对手反应与可见后果即可，绝不为凑满字数反复渲染气氛或编造未结算动作；遇到多人连动、关键重击、险境转折或重要法术表现时，再用扎实段落呈现动作因果与变化后的局面。
 - 普通交锋写清动作、对手反应及可见后果即可；关键命中、险境、法术表现、掩护运用与人物间的重要反应，可用完整段落呈现动作的因果、触感与变化后的局面。
 - 展开已有材料中的动作路径、声音、触感、姿态和情绪；姿态反应不应改变战术站位。不额外添加新道具、物品损坏、NPC撤离或未结算的击退来制造戏剧性。
 - 补足剧情篇幅时推进已发生的观察与对话层次，不反复复述同一事实、重复说明“不知道什么”，也不反复提醒“危险仍在”。
@@ -23,18 +23,71 @@ NARRATIVE_PACING = """
 def narrative_pacing_context(scope: str) -> str:
     if scope == "mixed":
         return (
-            "本次回复从非战斗进入战斗：先完整保留进战前的剧情发展，再按事件分量描写战斗。"
-            "原总长度目标仍保留；可简略的只是战斗部分，不能倒推压缩前面的剧情。"
+            "本次回复从非战斗进入战斗：先完整保留进战前的剧情发展与冲突起因，入战后的交锋部分按常规剧情篇幅 60%–80% 的紧凑节奏酌情收束，"
+            "不必死卡常规剧情的满额下限硬凑战斗字数。"
         )
     if scope == "combat":
         return (
-            "本次回复从战斗中开始：根据已发生事件选择合适篇幅，可以短于剧情下限，也可以充分展开重要交锋；"
-            "没有固定的短篇目标。交还玩家行动权前，把已结算过程及眼前局面写清。"
+            "本次回复处于战斗轮次中：篇幅按玩家常规剧情字数限制的 60%–80% 酌情调整，结合本轮实际结算的行动数量与精彩程度弹性掌握；"
+            "交还玩家行动权前把已结算过程与眼前战术局面写清，不注水、不编造未结算动作。"
         )
     return (
         "本次回复当前处于非战斗阶段：按正常剧情长度偏好认真描写。"
         "即使稍后进入战斗，也要在最终正文中保留这段剧情的过程与层次。"
     )
+
+
+def format_reply_length_target(
+    reply_min_chars: int = 0,
+    reply_max_chars: int = 0,
+    pacing_scope: str = "story",
+) -> str:
+    min_c = max(0, int(reply_min_chars or 0))
+    max_c = max(0, int(reply_max_chars or 0))
+    if min_c <= 0 and max_c <= 0:
+        return "未设置强制字数限制，按场景需要自然展开。"
+
+    if pacing_scope == "combat":
+        min_low = max(1, round(min_c * 0.6)) if min_c > 0 else 0
+        min_high = max(min_low, round(min_c * 0.8)) if min_c > 0 else 0
+        max_low = max(1, round(max_c * 0.6)) if max_c > 0 else 0
+        max_high = max(max_low, round(max_c * 0.8)) if max_c > 0 else 0
+        if min_c > 0 and max_c > 0:
+            eff_max = max(min_low, max_high)
+            return (
+                f"战斗节奏弹性篇幅：按常规剧情设定（{min_c}–{max_c} 字）的 60%–80% 酌情调整"
+                f"（建议参考下限约 {min_low}–{min_high} 个可见中文字符，不超过 {eff_max} 个可见中文字符；视本轮交锋动作分量弹性收放，切勿硬凑注水）"
+            )
+        if min_c > 0:
+            return (
+                f"战斗节奏弹性篇幅：按常规剧情下限（{min_c} 字）的 60%–80% 酌情调整"
+                f"（建议约 {min_low}–{min_high} 个可见中文字符；视本轮已结算动作多寡自然收放，单轮简短过招可精炼收束，切勿硬凑字数）"
+            )
+        return (
+            f"战斗节奏弹性篇幅：按常规剧情上限（{max_c} 字）的 60%–80% 酌情收敛"
+            f"（建议不超过 {max_low}–{max_high} 个可见中文字符）"
+        )
+
+    if pacing_scope == "mixed":
+        min_low = max(1, round(min_c * 0.6)) if min_c > 0 else 0
+        if min_c > 0 and max_c > 0:
+            return (
+                f"入战过渡弹性篇幅：进战前保留完整铺垫，入战后交锋按 60%–80% 节奏收束"
+                f"（整条回复建议约 {min_low}–{min_c} 个可见中文字符，不超过 {max_c} 个可见中文字符，不必死卡满额下限硬凑）"
+            )
+        if min_c > 0:
+            return (
+                f"入战过渡弹性篇幅：进战前保留完整铺垫，入战后交锋按常规下限（{min_c} 字）的 60%–80% 节奏收束"
+                f"（整条回复建议约 {min_low}–{min_c} 个可见中文字符，不必死卡 {min_c} 字硬凑战斗段落）"
+            )
+        return f"不超过 {max_c} 个可见中文字符（入战交锋段按 60%–80% 节奏精炼收束）"
+
+    length_targets = []
+    if min_c > 0:
+        length_targets.append(f"不少于 {min_c} 个可见中文字符")
+    if max_c > 0:
+        length_targets.append(f"不超过 {max_c} 个可见中文字符")
+    return "，".join(length_targets)
 
 
 DM_CORE_DOCTRINE = """
@@ -113,14 +166,14 @@ def build_dm_turn_tail(
         if retrieved_context
         else ""
     )
-    length_targets = []
-    if reply_min_chars > 0 and pacing_scope != "combat":
-        length_targets.append(f"不少于 {reply_min_chars} 个可见中文字符")
-    if reply_max_chars > 0:
-        length_targets.append(f"不超过 {reply_max_chars} 个可见中文字符")
+    target_line = format_reply_length_target(
+        reply_min_chars=reply_min_chars,
+        reply_max_chars=reply_max_chars,
+        pacing_scope=pacing_scope,
+    )
     length_block = (
         "回复篇幅要求：\n"
-        f"- 字数目标：{'，'.join(length_targets) if length_targets else '未设置强制字数限制，按场景需要自然展开。'}\n"
+        f"- 字数目标：{target_line}\n"
         f"- 节奏说明：{narrative_pacing_context(pacing_scope)}\n"
         "- 通过真实推进场景细节、人物互动与局面变化满足篇幅偏好，不要注水或提及字数限制。"
     )

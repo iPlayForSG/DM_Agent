@@ -69,20 +69,53 @@ class NarrativePacingTests(unittest.TestCase):
         self.assertEqual(result['turn_status'], 'completed')
 
     def test_prompt_allows_detail_and_keeps_precombat_story(self):
-        for scope in ['story', 'mixed', 'combat']:
-            prompt = build_dm_instruction(
-                state_summary='synthetic',
-                recent_history='',
-                rag_enabled=False,
-                pacing_scope=scope,
-                reply_min_chars=300,
-                reply_max_chars=900,
-            )
-            self.assertIn('叙事篇幅与节奏：', prompt)
-            self.assertIn('关键命中', prompt)
-            self.assertIn('进入战斗后不要在最终回复中丢掉这段铺垫', prompt)
-            self.assertEqual('不少于 300 个可见中文字符' in prompt, scope != 'combat')
-            self.assertIn('不超过 900 个可见中文字符', prompt)
+        story_prompt = build_dm_instruction(
+            state_summary='synthetic',
+            recent_history='',
+            rag_enabled=False,
+            pacing_scope='story',
+            reply_min_chars=300,
+            reply_max_chars=900,
+        )
+        self.assertIn('叙事篇幅与节奏：', story_prompt)
+        self.assertIn('不少于 300 个可见中文字符', story_prompt)
+        self.assertIn('不超过 900 个可见中文字符', story_prompt)
+
+        mixed_prompt = build_dm_instruction(
+            state_summary='synthetic',
+            recent_history='',
+            rag_enabled=False,
+            pacing_scope='mixed',
+            reply_min_chars=1500,
+            reply_max_chars=0,
+        )
+        self.assertIn('进入战斗后不要在最终回复中丢掉这段铺垫', mixed_prompt)
+        self.assertIn('60%–80%', mixed_prompt)
+        self.assertIn('900–1500 个可见中文字符', mixed_prompt)
+        self.assertNotIn('不少于 1500 个可见中文字符', mixed_prompt)
+
+        combat_prompt = build_dm_instruction(
+            state_summary='synthetic',
+            recent_history='',
+            rag_enabled=False,
+            pacing_scope='combat',
+            reply_min_chars=1500,
+            reply_max_chars=0,
+        )
+        self.assertIn('60%–80%', combat_prompt)
+        self.assertIn('900–1200 个可见中文字符', combat_prompt)
+        self.assertNotIn('不少于 1500 个可见中文字符', combat_prompt)
+
+        combat_range_prompt = build_dm_instruction(
+            state_summary='synthetic',
+            recent_history='',
+            rag_enabled=False,
+            pacing_scope='combat',
+            reply_min_chars=300,
+            reply_max_chars=900,
+        )
+        self.assertIn('180–240 个可见中文字符', combat_range_prompt)
+        self.assertIn('不超过 720 个可见中文字符', combat_range_prompt)
         self.assertNotIn('combat recap', guidance(self.state, {'combat': True, 'started_in_combat': True, 'stop_at_player': True}))
 
     def test_no_limits_and_no_new_action_still_have_scene_pacing(self):
