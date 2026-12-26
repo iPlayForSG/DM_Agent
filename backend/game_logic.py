@@ -491,7 +491,13 @@ class GameLogic:
             outcome = "stabilized"
 
         from roll_capture import annotate_test_roll
-        annotate_test_roll(success=(natural == 20 or (natural != 1 and total >= 10)), natural=natural, total=total, detail=detail)
+        annotate_test_roll(
+            success=(natural == 20 or (natural != 1 and total >= 10)),
+            natural=natural,
+            critical=(natural == 20),
+            total=total,
+            detail=detail,
+        )
         combatant = self._sync_combatant_from_character(character)
         patch: Dict[str, Any] = {
             "characters": {
@@ -1922,8 +1928,17 @@ class GameLogic:
             natural, attack_total, attack_detail = DiceRoller.roll_d20(attack_bonus - penalty + exhaustion_mod, roll_mode=effective_mode)
         from d20_bonuses import apply_failed_test
         attack_total, attack_detail, bonus_events = apply_failed_test(
-            self, attacker_ref, attack_total, target_ac, attack_detail, eligible=natural not in (1, 20),
-            modifier=attack_bonus - penalty + exhaustion_mod, roll_mode=effective_mode)
+            self,
+            attacker_ref,
+            attack_total,
+            target_ac,
+            attack_detail,
+            eligible=(natural != 20),
+            modifier=attack_bonus - penalty + exhaustion_mod,
+            roll_mode=effective_mode,
+            natural=natural,
+        )
+        natural = next((ev["natural"] for ev in reversed(bonus_events) if "natural" in ev), natural)
         hiding_patch = end_hiding(self, attacker_ref) if attacker and attacker.hiding else {}
         hit = natural == 20 or (natural != 1 and attack_total >= target_ac)
         auto_crit = hit and within_5ft and bool(target_conds & {"paralyzed", "unconscious"})
@@ -2008,9 +2023,39 @@ class GameLogic:
             natural, total, detail = DiceRoller.roll_d20(effective_mod, roll_mode=effective_mode)
         from d20_bonuses import apply_failed_test
         total, detail, bonus_events = apply_failed_test(
-            self, actor_ref, total, dc, detail, modifier=effective_mod, roll_mode=effective_mode)
+            self,
+            actor_ref,
+            total,
+            dc,
+            detail,
+            modifier=effective_mod,
+            roll_mode=effective_mode,
+            natural=natural,
+        )
+        natural = next((ev["natural"] for ev in reversed(bonus_events) if "natural" in ev), natural)
+        critical_success = natural == 20
+        critical_failure = natural == 1
+        if critical_success:
+            success: Optional[bool] = True
+        elif critical_failure:
+            success = False
+        else:
+            success = None if dc <= 0 else (total >= dc)
+        degree = (
+            "critical_success"
+            if critical_success
+            else "critical_failure"
+            if critical_failure
+            else ("success" if success else "failure" if success is False else "unopposed")
+        )
         from roll_capture import annotate_test_roll
-        annotate_test_roll(success=None if dc <= 0 else total >= dc, total=total, detail=detail)
+        annotate_test_roll(
+            success=success,
+            natural=natural,
+            critical=critical_success,
+            total=total,
+            detail=detail,
+        )
         return {
             "bonus_events": bonus_events,
             "patch": {"granted_dice": [b.model_dump(mode="json") for b in self.state.granted_dice]},
@@ -2021,7 +2066,11 @@ class GameLogic:
             "natural": natural,
             "total": total,
             "detail": detail,
-            "success": None if dc <= 0 else total >= dc,
+            "success": success,
+            "critical": critical_success,
+            "critical_success": critical_success,
+            "critical_failure": critical_failure,
+            "degree": degree,
             "roll_mode": effective_mode,
         }
 
@@ -2060,9 +2109,34 @@ class GameLogic:
             natural, total, detail = DiceRoller.roll_d20(effective_mod, roll_mode=effective_mode)
         from d20_bonuses import apply_failed_test
         total, detail, bonus_events = apply_failed_test(
-            self, target_ref, total, dc, detail, modifier=effective_mod, roll_mode=effective_mode)
+            self,
+            target_ref,
+            total,
+            dc,
+            detail,
+            modifier=effective_mod,
+            roll_mode=effective_mode,
+            natural=natural,
+        )
+        natural = next((ev["natural"] for ev in reversed(bonus_events) if "natural" in ev), natural)
+        critical_success = natural == 20
+        critical_failure = natural == 1
+        success = True if critical_success else False if critical_failure else (total >= dc)
+        degree = (
+            "critical_success"
+            if critical_success
+            else "critical_failure"
+            if critical_failure
+            else ("success" if success else "failure")
+        )
         from roll_capture import annotate_test_roll
-        annotate_test_roll(success=total >= dc, total=total, detail=detail)
+        annotate_test_roll(
+            success=success,
+            natural=natural,
+            critical=critical_success,
+            total=total,
+            detail=detail,
+        )
         return {
             "bonus_events": bonus_events,
             "patch": {"granted_dice": [b.model_dump(mode="json") for b in self.state.granted_dice]},
@@ -2073,7 +2147,11 @@ class GameLogic:
             "natural": natural,
             "total": total,
             "detail": detail,
-            "success": total >= dc,
+            "success": success,
+            "critical": critical_success,
+            "critical_success": critical_success,
+            "critical_failure": critical_failure,
+            "degree": degree,
             "roll_mode": effective_mode,
         }
 

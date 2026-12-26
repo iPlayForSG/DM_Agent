@@ -2670,6 +2670,18 @@ button[class^="btn-"] {
   overflow-wrap: anywhere;
 }
 
+.roll-record.tone-crit-success {
+  padding-left: 8px;
+  border-left: 3px solid #c58f1d;
+  background: linear-gradient(90deg, rgba(212, 160, 42, 0.1), transparent 72%);
+}
+
+.roll-record.tone-crit-fail {
+  padding-left: 8px;
+  border-left: 3px solid var(--accent-crimson);
+  background: linear-gradient(90deg, rgba(155, 56, 46, 0.09), transparent 72%);
+}
+
 .roll-record-heading,
 .roll-equation {
   display: flex;
@@ -2718,6 +2730,34 @@ button[class^="btn-"] {
 
 .roll-outcome {
   color: var(--accent-crimson);
+}
+
+.roll-outcome.tone-success {
+  color: #2d6a4f;
+}
+
+.roll-outcome.tone-fail {
+  color: var(--accent-crimson);
+}
+
+.roll-outcome.tone-crit-success {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #7c5206;
+  background: rgba(218, 165, 32, 0.18);
+  border: 1px solid rgba(186, 134, 24, 0.45);
+  font-weight: 700;
+}
+
+.roll-outcome.tone-crit-fail {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #8f281e;
+  background: rgba(155, 56, 46, 0.13);
+  border: 1px solid rgba(155, 56, 46, 0.38);
+  font-weight: 700;
 }
 
 .roll-empty {

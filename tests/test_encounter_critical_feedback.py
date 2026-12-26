@@ -133,7 +133,9 @@ class EncounterCriticalFeedbackTests(unittest.TestCase):
                     self.assertTrue(rolls.records[0].critical)
                     self.assertEqual(rolls.records[1].expression, "2d10" if spell_attack else "2d4+2")
 
-    def test_natural_one_auto_misses_and_skill_twenty_is_not_critical(self):
+    def test_all_d20_checks_apply_natural_20_critical_success_and_natural_1_critical_failure(self):
+        from d20_bonuses import decision_context
+
         state, hero, enemy = self.state()
         with capture_rolls() as rolls, patch("game_logic.random.randint", return_value=1):
             result = GameLogic(state).resolve_attack(hero, enemy, 100, "1d4+2")
@@ -141,11 +143,40 @@ class EncounterCriticalFeedbackTests(unittest.TestCase):
         self.assertFalse(rolls.records[0].critical)
         self.assertEqual(rolls.records[0].natural, 1)
         self.assertEqual(len(rolls.records), 1)
-        with capture_rolls() as rolls, patch("game_logic.random.randint", return_value=20):
-            GameLogic(state).roll_skill_check(hero, "Arcana", dc=30, modifier=0)
-        self.assertFalse(rolls.records[0].success)
-        self.assertIsNone(rolls.records[0].critical)
 
+        with capture_rolls() as rolls, patch("game_logic.random.randint", return_value=20):
+            tool_res = self.service.roll_skill_check(state, hero, "Arcana", dc=30)
+        self.assertTrue(tool_res.ok, tool_res.error)
+        self.assertTrue(tool_res.payload["success"])
+        self.assertTrue(tool_res.payload["critical_success"])
+        self.assertEqual(tool_res.payload["degree"], "critical_success")
+        self.assertIn("自然20 · 大成功", tool_res.tool_result.summary)
+        self.assertTrue(rolls.records[0].success)
+        self.assertTrue(rolls.records[0].critical)
+        self.assertEqual(rolls.records[0].natural, 20)
+
+        state.encounter.active = False
+        with capture_rolls() as rolls, patch("game_logic.random.randint", return_value=1):
+            fumble_skill = GameLogic(state).roll_skill_check(hero, "Deception", modifier=25, dc=10)
+            fumble_save = GameLogic(state).roll_saving_throw(hero, "wisdom", modifier=25, dc=10)
+        self.assertFalse(fumble_skill["success"])
+        self.assertTrue(fumble_skill["critical_failure"])
+        self.assertEqual(fumble_skill["degree"], "critical_failure")
+        self.assertFalse(fumble_save["success"])
+        self.assertTrue(fumble_save["critical_failure"])
+        self.assertEqual(rolls.records[0].natural, 1)
+        self.assertFalse(rolls.records[0].success)
+
+        state.characters[hero].inspiration = True
+        state.combat_controllers[hero] = "player"
+        with decision_context(lambda info: info.get("kind") == "heroic_inspiration"), patch(
+            "game_logic.random.randint", side_effect=[1, 15]
+        ):
+            rescued = GameLogic(state).roll_skill_check(hero, "Persuasion", modifier=12, dc=10)
+        self.assertTrue(rescued["success"])
+        self.assertEqual(rescued["natural"], 15)
+        self.assertFalse(rescued["critical_failure"])
+        self.assertFalse(state.characters[hero].inspiration)
 
 if __name__ == "__main__":
     unittest.main()

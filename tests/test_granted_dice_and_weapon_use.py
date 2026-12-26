@@ -69,9 +69,14 @@ class GrantedDiceTests(unittest.TestCase):
         self.assertTrue(capture.records[0].success)
         self.assertEqual(self.state.granted_dice,[])
         self.grant()
-        with patch('game_logic.random.randint',side_effect=[1,2]):
+        with patch('game_logic.random.randint',side_effect=[4,2]):
             self.assertFalse(self.logic.roll_saving_throw(self.target.character_id,'wisdom',0,15)['success'])
         self.assertEqual(self.state.granted_dice,[])
+        # 天然 1 豁免无法靠加值骰逆转，不应白白消耗诗人激励骰
+        self.grant()
+        with patch('game_logic.random.randint',return_value=1):
+            self.assertFalse(self.logic.roll_saving_throw(self.target.character_id,'wisdom',20,10)['success'])
+        self.assertEqual(len(self.state.granted_dice),1)
 
     def test_attack_bonus_precedes_damage_and_natural_one_is_miss(self):
         self.grant()

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeRollRecords, rollSettlementLabel, rollOutcomeLabel } from "./rollUi.js";
+import { mergeRollRecords, rollSettlementLabel, rollOutcomeLabel, rollOutcomeTone } from "./rollUi.js";
 
 test("identical dice results are distinct, while updates replace only their own record", () => {
   const first = { record_id: "a", total: 5, visibility: "hidden", settlement: "pending" };
@@ -24,6 +24,13 @@ test("critical labels use the kept natural die and preserve legacy receipts", ()
   assert.equal(rollOutcomeLabel({kind:"attack", kept:[16], total:20, success:true}), "成功");
   assert.equal(rollOutcomeLabel({kind:"attack", dice:[20,4], success:false}), "失败");
   assert.equal(rollOutcomeLabel({kind:"attack", natural:1, total:101, success:false}), "自然1 · 自动未命中");
+  assert.equal(rollOutcomeLabel({kind:"skill", natural:20, critical:true, total:24, dc:20, success:true}), "自然20 · 大成功");
+  assert.equal(rollOutcomeLabel({kind:"skill", dice:[20], kept:[20], total:24, dc:20, success:true}), "自然20 · 大成功");
+  assert.equal(rollOutcomeLabel({kind:"save", natural:1, total:14, dc:10, success:false}), "自然1 · 大失败");
+  assert.equal(rollOutcomeLabel({kind:"save", label:"死亡豁免", natural:20, success:true}), "自然20 · 大成功（恢复1HP）");
+  assert.equal(rollOutcomeLabel({kind:"save", label:"死亡豁免", natural:1, success:false}), "自然1 · 大失败（记2次失败）");
+  assert.equal(rollOutcomeTone({kind:"skill", natural:20, critical:true, success:true}), "crit-success");
+  assert.equal(rollOutcomeTone({kind:"skill", natural:1, success:false}), "crit-fail");
   assert.equal(rollOutcomeLabel({kind:"skill", dice:[20], kept:[20], success:false}), "失败");
   assert.equal(rollOutcomeLabel({kind:"damage", critical:true}), "重击伤害");
 });

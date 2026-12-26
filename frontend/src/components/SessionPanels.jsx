@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import DescriptionTooltip from "../DescriptionTooltip";
-import { rollOutcomeLabel, rollSettlementLabel } from "../rollUi";
+import { rollOutcomeLabel, rollOutcomeTone, rollSettlementLabel } from "../rollUi";
 import { SpellNames } from "./CharacterSheetDetail";
 import { IconD20, IconSpark, IconSwords } from "./Icons";
 import MarkdownBlock from "./MarkdownBlock";
@@ -73,53 +73,67 @@ export function RollLedger({ records = [], recorded = true }) {
         <p className="roll-empty">{recorded ? "本轮没有执行掷骰。" : "此回合没有保存逐次骰点记录。"}</p>
       ) : (
         <ol className="roll-record-list">
-          {records.map((record) => (
-            <li key={record.record_id} className="roll-record">
-              <div className="roll-record-heading">
-                <strong>
-                  {record.actor ? `${record.actor} · ` : ""}
-                  {record.kind === "skill" ? (
-                    <DescriptionTooltip {...getSkillTooltip(record.label)} />
-                  ) : record.kind === "save" ? (
-                    <DescriptionTooltip
-                      {...getAbilityTooltip(record.label)}
-                      label={`${localizeStat(record.label)}豁免`}
-                    />
-                  ) : record.kind === "initiative" ? (
-                    <DescriptionTooltip {...getTermTooltip("先攻加值", record.label || "先攻")} />
+          {records.map((record) => {
+            const outcomeLabel = rollOutcomeLabel(record);
+            const outcomeTone = rollOutcomeTone(record);
+            return (
+              <li
+                key={record.record_id}
+                className={`roll-record${outcomeTone ? ` tone-${outcomeTone}` : ""}`}
+              >
+                <div className="roll-record-heading">
+                  <strong>
+                    {record.actor ? `${record.actor} · ` : ""}
+                    {record.kind === "skill" ? (
+                      <DescriptionTooltip {...getSkillTooltip(record.label)} />
+                    ) : record.kind === "save" ? (
+                      <DescriptionTooltip
+                        {...getAbilityTooltip(record.label)}
+                        label={`${localizeStat(record.label)}豁免`}
+                      />
+                    ) : record.kind === "initiative" ? (
+                      <DescriptionTooltip {...getTermTooltip("先攻加值", record.label || "先攻")} />
+                    ) : (
+                      record.label || labels[record.kind] || "掷骰"
+                    )}
+                  </strong>
+                  <span className={`roll-visibility ${record.visibility}`}>
+                    {record.visibility === "hidden" ? "暗骰" : "明骰"}
+                  </span>
+                </div>
+                {record.target && <div className="roll-record-context">目标：{record.target}</div>}
+                <div className="roll-equation">
+                  <code>{record.expression}</code>
+                  <span>{record.detail || `[${record.dice.join(", ")}]`}</span>
+                  <strong>= {record.total}</strong>
+                </div>
+                <div className="roll-record-context">
+                  {record.roll_mode === "advantage" ? (
+                    <>
+                      <DescriptionTooltip {...getTermTooltip("优势", "优势")} /> ·{" "}
+                    </>
+                  ) : record.roll_mode === "disadvantage" ? (
+                    <>
+                      <DescriptionTooltip {...getTermTooltip("劣势", "劣势")} /> ·{" "}
+                    </>
                   ) : (
-                    record.label || labels[record.kind] || "掷骰"
+                    ""
                   )}
-                </strong>
-                <span className={`roll-visibility ${record.visibility}`}>
-                  {record.visibility === "hidden" ? "暗骰" : "明骰"}
-                </span>
-              </div>
-              {record.target && <div className="roll-record-context">目标：{record.target}</div>}
-              <div className="roll-equation">
-                <code>{record.expression}</code>
-                <span>{record.detail || `[${record.dice.join(", ")}]`}</span>
-                <strong>= {record.total}</strong>
-              </div>
-              <div className="roll-record-context">
-                {record.roll_mode === "advantage" ? (
-                  <>
-                    <DescriptionTooltip {...getTermTooltip("优势", "优势")} /> ·{" "}
-                  </>
-                ) : record.roll_mode === "disadvantage" ? (
-                  <>
-                    <DescriptionTooltip {...getTermTooltip("劣势", "劣势")} /> ·{" "}
-                  </>
-                ) : (
-                  ""
-                )}
-                {record.dc != null ? `目标值 ${record.dc} · ` : ""}
-                {rollOutcomeLabel(record) && <strong className="roll-outcome">{rollOutcomeLabel(record)} · </strong>}
-                {rollSettlementLabel(record)}
-              </div>
-              {record.reason && <p className="roll-reason">{record.reason}</p>}
-            </li>
-          ))}
+                  {record.dc != null ? `目标值 ${record.dc} · ` : ""}
+                  {outcomeLabel && (
+                    <>
+                      <strong className={`roll-outcome${outcomeTone ? ` tone-${outcomeTone}` : ""}`}>
+                        {outcomeLabel}
+                      </strong>
+                      {" · "}
+                    </>
+                  )}
+                  {rollSettlementLabel(record)}
+                </div>
+                {record.reason && <p className="roll-reason">{record.reason}</p>}
+              </li>
+            );
+          })}
         </ol>
       )}
     </details>

@@ -3,7 +3,7 @@
 from typing import Any, Dict, Optional
 
 from spell_effects import effect_patch
-from combat_feedback import attack_outcome_text, attack_damage_text
+from combat_feedback import attack_outcome_text, attack_damage_text, check_outcome_text
 from game_logic import GameLogic
 from library import Library
 from models import ChatMessage, GameState, SessionEvent, ToolResult
@@ -36,7 +36,7 @@ class GameActionService:
         spell_name = str(check.get("previous_spell") or "专注法术")
         if check.get("save"):
             save = dict(check.get("save") or {})
-            outcome = "成功" if save.get("success") else "失败"
+            outcome = check_outcome_text(save)
             suffix = "，维持专注" if save.get("success") else f"，{spell_name}专注结束"
             return f" | 专注豁免 {save.get('total')} vs DC {check.get('dc')} -> {outcome}{suffix}"
         if check.get("broken"):
@@ -279,7 +279,9 @@ class GameActionService:
         skill_display = self.library.localize_game_terms(canonical_skill_name)
         summary = f"{result['actor_name']} {skill_display}检定 {result['total']}"
         if dc > 0:
-            summary += f" vs DC {dc} -> {'成功' if result['success'] else '失败'}"
+            summary += f" vs DC {dc} -> {check_outcome_text(result)}"
+        elif result.get("natural") in (1, 20):
+            summary += f" -> {check_outcome_text(result)}"
         action_patch = logic.mark_current_action_used("roll_skill_check")
         return self._append_result(
             state,
@@ -370,7 +372,7 @@ class GameActionService:
         result["source_ref"] = source_ref
         result["spell_name"] = resolved_spell_name
         save_display = self.library.localize_game_terms(canonical_save_name.title())
-        summary = f"{result['target_name']} {save_display}豁免 {result['total']} vs DC {resolved_dc} -> {'成功' if result['success'] else '失败'}"
+        summary = f"{result['target_name']} {save_display}豁免 {result['total']} vs DC {resolved_dc} -> {check_outcome_text(result)}"
         return self._append_result(
             state,
             summary=summary,

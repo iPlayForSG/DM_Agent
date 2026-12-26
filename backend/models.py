@@ -303,7 +303,7 @@ class RollRecord(BaseModel):
     visibility: str = "public"
     dc: Optional[int] = None
     success: Optional[bool] = None
-    # None表示旧记录没有提供该信息；技能检定不套用攻击自然20的重击规则。
+    # None表示旧记录没有提供该信息；全D20检定（攻击/技能/豁免）天然20为重击/大成功，天然1为自动未命中/大失败。
     natural: Optional[int] = None
     critical: Optional[bool] = None
     settlement: str = "pending"

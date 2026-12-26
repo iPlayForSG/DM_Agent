@@ -79,43 +79,64 @@ def prepare_inspiration(logic, source, target_ref, distance_feet, target_can_per
                       expression=f'1d{sides}', expires_at_seconds=logic.state.rules_time_seconds + 3600)
 
 
-def apply_failed_test(logic, ref, total, dc, detail, *, eligible=True, modifier=0, roll_mode='normal'):
-    """在失败后果生效前消费诗人激励或 2024 英雄激励；自然1攻击不能被加值变成命中，成功不消费。"""
-    if not eligible or dc <= 0 or total >= dc:
+def apply_failed_test(logic, ref, total, dc, detail, *, eligible=True, modifier=0, roll_mode='normal', natural=None):
+    """在失败后果生效前消费诗人激励或 2024 英雄激励；天然20已必定成功不消费，天然1不能靠加值骰逆转但可由英雄激励重掷d20救场。"""
+    if not eligible or dc <= 0 or natural == 20:
+        return total, detail, []
+    is_nat_one = natural == 1
+    if not is_nat_one and total >= dc:
         return total, detail, []
     from spell_effects import actor_id
     from game_logic import DiceRoller
     from roll_capture import dice_context
     events = []
-    for bonus in available(logic, ref):
-        info = {'actor': logic.get_actor_name(ref), 'total': total, 'dc': dc,
-                'expression': bonus.expression, 'bonus_id': bonus.bonus_id}
-        handler = _decision.get()
-        # NPC/托管队友由DM决定；玩家骰必须有玩家选择，缺少交互的本地调用保留骰。
-        use = handler(info) if handler and logic.state.is_player_controlled(actor_id(logic, ref)) else not logic.state.is_player_controlled(actor_id(logic, ref))
-        if not use:
-            continue
-        with dice_context(kind='effect', actor=info['actor'], label='诗人激励', dc=None):
-            amount, rolled = DiceRoller.roll(bonus.expression)
-        logic.state.granted_dice.remove(bonus)
-        total += amount
-        detail += f' + 诗人激励 {rolled}'
-        events.append({'kind': 'granted_die_consumed', **info, 'bonus': amount, 'result': total, 'success': total >= dc})
-        if total >= dc:
-            break
-    if total < dc:
+    # 诗人激励仅增加总值而不改变裸骰面值，天然 1 时不白白浪费玩家的诗人激励骰
+    if not is_nat_one:
+        for bonus in available(logic, ref):
+            info = {'actor': logic.get_actor_name(ref), 'total': total, 'dc': dc,
+                    'expression': bonus.expression, 'bonus_id': bonus.bonus_id}
+            handler = _decision.get()
+            # NPC/托管队友由DM决定；玩家骰必须有玩家选择，缺少交互的本地调用保留骰。
+            use = handler(info) if handler and logic.state.is_player_controlled(actor_id(logic, ref)) else not logic.state.is_player_controlled(actor_id(logic, ref))
+            if not use:
+                continue
+            with dice_context(kind='effect', actor=info['actor'], label='诗人激励', dc=None):
+                amount, rolled = DiceRoller.roll(bonus.expression)
+            logic.state.granted_dice.remove(bonus)
+            total += amount
+            detail += f' + 诗人激励 {rolled}'
+            events.append({'kind': 'granted_die_consumed', **info, 'bonus': amount, 'result': total, 'success': total >= dc})
+            if total >= dc:
+                break
+    if is_nat_one or total < dc:
         char = logic.get_character(ref) or logic._concentration_character(ref)
         if char and char.inspiration:
-            info = {'actor': char.name, 'total': total, 'dc': dc, 'expression': '1d20', 'bonus_id': 'heroic_inspiration', 'kind': 'heroic_inspiration'}
+            info = {
+                'actor': char.name,
+                'total': total,
+                'dc': dc,
+                'natural': natural,
+                'expression': '1d20',
+                'bonus_id': 'heroic_inspiration',
+                'kind': 'heroic_inspiration',
+            }
             handler = _decision.get()
             use_heroic = handler(info) if handler and logic.state.is_player_controlled(char.character_id) else False
             if use_heroic:
                 char.inspiration = False
                 with dice_context(kind='effect', actor=char.name, label='英雄激励重掷', dc=dc):
-                    _, reroll_total, reroll_detail = DiceRoller.roll_d20(modifier, roll_mode=roll_mode)
+                    reroll_nat, reroll_total, reroll_detail = DiceRoller.roll_d20(modifier, roll_mode=roll_mode)
                 total = reroll_total
                 detail = f'{detail} -> 英雄激励重掷 {reroll_detail}'
-                events.append({'kind': 'heroic_inspiration_consumed', 'actor': char.name, 'result': total, 'dc': dc, 'success': total >= dc})
+                reroll_success = reroll_nat == 20 or (reroll_nat != 1 and total >= dc)
+                events.append({
+                    'kind': 'heroic_inspiration_consumed',
+                    'actor': char.name,
+                    'natural': reroll_nat,
+                    'result': total,
+                    'dc': dc,
+                    'success': reroll_success,
+                })
     return total, detail, events
 
 
@@ -123,7 +144,10 @@ def graph_decision(info):
     from langgraph.types import interrupt
     is_heroic = info.get('kind') == 'heroic_inspiration'
     if is_heroic:
-        prompt = f"{info['actor']} 的D20检定 {info['total']} vs DC {info['dc']} 失败。是否消耗英雄激励重掷？"
+        if info.get('natural') == 1:
+            prompt = f"{info['actor']} 的D20检定掷出自然 1（大失败，总值 {info['total']} vs DC {info['dc']}）。是否消耗英雄激励重掷？"
+        else:
+            prompt = f"{info['actor']} 的D20检定 {info['total']} vs DC {info['dc']} 失败。是否消耗英雄激励重掷？"
         options = ['使用英雄激励', '保留英雄激励']
         yes_set = {'使用英雄激励', '使用激励', '使用', 'yes'}
         no_set = {'保留英雄激励', '保留激励', '保留', '不使用', 'no'}

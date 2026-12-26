@@ -19,7 +19,7 @@ from rag import RAGEngine
 from rules_catalog import ABILITY_ALIAS, SKILL_TO_ABILITY, RuleCatalog
 from starter_shop import get_shop_catalog
 from storage import MonsterStorage
-from combat_feedback import attack_outcome_text, attack_damage_text
+from combat_feedback import attack_outcome_text, attack_damage_text, check_outcome_text
 from roll_capture import dice_context
 from pydantic import ValidationError
 from world_state import WORLD_WRITES, LookupWorldEntry
@@ -111,7 +111,7 @@ class AgentToolService:
         spell_name = str(check.get("previous_spell") or "专注法术")
         if check.get("save"):
             save = dict(check.get("save") or {})
-            outcome = "成功" if save.get("success") else "失败"
+            outcome = check_outcome_text(save)
             suffix = "，维持专注" if save.get("success") else f"，{spell_name}专注结束"
             return f" | 专注豁免 {save.get('total')} vs DC {check.get('dc')} -> {outcome}{suffix}"
         if check.get("broken"):
@@ -665,7 +665,7 @@ class AgentToolService:
         patch['granted_dice'] = [b.model_dump(mode='json') for b in state.granted_dice]
         summary = f"{payload.get('actor_name', '')} {payload.get('label', tool_name)}"
         if "success" in payload:
-            summary += f"：{payload.get('total', payload.get('stealth_total'))} vs DC {payload.get('dc', 15)}，{'成功' if payload['success'] else '失败'}"
+            summary += f"：{payload.get('total', payload.get('stealth_total'))} vs DC {payload.get('dc', 15)}，{check_outcome_text(payload)}"
         return self._success(tool_name=tool_name, summary=summary, payload=payload,
                              event_type="stealth_resolved", state_patch=patch)
 
@@ -1142,7 +1142,9 @@ class AgentToolService:
         }
         summary = f"{result['actor_name']} {skill_display}检定{self._roll_mode_summary(roll_mode)} {result['total']}"
         if dc > 0:
-            summary += f" vs DC {dc} -> {'成功' if result['success'] else '失败'}"
+            summary += f" vs DC {dc} -> {check_outcome_text(result)}"
+        elif result.get("natural") in (1, 20):
+            summary += f" -> {check_outcome_text(result)}"
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         try:
@@ -1251,7 +1253,7 @@ class AgentToolService:
             "spell_name": resolved_spell_name,
             "reason": reason,
         }
-        summary = f"{result['target_name']} {save_display}豁免{self._roll_mode_summary(roll_mode)} {result['total']} vs DC {resolved_dc} -> {'成功' if result['success'] else '失败'}"
+        summary = f"{result['target_name']} {save_display}豁免{self._roll_mode_summary(roll_mode)} {result['total']} vs DC {resolved_dc} -> {check_outcome_text(result)}"
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         return self._success(
