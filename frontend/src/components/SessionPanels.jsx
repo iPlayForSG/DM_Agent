@@ -251,7 +251,14 @@ function CollapsiblePanelCard({ title, countLabel, initialOpen = true, extraClas
   );
 }
 
-export function CampaignChroniclePanel({ campaign, initialOpen = true }) {
+export function CampaignChroniclePanel({
+  campaign,
+  initialOpen = true,
+  onCompactContext,
+  isCompacting = false,
+  compactDisabled = false,
+  compactNotice = "",
+}) {
   const entries = [...(campaign?.chronicle_entries || [])].reverse();
   const completedChapters = campaign?.completed_chapters || [];
   const currentChapterTitle = campaign?.current_chapter_title || "";
@@ -259,6 +266,17 @@ export function CampaignChroniclePanel({ campaign, initialOpen = true }) {
   const currentChapterSummary = campaign?.current_chapter_summary || "";
   const currentLocation = campaign?.current_location || "";
   const activeObjectives = campaign?.active_objectives || [];
+  const compaction = campaign?.compaction || null;
+  const activeRecap = compaction?.active_recap || null;
+  const chapterArchives = compaction?.chapter_archives || [];
+  const archivedChapterNumbers = new Set(chapterArchives.map((arc) => Number(arc?.chapter_number)));
+  const unarchivedChapters = completedChapters.filter(
+    (ch) => !archivedChapterNumbers.has(Number(ch?.chapter_number)),
+  );
+  const canShowCompactControl =
+    typeof onCompactContext === "function" &&
+    Boolean(campaign?.phase) &&
+    !["character_creation", "party_creation", "adventure_selection"].includes(campaign.phase);
   const milestoneCount = entries.filter((item) => item?.kind === "milestone" || item?.kind === "chapter").length;
 
   return (
@@ -294,10 +312,64 @@ export function CampaignChroniclePanel({ campaign, initialOpen = true }) {
         </div>
       )}
 
-      {completedChapters.length > 0 && (
+      {(activeRecap?.public_recap || canShowCompactControl) && (
+        <div className="chronicle-recap-card">
+          <div className="chronicle-recap-head">
+            <div className="chronicle-recap-meta">
+              <span className="chronicle-kind-badge kind-chapter">前情提要</span>
+              {activeRecap?.window_number > 0 && (
+                <span className="chronicle-entry-time">
+                  检查点 #{activeRecap.window_number}
+                  {activeRecap.covered_turn_number ? ` · 截至回合 #${activeRecap.covered_turn_number}` : ""}
+                </span>
+              )}
+            </div>
+            {canShowCompactControl && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm chronicle-compact-btn"
+                disabled={compactDisabled || isCompacting}
+                onClick={() => onCompactContext()}
+              >
+                {isCompacting ? "整编中…" : "整编记忆"}
+              </button>
+            )}
+          </div>
+          <p className="chronicle-recap-body">
+            {activeRecap?.public_recap ||
+              "长流程对话滑出近期窗口后会自动滚动压缩；也可随时点击“整编记忆”立即生成当前章节提要。"}
+          </p>
+          {compactNotice && (
+            <div className="chronicle-compact-notice" role="status">
+              {compactNotice}
+            </div>
+          )}
+        </div>
+      )}
+
+      {chapterArchives.length > 0 && (
+        <div className="chronicle-archives-group" aria-label="已归档大章卷宗">
+          <div className="chronicle-completed-label">已归档大章卷宗（{chapterArchives.length}）：</div>
+          {chapterArchives.map((arc) => (
+            <details key={`arc-${arc.chapter_number}`} className="chronicle-archive-item">
+              <summary className="chronicle-archive-summary">
+                <span>
+                  第 {arc.chapter_number} 章 · <strong>{arc.chapter_title || "完结篇章"}</strong>
+                </span>
+                {arc.archived_at_turn > 0 && (
+                  <span className="chronicle-entry-time">回合 #{arc.archived_at_turn}</span>
+                )}
+              </summary>
+              {arc.public_summary && <p className="chronicle-archive-body">{arc.public_summary}</p>}
+            </details>
+          ))}
+        </div>
+      )}
+
+      {unarchivedChapters.length > 0 && (
         <div className="chronicle-completed-strip">
-          <span className="chronicle-completed-label">已完结章节（{completedChapters.length}）：</span>
-          {completedChapters.map((ch) => (
+          <span className="chronicle-completed-label">已完结章节（{unarchivedChapters.length}）：</span>
+          {unarchivedChapters.map((ch) => (
             <span key={ch.chapter_number} className="tag">
               第 {ch.chapter_number} 章 · {ch.title}
             </span>

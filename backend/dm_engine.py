@@ -26,8 +26,14 @@ from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
 from agent_tools import AgentToolExecution, AgentToolService, merge_patch
-from chronicle import compile_campaign_chronicle, compute_anchored_history_start
+from chronicle import compile_campaign_chronicle, compute_anchored_history_start, format_recalled_chapter_archives
 from combat_flow import after_tool as update_combat_flow, guidance as combat_guidance, handoff_ready, initial_flow, narrative_scope
+from context_compact import (
+    CompactionQueue,
+    apply_compaction_candidate,
+    generate_compaction_candidate,
+    render_anchored_recent_history,
+)
 from d20_bonuses import decision_context, graph_decision, replay_pending_rolls
 from dm_tools import BATCH_SAFE_TOOLS, PRE_CHECK_PREP_TOOLS, SIMULTANEOUS_CHECK_TOOLS, TOOL_SPECS, ToolCatalog
 from game_logic import GameLogic
@@ -76,7 +82,9 @@ except Exception:  # pragma: no cover
     SqliteSaver = None
 
 
-PROMPT_CONTEXT_MAX_CHARS = 4200
+PROMPT_CONTEXT_MAX_CHARS = 7200
+CHRONICLE_CONTEXT_MAX_CHARS = 5600
+STATE_SUMMARY_MAX_CHARS = 7200
 MAX_TOOL_STEPS = 18
 MAX_SAFE_BATCH_SIZE = 6
 MAX_SIMULTANEOUS_CHECKS = 3
@@ -108,6 +116,8 @@ class DMTurnState(TypedDict, total=False):
     narration_cap_nudge_sent: bool
     world_prep_plan_id: str
     world_prep_token_usage: Dict[str, Any]
+    compaction_task_id: str
+    compaction_token_usage: Dict[str, Any]
     turn_status: str
     final_response: str
     narrative_mode: str
@@ -169,6 +179,7 @@ class DMEngine:
         self.cli_timeout_s = max(10, min(int(cli_timeout_s or 300), 1800))
         self.enable_model = bool(enable_model)
         self.world_prep: Optional[WorldPrepQueue] = world_prep
+        self.compaction_queue: CompactionQueue = CompactionQueue()
         self._model: Any = None
         self._sqlite_conn: Optional[sqlite3.Connection] = None
         self.checkpoint_backend = "memory"
@@ -224,6 +235,8 @@ class DMEngine:
     def close(self) -> None:
         if self.world_prep is not None:
             self.world_prep.close()
+        if self.compaction_queue is not None:
+            self.compaction_queue.close()
         try:
             from codex_transport import close_codex_sessions
             close_codex_sessions()
@@ -281,6 +294,38 @@ class DMEngine:
                 timeout_s=min(self.cli_timeout_s, 120),
             )
         return self._create_model()
+
+    def compact_state_now(
+        self,
+        state: GameState,
+        *,
+        force_chapter: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """立即对当前存档执行一次章内滚动整编（或大章封存归档），同步合并 Token 统计并清理旧后台队列。"""
+        bg_model = (
+            self._create_background_prep_model()
+            if (self._model is not None or self.enable_model)
+            else None
+        )
+        if self.compaction_queue is not None:
+            self.compaction_queue.clear(state.game_id)
+        candidate = generate_compaction_candidate(
+            state,
+            model=bg_model,
+            force_rolling=True,
+            force_chapter=force_chapter,
+        )
+        if candidate is None:
+            return None
+        applied = apply_compaction_candidate(state, candidate)
+        if applied is None:
+            return None
+        raw_usage = applied.get("token_usage")
+        if isinstance(raw_usage, dict) and raw_usage:
+            delta_usage = TokenUsageSummary.model_validate(raw_usage)
+            if delta_usage.llm_calls > 0:
+                state.token_usage = merge_token_usage(state.token_usage, delta_usage)
+        return applied
 
     @staticmethod
     def _state_fingerprint(state: GameState) -> str:
@@ -553,6 +598,58 @@ class DMEngine:
                 names = [n for n in names if n != "roll_death_save"]
         return names
 
+    @staticmethod
+    def _compact_state_summary(raw_summary: str, limit: int = STATE_SUMMARY_MAX_CHARS) -> str:
+        """按完整行与头尾核心板块裁剪超长 state_summary：既不从中间腰斩队员角色卡/参战单位行，又保留尾部最新日志动态。"""
+        text = str(raw_summary or "")
+        if len(text) <= limit:
+            return text
+        single_line_cap = max(600, limit // 3)
+        normalized_lines: List[str] = []
+        for line in text.splitlines():
+            if len(line) > single_line_cap:
+                marker = " … "
+                avail = max(120, single_line_cap - len(marker))
+                head_len = avail // 2
+                tail_len = avail - head_len
+                line = f"{line[:head_len]}{marker}{line[-tail_len:]}"
+            normalized_lines.append(line)
+        compact_text = "\n".join(normalized_lines)
+        if len(compact_text) <= limit:
+            return compact_text
+
+        divider = "...（中段次要历史状态行已省略）..."
+        head_budget = int((limit - len(divider) - 4) * 0.68)
+        tail_budget = max(240, limit - len(divider) - 4 - head_budget)
+
+        head_lines: List[str] = []
+        head_used = 0
+        head_idx = 0
+        while head_idx < len(normalized_lines):
+            ln = normalized_lines[head_idx]
+            if head_used + len(ln) + 1 > head_budget and head_lines:
+                break
+            head_lines.append(ln)
+            head_used += len(ln) + 1
+            head_idx += 1
+
+        tail_lines_rev: List[str] = []
+        tail_used = 0
+        tail_idx = len(normalized_lines) - 1
+        while tail_idx >= head_idx:
+            ln = normalized_lines[tail_idx]
+            if tail_used + len(ln) + 1 > tail_budget and tail_lines_rev:
+                break
+            if tail_used + len(ln) + 1 > tail_budget:
+                break
+            tail_lines_rev.append(ln)
+            tail_used += len(ln) + 1
+            tail_idx -= 1
+
+        tail_lines = list(reversed(tail_lines_rev))
+        merged = "\n".join([*head_lines, divider, *tail_lines]) if tail_lines else "\n".join([*head_lines, divider])
+        return merged[:limit]
+
     def _build_instruction_for_state(
         self,
         state: GameState,
@@ -565,25 +662,15 @@ class DMEngine:
         phase = ToolCatalog.effective_phase(state)
         allowed = self._allowed_tools_for_state(state)
         logic = GameLogic(state)
-        raw_summary = logic.get_state_summary()
-        state_summary = (
-            raw_summary
-            if len(raw_summary) <= PROMPT_CONTEXT_MAX_CHARS
-            else (
-                raw_summary[: PROMPT_CONTEXT_MAX_CHARS // 2 - 4]
-                + "\n...\n"
-                + raw_summary[-(PROMPT_CONTEXT_MAX_CHARS // 2 - 4) :]
-            )
-        )
-        visible_count = len([m for m in (state.chat_history or []) if m.kind != "tool_result"])
-        anchored_cutoff = compute_anchored_history_start(visible_count)
-        recent_history = self._clip_tail(logic.get_recent_history(limit=12, anchored=True), PROMPT_CONTEXT_MAX_CHARS)
+        state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
+        recent_history, anchored_cutoff = render_anchored_recent_history(state, max_chars=PROMPT_CONTEXT_MAX_CHARS)
         chronicle = compile_campaign_chronicle(
             state,
-            max_chars=PROMPT_CONTEXT_MAX_CHARS,
+            max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
             recent_chat_window=12,
             anchored_cutoff=anchored_cutoff,
         )
+        recalled_chapters = format_recalled_chapter_archives(state, query_text=user_input)
         clipped_rag = self._clip_head(str(rag_context or ""), PROMPT_CONTEXT_MAX_CHARS)
         can_advance_clock = "advance_world_clock" in allowed
         can_record_world = "record_world_entry" in allowed
@@ -607,6 +694,7 @@ class DMEngine:
             world_context=world_ctx,
             agenda_context=agenda_ctx,
             world_focus_hint=world_focus_hint,
+            recalled_chapter_context=recalled_chapters,
         )
         flow_obj = combat_flow or initial_flow(state)
         if flow_obj.get("combat") or (state.encounter and state.encounter.active):
@@ -628,12 +716,14 @@ class DMEngine:
             for m in (base_state.chat_history or [])
             if m.kind != "tool_result"
         ]
-        curr_sig = hashlib.sha256(
+        comp_win = int(state.campaign.compaction.window_number or 0)
+        curr_sig = f"w{comp_win}:" + hashlib.sha256(
             json.dumps(visible, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).hexdigest()[:16]
         has_prev_pair = len(visible) >= 2 and visible[-2][0] == "user" and visible[-1][0] == "assistant"
         prev_sig = (
-            hashlib.sha256(
+            f"w{comp_win}:"
+            + hashlib.sha256(
                 json.dumps(visible[:-2], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ).hexdigest()[:16]
             if has_prev_pair
@@ -642,24 +732,15 @@ class DMEngine:
         phase = ToolCatalog.effective_phase(state)
         allowed = self._allowed_tools_for_state(state)
         logic = GameLogic(state)
-        raw_summary = logic.get_state_summary()
-        state_summary = (
-            raw_summary
-            if len(raw_summary) <= PROMPT_CONTEXT_MAX_CHARS
-            else (
-                raw_summary[: PROMPT_CONTEXT_MAX_CHARS // 2 - 4]
-                + "\n...\n"
-                + raw_summary[-(PROMPT_CONTEXT_MAX_CHARS // 2 - 4) :]
-            )
-        )
-        visible_count = len([m for m in (state.chat_history or []) if m.kind != "tool_result"])
-        anchored_cutoff = compute_anchored_history_start(visible_count)
+        state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
+        _, anchored_cutoff = render_anchored_recent_history(state, max_chars=PROMPT_CONTEXT_MAX_CHARS)
         chronicle = compile_campaign_chronicle(
             state,
-            max_chars=PROMPT_CONTEXT_MAX_CHARS,
+            max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
             recent_chat_window=12,
             anchored_cutoff=anchored_cutoff,
         )
+        recalled_chapters = format_recalled_chapter_archives(state, query_text=user_input)
         clipped_rag = self._clip_head(str(rag_context or ""), PROMPT_CONTEXT_MAX_CHARS)
         can_advance_clock = "advance_world_clock" in allowed
         can_record_world = "record_world_entry" in allowed
@@ -679,6 +760,7 @@ class DMEngine:
             pacing_scope=scope,
             agenda_context=agenda_ctx,
             world_focus_hint=world_focus_hint,
+            recalled_chapter_context=recalled_chapters,
         )
         if flow_obj.get("combat") or (state.encounter and state.encounter.active):
             turn_tail = turn_tail + "\n\n" + combat_guidance(state, flow_obj, initial_state_dict)
@@ -711,10 +793,14 @@ class DMEngine:
         user_input = str(raw_state.get("user_input", ""))
         rag_context = self._clip_head(str(raw_state.get("rag_context", "")), PROMPT_CONTEXT_MAX_CHARS)
         logic = GameLogic(state)
-        raw_summary = logic.get_state_summary()
-        state_summary = raw_summary if len(raw_summary) <= PROMPT_CONTEXT_MAX_CHARS else (raw_summary[: PROMPT_CONTEXT_MAX_CHARS // 2 - 4] + "\n...\n" + raw_summary[-(PROMPT_CONTEXT_MAX_CHARS // 2 - 4) :])
-        recent_history = self._clip_tail(logic.get_recent_history(limit=12), PROMPT_CONTEXT_MAX_CHARS)
-        campaign_memory = compile_campaign_chronicle(state, max_chars=PROMPT_CONTEXT_MAX_CHARS, recent_chat_window=12)
+        state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
+        recent_history, anchored_cutoff = render_anchored_recent_history(state, max_chars=PROMPT_CONTEXT_MAX_CHARS)
+        campaign_memory = compile_campaign_chronicle(
+            state,
+            max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
+            recent_chat_window=12,
+            anchored_cutoff=anchored_cutoff,
+        )
         phase, instruction, allowed = self._build_instruction_for_state(
             state,
             user_input,
@@ -1048,6 +1134,24 @@ class DMEngine:
         state_delta = dict(graph_state.get("state_delta") or {})
         world_prep_plan_id = ""
         world_prep_token_usage: Dict[str, Any] = {}
+        compaction_task_id = ""
+        compaction_token_usage: Dict[str, Any] = {}
+
+        if graph_state.get("mode", "start") == "start" and self.compaction_queue is not None:
+            peeked_comp = self.compaction_queue.peek_if_ready(state.game_id)
+            if peeked_comp is not None:
+                cand_task_id, candidate = peeked_comp
+                # 活跃战斗进行中暂缓安装普通章内滚动检查点，避免战斗中途刷新热会话前缀
+                if not (state.encounter and state.encounter.active and candidate.kind == "rolling"):
+                    applied_comp = apply_compaction_candidate(state, candidate)
+                    if applied_comp is None:
+                        self.compaction_queue.acknowledge(state.game_id, cand_task_id)
+                    else:
+                        compaction_task_id = cand_task_id
+                        if applied_comp.get("patch"):
+                            state_delta = merge_patch(state_delta, applied_comp["patch"])
+                        if isinstance(applied_comp.get("token_usage"), dict):
+                            compaction_token_usage = dict(applied_comp["token_usage"])
 
         if graph_state.get("mode", "start") == "start" and state.campaign.preparation_enabled and self.world_prep is not None:
             peek_fn = getattr(self.world_prep, "peek_if_ready", None)
@@ -1096,6 +1200,8 @@ class DMEngine:
             "state_delta": state_delta,
             "world_prep_plan_id": world_prep_plan_id,
             "world_prep_token_usage": world_prep_token_usage,
+            "compaction_task_id": compaction_task_id,
+            "compaction_token_usage": compaction_token_usage,
             "phase": phase,
             "instruction": instruction,
             "session_context": session_context,
@@ -2086,9 +2192,17 @@ class DMEngine:
             if status == "completed" and isinstance(prep_usage_raw, dict) and prep_usage_raw
             else None
         )
+        comp_usage_raw = graph_output.get("compaction_token_usage")
+        comp_usage = (
+            TokenUsageSummary.model_validate(comp_usage_raw)
+            if status == "completed" and isinstance(comp_usage_raw, dict) and comp_usage_raw
+            else None
+        )
         cumulative_usage = initial_state.token_usage
         if prep_usage is not None and prep_usage.llm_calls > 0:
             cumulative_usage = merge_token_usage(cumulative_usage, prep_usage)
+        if comp_usage is not None and comp_usage.llm_calls > 0:
+            cumulative_usage = merge_token_usage(cumulative_usage, comp_usage)
         if turn_delta_usage.llm_calls > 0:
             cumulative_usage = merge_token_usage(cumulative_usage, turn_delta_usage)
         final_state.token_usage = cumulative_usage
@@ -2190,6 +2304,10 @@ class DMEngine:
             plan_id = str(output.get("world_prep_plan_id") or "")
             if callable(ack) and plan_id:
                 ack(state.game_id, plan_id)
+        if result.turn_status == "completed" and self.compaction_queue is not None:
+            comp_task_id = str(output.get("compaction_task_id") or "")
+            if comp_task_id:
+                self.compaction_queue.acknowledge(state.game_id, comp_task_id)
         if result.turn_status != "input_required":
             self._delete_checkpoint_thread(thread_id, turn_number=result.game_state.turn_number)
         return result
@@ -2276,6 +2394,10 @@ class DMEngine:
             plan_id = str(output.get("world_prep_plan_id") or "")
             if callable(ack) and plan_id:
                 ack(state.game_id, plan_id)
+        if result.turn_status == "completed" and self.compaction_queue is not None:
+            comp_task_id = str(output.get("compaction_task_id") or "")
+            if comp_task_id:
+                self.compaction_queue.acknowledge(state.game_id, comp_task_id)
         if result.turn_status != "input_required":
             self._delete_checkpoint_thread(thread_id, turn_number=result.game_state.turn_number)
         return result

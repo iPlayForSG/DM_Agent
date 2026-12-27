@@ -137,6 +137,11 @@ class CharacterPersonaUpdateRequest(BaseModel):
     backstory: Optional[str] = None
 
 
+class CompactContextRequest(BaseModel):
+    archive_chapter: bool = False
+    expected_state_version: Optional[str] = None
+
+
 class AttackActionRequest(BaseModel):
     attack_mode: str = "normal"
     distance_feet: float | None = None
@@ -685,6 +690,11 @@ async def _execute_turn_and_save(
             )
             if is_milestone or is_periodic:
                 _schedule_preparation(result.game_state, milestone=is_milestone)
+            has_compaction_milestone = any(
+                event.type in {"chapter_recorded", "long_rest_taken", "character_leveled_up"}
+                for event in result.timeline_append
+            )
+            _schedule_compaction(result.game_state, recent_milestone=has_compaction_milestone)
         return result, mode
     finally:
         in_flight_handle.release()
@@ -697,6 +707,15 @@ def _schedule_preparation(committed: GameState, *, milestone: bool = True) -> No
     if schedule is not None:
         try:
             schedule(committed, milestone=milestone)
+        except TypeError:
+            schedule(committed)
+
+
+def _schedule_compaction(committed: GameState, *, recent_milestone: bool = False) -> None:
+    schedule = getattr(agent, "schedule_context_compaction", None)
+    if callable(schedule):
+        try:
+            schedule(committed, recent_milestone=recent_milestone)
         except TypeError:
             schedule(committed)
 
@@ -1858,6 +1877,33 @@ async def reset_game_token_usage(game_id: str):
     }
 
 
+@app.post("/api/v1/games/{game_id}/compact")
+async def compact_game_context_endpoint(
+    game_id: str,
+    req: Optional[CompactContextRequest] = None,
+):
+    payload_req = req or CompactContextRequest()
+    state = _load_mutable_game_or_404(game_id)
+    _assert_expected_state_version(state, payload_req.expected_state_version)
+    compact_fn = getattr(agent, "compact_game_context", None)
+    if not callable(compact_fn):
+        raise HTTPException(status_code=501, detail="当前引擎不支持手动上下文整编。")
+    outcome = await asyncio.to_thread(
+        compact_fn,
+        state,
+        archive_chapter=bool(payload_req.archive_chapter),
+    )
+    if outcome:
+        game_storage.save_game(game_id, state)
+    return {
+        "status": "compacted" if outcome else "up_to_date",
+        "compacted": bool(outcome),
+        "kind": outcome.get("kind", "") if isinstance(outcome, dict) else "",
+        "window_number": state.campaign.compaction.window_number,
+        "game_state": state,
+    }
+
+
 @app.post("/api/v1/games/{game_id}/select-adventure")
 async def select_adventure(game_id: str, req: SelectAdventureRequest):
     state = _load_mutable_game_or_404(game_id)
@@ -2140,6 +2186,9 @@ async def delete_game_message(game_id: str, message_index: int):
         )
 
     # 兼容修复前已经落盘、仍携带一次性 pending_turn 的 rewind snapshot，并保留已产生的累计 Token 统计。
+    clear_comp = getattr(agent, "clear_pending_compaction", None)
+    if callable(clear_comp):
+        clear_comp(game_id)
     snapshot = _rewind_safe_state(snapshot)
     snapshot.token_usage = state.token_usage.model_copy(deep=True)
     game_storage.save_turn(game_id, snapshot, expected_version=state.state_version,
@@ -2175,6 +2224,9 @@ async def rewrite_game_message(game_id: str, message_index: int, req: RewriteMes
             detail="This message does not have a rewind snapshot. Continue playing once, then new player messages can be rewritten.",
         )
 
+    clear_comp = getattr(agent, "clear_pending_compaction", None)
+    if callable(clear_comp):
+        clear_comp(game_id)
     snapshot = _rewind_safe_state(snapshot)
     snapshot.token_usage = state.token_usage.model_copy(deep=True)
     in_flight_handle = _reserve_in_flight_turn(
@@ -2240,6 +2292,9 @@ async def retry_game_message(
         )
 
     # retry 是 rewrite 的无编辑快捷入口；服务端解析上一条玩家消息，避免浏览器猜测回滚索引。
+    clear_comp = getattr(agent, "clear_pending_compaction", None)
+    if callable(clear_comp):
+        clear_comp(game_id)
     snapshot = _rewind_safe_state(snapshot)
     snapshot.token_usage = state.token_usage.model_copy(deep=True)
     player_message = visible_messages[player_message_index].content

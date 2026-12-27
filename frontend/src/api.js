@@ -260,6 +260,17 @@ export async function updateReplyLength(gameId, payload) {
   });
 }
 
+export async function compactGameContext(gameId, { archiveChapter = false, expectedStateVersion } = {}) {
+  const payload = { archive_chapter: Boolean(archiveChapter) };
+  if (expectedStateVersion) {
+    payload.expected_state_version = expectedStateVersion;
+  }
+  return request(`/games/${encodeURIComponent(gameId)}/compact`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 
 export async function loadModelConfig() {
   return request("/llm/config");

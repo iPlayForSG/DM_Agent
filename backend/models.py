@@ -504,6 +504,54 @@ class SearchRecord(BaseModel):
         return data
 
 
+class RollingHandoffCheckpoint(BaseModel):
+    """Codex 风格的章内滚动上下文交接检查点（Shift-Handoff Checkpoint）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    checkpoint_id: str = ""
+    window_number: int = 0
+    chapter_number: int = 0
+    chapter_title: str = ""
+    start_visible_index: int = 0
+    covered_visible_count: int = 0
+    covered_turn_number: int = 0
+    history_prefix_sig: str = ""
+    handoff_markdown: str = ""
+    public_recap: str = ""
+    overused_imagery_blacklist: List[str] = Field(default_factory=list)
+
+
+class ArchivedChapterMemory(BaseModel):
+    """完结大章或超长阶段封存的不可变章节记忆卷宗（支持常驻精要索引 + 按需实体动态召回）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    archive_id: str = ""
+    chapter_number: int = 1
+    chapter_title: str = ""
+    start_visible_index: int = 0
+    end_visible_index: int = 0
+    archived_at_turn: int = 0
+    archived_at_time: str = ""
+    executive_digest: str = ""
+    detailed_handoff: str = ""
+    public_summary: str = ""
+    entity_keywords: List[str] = Field(default_factory=list)
+
+
+class CampaignCompactionState(BaseModel):
+    """双层长流程上下文压缩状态（随 GameState 快照持久化，天然支持重写与回档）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    window_number: int = 0
+    chapter_start_visible_index: int = 0
+    active_handoff: Optional[RollingHandoffCheckpoint] = None
+    handoff_history: List[RollingHandoffCheckpoint] = Field(default_factory=list)
+    chapter_archives: List[ArchivedChapterMemory] = Field(default_factory=list)
+
+
 class CampaignFlowState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -524,6 +572,7 @@ class CampaignFlowState(BaseModel):
     active_objectives: List[str] = Field(default_factory=list)
     chronicle_entries: List[Dict[str, Any]] = Field(default_factory=list)
     completed_chapters: List[ChapterRecord] = Field(default_factory=list)
+    compaction: CampaignCompactionState = Field(default_factory=CampaignCompactionState)
 
     def selected_adventure(self) -> Optional[AdventureHook]:
         if not self.selected_adventure_id:
@@ -844,7 +893,42 @@ class InFlightTurnSnapshot(BaseModel):
     roll_records: List[RollRecord] = Field(default_factory=list)
 
 
+class PublicRecapSnapshot(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    window_number: int = 0
+    chapter_number: int = 0
+    chapter_title: str = ""
+    covered_visible_count: int = 0
+    covered_turn_number: int = 0
+    public_recap: str = ""
+
+
+class PublicChapterArchiveSnapshot(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    chapter_number: int = 1
+    chapter_title: str = ""
+    archived_at_turn: int = 0
+    archived_at_time: str = ""
+    public_summary: str = ""
+
+
+class PlayerCompactionSnapshot(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    window_number: int = 0
+    chapter_start_visible_index: int = 0
+    active_recap: Optional[PublicRecapSnapshot] = None
+    chapter_archives: List[PublicChapterArchiveSnapshot] = Field(default_factory=list)
+
+
+class PlayerCampaignFlowSnapshot(CampaignFlowState):
+    compaction: PlayerCompactionSnapshot = Field(default_factory=PlayerCompactionSnapshot)
+
+
 class PlayerGameSnapshot(GameSnapshotFields):
+    campaign: PlayerCampaignFlowSnapshot = Field(default_factory=PlayerCampaignFlowSnapshot)
     known_world: list[Discovery] = Field(default_factory=list)
     in_flight_turn: Optional[InFlightTurnSnapshot] = None
 

@@ -164,6 +164,7 @@ def build_dm_turn_tail(
     pacing_scope: str = "story",
     agenda_context: str = "",
     world_focus_hint: str = "",
+    recalled_chapter_context: str = "",
 ) -> str:
     """构建每回合尾部近因注意力区（阶段目标、篇幅节奏、私有议程时钟、世界焦点、权威游戏状态与按需 RAG）。"""
     retrieved_block = (
@@ -190,6 +191,11 @@ def build_dm_turn_tail(
         tail_sections.append(f"DM 私有议程与时钟：\n{agenda_context}")
     if world_focus_hint:
         tail_sections.append(f"本轮关联世界档案焦点：{world_focus_hint}")
+    if str(recalled_chapter_context or "").strip():
+        tail_sections.append(
+            "按需召回的过往大章深度卷宗（含未揭露暗线，严禁向玩家直白剧透 `[DM幕后未揭露]` 内容）：\n"
+            + str(recalled_chapter_context).strip()
+        )
     tail_sections.append(f"当前权威游戏状态：\n{state_summary}")
     if retrieved_block:
         tail_sections.append(retrieved_block)
@@ -210,6 +216,7 @@ def build_dm_instruction(
     world_context: str = "",
     agenda_context: str = "",
     world_focus_hint: str = "",
+    recalled_chapter_context: str = "",
     **legacy_kwargs,
 ) -> str:
     """按 KV Cache 前缀单调稳定性与 Transformer 首尾注意力分布组装系统提示词：
@@ -258,6 +265,7 @@ def build_dm_instruction(
             pacing_scope=pacing_scope,
             agenda_context=agenda_context,
             world_focus_hint=world_focus_hint,
+            recalled_chapter_context=recalled_chapter_context,
         )
     )
 

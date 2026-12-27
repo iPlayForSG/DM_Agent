@@ -2733,14 +2733,14 @@ class GameLogic:
         return encounter
 
     def get_recent_history(self, limit: int = 12, *, anchored: bool = False) -> str:
-        raw_visible = [msg for msg in self.state.chat_history if msg.kind != "tool_result"]
         if anchored:
-            from chronicle import compute_anchored_history_start
+            from context_compact import render_anchored_recent_history
 
-            start_idx = compute_anchored_history_start(len(raw_visible))
-            visible_history = raw_visible[start_idx:]
-        else:
-            visible_history = raw_visible[-limit:]
+            rendered, _ = render_anchored_recent_history(self.state)
+            return rendered
+
+        raw_visible = [msg for msg in self.state.chat_history if msg.kind != "tool_result"]
+        visible_history = raw_visible[-limit:]
         if not visible_history:
             return "No previous visible conversation."
 

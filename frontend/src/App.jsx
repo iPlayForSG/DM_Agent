@@ -139,6 +139,7 @@ import {
   loadModelConfig,
   loadModelHealth,
   loadMonsterTemplate,
+  compactGameContext,
   removeEncounterCombatant,
   retryGameMessage,
   rewriteGameMessage,
@@ -244,6 +245,8 @@ export default function App() {
   const [characterDeleteMode, setCharacterDeleteMode] = useState(false);
   const [selectedCharacterDeleteIds, setSelectedCharacterDeleteIds] = useState([]);
   const [isControlSaving, setIsControlSaving] = useState(false);
+  const [isCompactingContext, setIsCompactingContext] = useState(false);
+  const [compactNotice, setCompactNotice] = useState("");
 
   const messagesEndRef = useRef(null);
   const chatInputRef = useRef(null);
@@ -646,7 +649,7 @@ export default function App() {
     ];
   }
   const chatComposerDisabled = gameState?.campaign?.phase === "adventure_selection";
-  const isGameMutationBusy = isLoading || isReplyLengthSaving || isControlSaving;
+  const isGameMutationBusy = isLoading || isReplyLengthSaving || isControlSaving || isCompactingContext;
   const chatSubmitDisabled = chatComposerDisabled || isGameMutationBusy;
   const selectedGameDeleteSet = new Set(selectedGameDeleteIds);
   const selectedCharacterDeleteSet = new Set(selectedCharacterDeleteIds);
@@ -1356,6 +1359,42 @@ export default function App() {
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) setReplyLengthMessage(err.message || "保存失败。");
     } finally {
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) setIsReplyLengthSaving(false);
+    }
+  }
+
+  async function handleCompactContext() {
+    if (localActionsLocked) {
+      setCompactNotice(localActionBlockMessage);
+      return;
+    }
+    const gameId = activeGameId;
+    const lifecycleToken = gameLifecycleRef.current;
+    if (!gameId || isGameMutationBusy || !isCurrentGameLifecycle(gameId, lifecycleToken)) return;
+    setIsCompactingContext(true);
+    setCompactNotice("");
+    try {
+      const result = await compactGameContext(gameId, {
+        expectedStateVersion: currentStateVersionRef.current || undefined,
+      });
+      if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
+      if (result?.game_state) {
+        await syncGame(gameId, result.game_state, { preserveRewrite: true, lifecycleToken });
+      }
+      if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
+        setCompactNotice(
+          result?.compacted
+            ? `已整编至记忆检查点 #${result.window_number || 1}。`
+            : "当前对话仍在近期完整记忆窗口内，无需额外压缩。",
+        );
+      }
+    } catch (err) {
+      if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
+        setCompactNotice(err.message || "整编记忆失败。");
+      }
+    } finally {
+      if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
+        setIsCompactingContext(false);
+      }
     }
   }
 
@@ -6237,7 +6276,13 @@ export default function App() {
                   </>
                 ) : (
                   <>
-                    <CampaignChroniclePanel campaign={gameState?.campaign} />
+                    <CampaignChroniclePanel
+                      campaign={gameState?.campaign}
+                      onCompactContext={handleCompactContext}
+                      isCompacting={isCompactingContext}
+                      compactDisabled={isGameMutationBusy || localActionsLocked}
+                      compactNotice={compactNotice}
+                    />
                     <EvidencePanel evidence={evidenceRecords} />
                     <KnownWorldPanel entries={knownWorldEntries} />
                     <TimelinePanel
@@ -6256,7 +6301,13 @@ export default function App() {
           <div className="status-screen anime-fade-in">
             <div className="status-layout">
               <div className="status-main-stack">
-                <CampaignChroniclePanel campaign={gameState?.campaign} />
+                <CampaignChroniclePanel
+                  campaign={gameState?.campaign}
+                  onCompactContext={handleCompactContext}
+                  isCompacting={isCompactingContext}
+                  compactDisabled={isGameMutationBusy || localActionsLocked}
+                  compactNotice={compactNotice}
+                />
                 <TimelinePanel
                   timeline={timeline}
                   title="近期行动时间线"

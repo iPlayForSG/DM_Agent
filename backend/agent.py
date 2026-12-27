@@ -400,6 +400,28 @@ class DMAgent:
             monster_storage=self.monster_storage,
         )
 
+    def schedule_context_compaction(self, committed: GameState, *, recent_milestone: bool = False) -> bool:
+        engine = self.dm_engine
+        if engine.compaction_queue is None:
+            return False
+        bg_model = (
+            engine._create_background_prep_model()
+            if (getattr(engine, "_model", None) is not None or engine.enable_model)
+            else None
+        )
+        return engine.compaction_queue.schedule(
+            committed,
+            model=bg_model,
+            recent_milestone=recent_milestone,
+        )
+
+    def compact_game_context(self, state: GameState, *, archive_chapter: bool = False) -> Optional[Dict[str, Any]]:
+        return self.dm_engine.compact_state_now(state, force_chapter=archive_chapter)
+
+    def clear_pending_compaction(self, game_id: str) -> None:
+        if self.dm_engine.compaction_queue is not None:
+            self.dm_engine.compaction_queue.clear(game_id)
+
     def _apply_llm_environment(self) -> None:
         os.environ["LLM_PROVIDER"] = self.model_provider
         os.environ["LLM_CLI_COMMAND"] = self.cli_command

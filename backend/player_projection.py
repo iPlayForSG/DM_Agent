@@ -120,6 +120,43 @@ def player_payload(value: Any) -> Any:
             public = {}
             for key, child in item.items():
                 # 只转换快照和补丁的保留字段。其它映射中的 "world" 也可能是角色或物品 ID。
+                if key == "compaction" and isinstance(child, dict):
+                    raw_hd = child.get("active_handoff")
+                    raw_recap = child.get("active_recap")
+                    active_hd = (
+                        raw_hd
+                        if isinstance(raw_hd, dict)
+                        else (raw_recap if isinstance(raw_recap, dict) else None)
+                    )
+                    pub_archives = [
+                        {
+                            "chapter_number": int(arc.get("chapter_number") or 0),
+                            "chapter_title": str(arc.get("chapter_title") or ""),
+                            "archived_at_turn": int(arc.get("archived_at_turn") or 0),
+                            "archived_at_time": str(arc.get("archived_at_time") or ""),
+                            "public_summary": str(arc.get("public_summary") or ""),
+                        }
+                        for arc in (child.get("chapter_archives") or [])
+                        if isinstance(arc, dict) and str(arc.get("public_summary") or arc.get("chapter_title") or "").strip()
+                    ]
+                    public["compaction"] = {
+                        "window_number": int(child.get("window_number") or 0),
+                        "chapter_start_visible_index": int(child.get("chapter_start_visible_index") or 0),
+                        "active_recap": (
+                            {
+                                "window_number": int(active_hd.get("window_number") or 0),
+                                "chapter_number": int(active_hd.get("chapter_number") or 0),
+                                "chapter_title": str(active_hd.get("chapter_title") or ""),
+                                "covered_visible_count": int(active_hd.get("covered_visible_count") or 0),
+                                "covered_turn_number": int(active_hd.get("covered_turn_number") or 0),
+                                "public_recap": str(active_hd.get("public_recap") or ""),
+                            }
+                            if active_hd and str(active_hd.get("public_recap") or "").strip()
+                            else None
+                        ),
+                        "chapter_archives": pub_archives,
+                    }
+                    continue
                 if key == "world" and field == "state_delta":
                     # 私有增量可能只覆盖一个 NPC；玩家以同一响应中的完整见闻刷新，避免误清其余见闻。
                     continue
