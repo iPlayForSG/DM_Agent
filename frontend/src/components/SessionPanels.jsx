@@ -475,29 +475,36 @@ function CompanionStatusCard({
         <span className="avatar avatar-companion">盟</span>
         <span className="party-card-title">
           <strong>{companion.name}</strong>
-          <span>{subtitleParts.join(" · ")}</span>
+          <span>
+            {subtitleParts.join(" · ")}
+            {!isOpen && (
+              <>
+                {" · "}
+                {concealed || companion.hp_max == null
+                  ? "实力未明"
+                  : formatHpBarLabel(companion.hp_current, companion.hp_max)}
+              </>
+            )}
+          </span>
         </span>
-        {onToggleControl && !concealed && (
-          <button
-            type="button"
-            className="combat-control-button"
-            disabled={controlDisabled}
-            aria-label={`${companion.name}：${
-              controller === "player" ? "玩家控制，切换为 DM 控制" : "DM 控制，切换为玩家控制"
-            }`}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              onToggleControl(actorRef, controller === "player" ? "dm" : "player");
-            }}
-          >
-            {controller === "player" ? "玩家控制" : "DM 控制"}
-          </button>
-        )}
-        <span className="party-card-hp">
-          {concealed || companion.hp_max == null
-            ? "实力未明"
-            : formatHpBarLabel(companion.hp_current, companion.hp_max)}
+        <span className="party-card-summary-actions">
+          {onToggleControl && !concealed && (
+            <button
+              type="button"
+              className="combat-control-button"
+              disabled={controlDisabled}
+              aria-label={`${companion.name}：${
+                controller === "player" ? "玩家控制，切换为 DM 控制" : "DM 控制，切换为玩家控制"
+              }`}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onToggleControl(actorRef, controller === "player" ? "dm" : "player");
+              }}
+            >
+              {controller === "player" ? "玩家控制" : "DM 控制"}
+            </button>
+          )}
         </span>
       </summary>
 
@@ -897,66 +904,48 @@ export function CharacterStatusCard({
           <span>
             {character.gender ? `${character.gender} · ` : ""}
             {character.class_name_display || localizeClassName(character.class_name)} · {character.level}级
+            {!isOpen && ` · ${formatHpBarLabel(character.hp_current, character.hp_max)}`}
           </span>
         </span>
-        {onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
-          <button
-            type="button"
-            className="party-level-up-badge"
-            disabled={levelUpDisabled || inCombat}
-            title={inCombat ? "战斗结束后可领取里程碑升级" : `领取升级并升至 ${Number(character.level || 1) + 1} 级`}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              onOpenLevelUp(character.character_id);
-            }}
-          >
-            <IconSpark size={12} /> 升级 → {Number(character.level || 1) + 1}级
-          </button>
-        )}
-        {!primary && (
-          <button
-            type="button"
-            className="combat-control-button"
-            disabled={controlDisabled}
-            aria-label={`${character.name}：${
-              actor?.combat_controller === "player" ? "玩家控制，切换为 DM 控制" : "DM 控制，切换为玩家控制"
-            }`}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              onToggleControl(
-                character.character_id,
-                actor?.combat_controller === "player" ? "dm" : "player",
-              );
-            }}
-          >
-            {actor?.combat_controller === "player" ? "玩家控制" : "DM 控制"}
-          </button>
-        )}
-        <span className="party-card-hp">{formatHpBarLabel(character.hp_current, character.hp_max)}</span>
+        <span className="party-card-summary-actions">
+          {!isOpen && onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
+            <button
+              type="button"
+              className="party-level-up-badge"
+              disabled={levelUpDisabled || inCombat}
+              title={inCombat ? "战斗结束后可领取里程碑升级" : `领取升级并升至 ${Number(character.level || 1) + 1} 级`}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onOpenLevelUp(character.character_id);
+              }}
+            >
+              <IconSpark size={11} /> 升至 {Number(character.level || 1) + 1}级
+            </button>
+          )}
+          {!primary && (
+            <button
+              type="button"
+              className="combat-control-button"
+              disabled={controlDisabled}
+              aria-label={`${character.name}：${
+                actor?.combat_controller === "player" ? "玩家控制，切换为 DM 控制" : "DM 控制，切换为玩家控制"
+              }`}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onToggleControl(
+                  character.character_id,
+                  actor?.combat_controller === "player" ? "dm" : "player",
+                );
+              }}
+            >
+              {actor?.combat_controller === "player" ? "玩家控制" : "DM 控制"}
+            </button>
+          )}
+        </span>
       </summary>
       <div className="party-card-body">
-        <div className="hp-bar">
-          <div
-            className="fill"
-            style={{
-              width: `${character.hp_max > 0 ? Math.max(0, Math.min(100, (character.hp_current / character.hp_max) * 100)) : 0}%`,
-            }}
-          />
-          <span className="text">{formatHpBarLabel(character.hp_current, character.hp_max)}</span>
-        </div>
-        <div className="party-vitals">
-          <span>
-            <DescriptionTooltip {...getTermTooltip("护甲等级", "护甲")} /> {character.ac}
-          </span>
-          <span>
-            <DescriptionTooltip {...getTermTooltip("移动速度", "速度")} /> {character.speed}
-          </span>
-          <span>
-            <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} /> {formatSigned(character.initiative_bonus)}
-          </span>
-        </div>
         {onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
           <div className="party-level-up-strip has-token">
             <div className="party-level-up-copy-block">
@@ -980,6 +969,26 @@ export function CharacterStatusCard({
             </button>
           </div>
         )}
+        <div className="hp-bar">
+          <div
+            className="fill"
+            style={{
+              width: `${character.hp_max > 0 ? Math.max(0, Math.min(100, (character.hp_current / character.hp_max) * 100)) : 0}%`,
+            }}
+          />
+          <span className="text">{formatHpBarLabel(character.hp_current, character.hp_max)}</span>
+        </div>
+        <div className="party-vitals">
+          <span>
+            <DescriptionTooltip {...getTermTooltip("护甲等级", "护甲")} /> {character.ac}
+          </span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("移动速度", "速度")} /> {character.speed}
+          </span>
+          <span>
+            <DescriptionTooltip {...getTermTooltip("先攻加值", "先攻")} /> {formatSigned(character.initiative_bonus)}
+          </span>
+        </div>
         <div className="stats-hex compact">
           {STATS.map((stat) => {
             const score = stats[stat] ?? 10;

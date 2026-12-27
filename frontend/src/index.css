@@ -3234,8 +3234,7 @@ button[class^="btn-"] {
 
 .party-card > summary {
   min-height: 58px;
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
@@ -3247,13 +3246,16 @@ button[class^="btn-"] {
   display: none;
 }
 
+.party-card > summary > .avatar {
+  flex-shrink: 0;
+}
+
 .party-card > summary::after {
   content: "▾";
   color: var(--accent-brass-strong);
   font-size: 0.82rem;
-  grid-column: 3;
-  grid-row: 1;
-  justify-self: end;
+  flex-shrink: 0;
+  margin-left: 2px;
   transform: rotate(-90deg);
   transition: transform 0.16s ease;
 }
@@ -3262,25 +3264,15 @@ button[class^="btn-"] {
   transform: rotate(0deg);
 }
 
-.party-card:not(.party-card-primary) > summary > .avatar {
-  grid-column: 1;
-  grid-row: 1 / span 2;
-}
-
-.party-card:not(.party-card-primary) .party-card-title {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.party-card:not(.party-card-primary) .party-card-hp {
-  grid-column: 2;
-  grid-row: 2;
+.party-card-summary-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .combat-control-button {
-  grid-column: 3;
-  grid-row: 2;
-  justify-self: end;
   flex-shrink: 0;
   font-size: 11px;
   font-weight: 600;
@@ -3303,6 +3295,7 @@ button[class^="btn-"] {
 }
 
 .party-card-title {
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -3322,8 +3315,14 @@ button[class^="btn-"] {
   font-size: 0.76rem;
 }
 
+.party-card-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .party-card-hp {
-  padding-right: 18px;
   font-family: var(--utility-font);
   white-space: nowrap;
 }
@@ -5312,9 +5311,9 @@ button[class^="btn-"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin: 6px 0 8px;
-  padding: 7px 10px;
+  gap: 10px;
+  margin: 0 0 2px;
+  padding: 8px 11px;
   border: 1px solid var(--border-card);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
