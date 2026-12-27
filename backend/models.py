@@ -534,6 +534,7 @@ class ArchivedChapterMemory(BaseModel):
     end_visible_index: int = 0
     archived_at_turn: int = 0
     archived_at_time: str = ""
+    history_prefix_sig: str = ""
     executive_digest: str = ""
     detailed_handoff: str = ""
     public_summary: str = ""

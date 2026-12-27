@@ -194,7 +194,13 @@ def reconcile_compaction_for_state(state: GameState) -> bool:
     # 1. 清理超出当前对话长度或前缀不匹配的章节归档
     valid_archives: List[ArchivedChapterMemory] = []
     for arc in comp.chapter_archives:
-        if 0 <= arc.end_visible_index <= total:
+        if (
+            0 <= arc.end_visible_index <= total
+            and (
+                not arc.history_prefix_sig
+                or arc.history_prefix_sig == visible_prefix_signature(visible, arc.end_visible_index)
+            )
+        ):
             valid_archives.append(arc)
         else:
             changed = True
@@ -743,6 +749,7 @@ def generate_compaction_candidate(
                     end_visible_index=archive_end,
                     archived_at_turn=int(work.turn_number),
                     archived_at_time=_format_time_label(work.rules_time_seconds),
+                    history_prefix_sig=visible_prefix_signature(visible, archive_end),
                     executive_digest=str(parsed_arc.get("executive_digest") or ch_summary or ch_title).strip()[:280],
                     detailed_handoff=str(parsed_arc.get("detailed_handoff") or ch_summary or ch_title).strip()[:1200],
                     public_summary=str(parsed_arc.get("public_summary") or ch_summary or ch_title).strip()[:280],
