@@ -715,7 +715,28 @@ class Library:
         from class_resources import LABELS
         for name, label in LABELS.items():
             aliases.setdefault(name, label)
+        try:
+            from level_creation import (
+                FEATURE_LABELS,
+                SPELL_VARIANT_LABELS,
+                SUBCLASS_LABELS,
+                _corpus_feature_catalog,
+            )
+            corpus = _corpus_feature_catalog()
+            for en_title, entry in (corpus.get("en_titles") or {}).items():
+                if en_title and entry:
+                    aliases.setdefault(en_title, entry)
+            aliases.update(SUBCLASS_LABELS)
+            aliases.update(SPELL_VARIANT_LABELS)
+            aliases.update(FEATURE_LABELS)
+        except Exception:
+            pass
         self._localized_alias_lookup = aliases
+        self._localized_alias_fold_lookup = {
+            re.sub(r"\s+", " ", str(k).replace("’", "'")).strip().casefold(): v
+            for k, v in aliases.items()
+            if k and v
+        }
         self._localized_aliases = sorted(aliases.items(), key=lambda item: len(item[0]), reverse=True)
         return self._localized_aliases
 
@@ -729,11 +750,20 @@ class Library:
         exact_display = self._localized_alias_lookup.get(localized) if self._localized_alias_lookup else None
         if exact_display:
             return exact_display
+        fold_key = re.sub(r"\s+", " ", localized.replace("’", "'")).strip().casefold()
+        fold_display = getattr(self, "_localized_alias_fold_lookup", {}).get(fold_key)
+        if fold_display:
+            return fold_display
+
+        if re.search(r"[\u4e00-\u9fff]", localized):
+            localized = strip_bilingual_english(localized)
 
         for english, chinese in aliases:
             if english not in localized and chinese not in localized:
                 continue
             localized = self._replace_alias(localized, english, chinese)
+        if re.search(r"[\u4e00-\u9fff]", localized):
+            localized = strip_bilingual_english(localized)
         return self._strip_duplicate_chinese_aliases(localized)
 
     def localize_rag_snippet(self, snippet: Dict[str, Any]) -> Dict[str, Any]:
@@ -746,3 +776,68 @@ class Library:
 
     def localize_rag_snippets(self, snippets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [self.localize_rag_snippet(snippet) for snippet in snippets or []]
+
+
+_PRESERVED_TABLETOP_TOKENS = frozenset(
+    {
+        "AC", "DC", "HP", "GP", "SP", "CP", "EP", "PP", "XP", "CR", "PB",
+        "LV", "DM", "NPC", "STR", "DEX", "CON", "INT", "WIS", "CHA",
+        "AI", "API", "CLI", "UI", "ID", "URL", "HTTP", "JSON",
+    }
+)
+_DICE_TOKEN_RE = re.compile(r"^\d*[dD]\d+$")
+_BILINGUAL_SUFFIX_RE = re.compile(
+    r"([\u4e00-\u9fff])"
+    r"(\*{2,4})?"
+    r"([ \t]*(?:\r?\n[ \t]*)?)"
+    r"([A-Za-z][A-Za-z0-9'’/\-]*(?:\+)?(?:(?:[ \t]+|\r?\n[ \t]*)(?:[A-Za-z][A-Za-z0-9'’/\-]*|\d+\+?))*)"
+)
+_PARENTHETICAL_BILINGUAL_RE = re.compile(
+    r"([\u4e00-\u9fff])[ \t]*[（(][ \t]*"
+    r"([A-Za-z][A-Za-z0-9'’/\-]*(?:[ \t]+[A-Za-z0-9'’/\-+]+)*)"
+    r"[ \t]*[）)]"
+)
+
+
+def _is_preserved_tabletop_span(span: str) -> bool:
+    clean = re.sub(r"\s+", " ", str(span or "")).strip()
+    if not clean:
+        return True
+    if " " not in clean:
+        if len(clean) <= 1:
+            return True
+        if _DICE_TOKEN_RE.match(clean):
+            return True
+        if clean.upper() in _PRESERVED_TABLETOP_TOKENS:
+            return True
+    return False
+
+
+def strip_bilingual_english(text: str) -> str:
+    """清理中文规则语料中紧随中文词条附带的英文原名批注（如 `至圣斩Divine Smite`、`**1级:圣疗 Lay on Hands**`），保留骰式与规则缩写。"""
+    raw = str(text or "")
+    if not raw or not re.search(r"[\u4e00-\u9fff]", raw):
+        return raw
+
+    def _replace_paren(match: re.Match) -> str:
+        cjk_char, eng = match.group(1), match.group(2)
+        if _is_preserved_tabletop_span(eng):
+            return match.group(0)
+        return cjk_char
+
+    cleaned = _PARENTHETICAL_BILINGUAL_RE.sub(_replace_paren, raw)
+
+    def _replace_inline(match: re.Match) -> str:
+        cjk_char, stars, _sep, eng = match.group(1), (match.group(2) or ""), match.group(3), match.group(4)
+        if _is_preserved_tabletop_span(eng):
+            return match.group(0)
+        # 若原本是 `**施法法器****Spellcasting Focus。**`，去掉中间桥接的 `****` 保持外层粗体闭合
+        if stars == "****":
+            return cjk_char
+        return cjk_char + stars
+
+    cleaned = _BILINGUAL_SUFFIX_RE.sub(_replace_inline, cleaned)
+    # 清理因跨行英文批注被剥离后遗留在星号或中文标点前的多余断行
+    cleaned = re.sub(r"[ \t]*\r?\n[ \t]*(\*+(?=[。，、；：！？）》」』\s]|$)|[。，、；：！？）》」』])", r"\1", cleaned)
+    return cleaned
+

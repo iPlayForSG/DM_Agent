@@ -930,15 +930,23 @@ def _add_display_fields(value):
         owner = value.get("class_name") or value.get("name") or ""
         value = {**value, "resources": project_resources(value["resources"], owner, value.get("level", 1), value.get("subclass_id", ""))}
 
-    if isinstance(value.get("class_features"), list):
-        from level_creation import enrich_feature_entries
-        value = {**value, "class_features": enrich_feature_entries(value["class_features"], library)}
+    owner_class = str(value.get("class_name") or "")
+    for feat_list_key in ("class_features", "new_features", "all_features", "features"):
+        raw_feat_list = value.get(feat_list_key)
+        if (
+            isinstance(raw_feat_list, list)
+            and raw_feat_list
+            and all(isinstance(item, dict) and "level" in item and "name" in item for item in raw_feat_list)
+        ):
+            from level_creation import enrich_feature_entries
+            value = {**value, feat_list_key: enrich_feature_entries(raw_feat_list, library, class_name=owner_class)}
 
     localized = {key: _add_display_fields(item) for key, item in value.items()}
     display_keys = {
         "name",
         "label",
         "description",
+        "rules_text",
         "notes",
         "title",
         "summary",
@@ -953,20 +961,28 @@ def _add_display_fields(value):
         "recovery",
         "origin_feat",
         "class_name",
+        "subclass_spell_variant",
         "background_name",
         "species",
         "school",
     }
+    from library import strip_bilingual_english
+
     for key in display_keys:
         raw = value.get(key)
         if not isinstance(raw, str) or not raw.strip():
+            continue
+        existing_display = localized.get(f"{key}_display")
+        if isinstance(existing_display, str) and existing_display.strip() and existing_display != raw:
+            cleaned_existing = strip_bilingual_english(existing_display)
+            localized[f"{key}_display"] = cleaned_existing
             continue
         # 法术名称是整体标识，缺少中文译名时保留完整英文，避免“See 隐形术”式拼接。
         spell = library.get_spell_details(raw) if key == "name" and ("school" in value or "nameEN" in value) else {}
         display = spell.get("name", raw) if spell else library.localize_game_terms(raw)
         if display != raw:
             localized[f"{key}_display"] = display
-    for key in ("properties", "tags", "traits", "status_effects", "cantrips", "prepared", "feats", "expertise_skills"):
+    for key in ("properties", "tags", "traits", "status_effects", "cantrips", "prepared", "feats", "expertise_skills", "spell_variants"):
         raw_values = value.get(key)
         if not isinstance(raw_values, list):
             continue
@@ -1180,19 +1196,26 @@ def action_options_payload(state: GameState):
                 "items": _build_item_options(character),
                 "skills": sorted(k for k, v in character.skill_proficiencies.items() if int(v or 0) > 0),
                 "saves": sorted(k for k, v in character.save_proficiencies.items() if v),
-                "class_features": _add_display_fields({"class_features": character.class_features}).get("class_features", []),
-                "resources": {
-                    name: {
-                        "current_value": pool.current_value,
-                        "max_value": pool.max_value,
-                        "recovery": pool.recovery,
-                        "description": pool.description,
-                        "display_name": pool.display_name,
-                        "short_rest_recovery": pool.short_rest_recovery,
-                        **resource_tooltip_fields(character.class_name, name, character.level, character.subclass_id),
+                "class_features": _add_display_fields(
+                    {
+                        "class_name": character.class_name,
+                        "class_features": character.class_features,
                     }
-                    for name, pool in character.resources.items()
-                },
+                ).get("class_features", []),
+                "resources": _add_display_fields(
+                    {
+                        name: {
+                            "current_value": pool.current_value,
+                            "max_value": pool.max_value,
+                            "recovery": pool.recovery,
+                            "description": pool.description,
+                            "display_name": pool.display_name,
+                            "short_rest_recovery": pool.short_rest_recovery,
+                            **resource_tooltip_fields(character.class_name, name, character.level, character.subclass_id),
+                        }
+                        for name, pool in character.resources.items()
+                    }
+                ),
                 "attacks": _derive_character_attack_options(character),
                 "features": _derive_character_feature_options(character),
             }

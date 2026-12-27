@@ -10,6 +10,7 @@ import {
   getSpellLevel,
   localizeClassName,
   localizeSkill,
+  localizeSpellVariant,
   localizeSpellcastingMode,
   localizeStat,
 } from "../dndLabels";
@@ -489,7 +490,6 @@ export default function LevelUpModal({
                             }
                           >
                             <strong>{sub.name_display || sub.name}</strong>
-                            <span className="choice-note">{sub.name}</span>
                           </button>
                         );
                       })}
@@ -499,7 +499,7 @@ export default function LevelUpModal({
                     <div className="form-group" style={{ marginTop: 12 }}>
                       <label>结社法术环境</label>
                       <div className="opening-variant-tabs">
-                        {preview.spell_variants.map((variant) => {
+                        {preview.spell_variants.map((variant, vIdx) => {
                           const currentVar =
                             structuralDraft.subclass_spell_variant || preview.subclass_spell_variant;
                           return (
@@ -514,7 +514,7 @@ export default function LevelUpModal({
                                 }))
                               }
                             >
-                              {variant}
+                              {preview.spell_variants_display?.[vIdx] || localizeSpellVariant(variant)}
                             </button>
                           );
                         })}
@@ -651,14 +651,16 @@ export default function LevelUpModal({
                                         ? featTooltip.metadata
                                         : [feat.category === "epic_boon" ? "D&D 2024 传奇恩惠" : "D&D 2024 专长"]
                                     }
-                                    description={featTooltip.description || feat.description}
+                                    description={
+                                      featTooltip.description || feat.description_display || feat.description
+                                    }
                                   />
                                 </strong>
                                 {feat.category === "epic_boon" && (
                                   <span className="feat-cat-tag is-epic">传奇恩惠</span>
                                 )}
                               </div>
-                              <span className="choice-note">{feat.description}</span>
+                              <span className="choice-note">{feat.description_display || feat.description}</span>
                             </button>
                           );
                         })}

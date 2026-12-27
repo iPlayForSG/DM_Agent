@@ -1,5 +1,5 @@
 import DescriptionTooltip from "./DescriptionTooltip";
-import { formatSigned } from "./dndLabels";
+import { formatSigned, localizeSpellVariant, localizeSubclassName } from "./dndLabels";
 import {
   computeSkillModifier,
   getAbilityTooltip,
@@ -58,7 +58,7 @@ export default function LevelBuildChoices({ profile, draft, setDraft, loading, e
             <option value="">请选择子职业</option>
             {profile.subclasses.map((subclass) => (
               <option key={subclass.id} value={subclass.id}>
-                {subclass.name_display}
+                {subclass.name_display || localizeSubclassName(subclass.name)}
               </option>
             ))}
           </select>
@@ -80,8 +80,10 @@ export default function LevelBuildChoices({ profile, draft, setDraft, loading, e
               }))
             }
           >
-            {profile.spell_variants.map((variant) => (
-              <option key={variant}>{variant}</option>
+            {profile.spell_variants.map((variant, vIdx) => (
+              <option key={variant} value={variant}>
+                {profile.spell_variants_display?.[vIdx] || localizeSpellVariant(variant)}
+              </option>
             ))}
           </select>
         </div>

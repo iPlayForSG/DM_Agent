@@ -41,18 +41,39 @@ FEATURE_LABELS = {
     "Relentless Rage": "不灭狂暴", "Persistent Rage": "持久狂暴", "Indomitable Might": "不屈伟力",
     "Primal Champion": "原初斗士", "Lay on Hands": "圣疗之手", "Paladin's Smite": "圣武士斩击",
     "Divine Smite": "神圣斩", "Faithful Steed": "忠实坐骑", "Aura of Protection": "守护灵光",
+    "Aura of Courage": "勇气灵光",
     "Abjure Foes": "斥退强敌", "Radiant Strikes": "光耀打击", "Restoring Touch": "复原之触",
     "Aura Expansion": "灵光扩展", "Favored Enemy": "宿敌", "Deft Explorer": "娴熟探险家",
     "Roving": "漫游", "Tireless": "不知疲倦", "Nature's Veil": "自然面纱",
+    "Precise Hunter": "精准猎手",
     "Feral Senses": "野性感官", "Foe Slayer": "屠敌者", "Innate Sorcery": "先天术法",
-    "Metamagic": "超魔法", "Font of Magic": "魔力泉涌", "Sorcerous Restoration": "术法复苏",
+    "Metamagic": "超魔法", "Metamagic Options": "超魔法选项",
+    "Font of Magic": "魔力泉涌", "Sorcerous Restoration": "术法复苏",
     "Sorcery Incarnate": "术法化身", "Arcane Apotheosis": "奥术神化", "Scholar": "学者",
     "Arcane Recovery": "奥术回想", "Memorize Spell": "铭记法术", "Spell Mastery": "法术精通",
     "Signature Spells": "招牌法术",
+    "Eldritch Invocation Options": "魔能祈唤选项",
+    "Improved Blessed Strikes": "强化受祝打击",
+    "Improved Elemental Fury": "强化元素狂怒",
+    "Improved Cunning Strike": "强化诡诈打击",
+    "Devious Strikes": "诡谲打击",
+    "Inspiring Movement": "鼓舞舞步",
+    "Subclass Feature": "子职业特性",
     "Barbarian Subclass": "野蛮人子职", "Bard Subclass": "吟游诗人子职", "Cleric Subclass": "牧师子职",
     "Druid Subclass": "德鲁伊子职", "Fighter Subclass": "战士子职", "Monk Subclass": "武僧子职",
     "Paladin Subclass": "圣武士子职", "Ranger Subclass": "游侠子职", "Rogue Subclass": "游荡者子职",
     "Sorcerer Subclass": "术士子职", "Warlock Subclass": "邪术师子职", "Wizard Subclass": "法师子职",
+}
+
+SPELL_VARIANT_LABELS = {
+    "Arid Land": "干旱之地",
+    "Polar Land": "极寒之地",
+    "Temperate Land": "温带之地",
+    "Tropical Land": "热带之地",
+    "Arid": "干旱之地",
+    "Polar": "极寒之地",
+    "Temperate": "温带之地",
+    "Tropical": "热带之地",
 }
 
 BUILTIN_FEATURE_DESCRIPTIONS = {
@@ -99,11 +120,27 @@ BUILTIN_FEATURE_DESCRIPTIONS = {
     "Reckless Attack": "你回合首次攻击前可宣布鲁莽攻击：本回合你的力量攻击检定均具优势，但直至你下回合开始前敌人对你的攻击也具优势。",
     "Danger Sense": "只要你未处于失能状态，你进行的敏捷豁免检定具有优势。",
     "Lay on Hands": "拥有总值等于圣武士等级5倍的治疗池。以附赠动作触碰生物恢复任意点数生命，或消耗5点解除其中毒状态。",
+    "Paladin's Smite": "你始终准备着法术《至圣斩》。此外，你可以不消耗法术位施展一次该法术，完成一次长休后重获该免费施展次数。",
+    "Faithful Steed": "你始终准备着法术《寻获坐骑》，且每次长休后可不消耗法术位施展一次该法术。",
     "Aura of Protection": "只要你未处于失能状态，你与你10尺灵光内的盟友进行任何豁免检定时均获得等同你魅力调整值（至少+1）的加值。",
+    "Aura of Courage": "你与你守护灵光范围内的盟友免疫恐慌状态；陷入恐慌的盟友进入灵光期间该状态效应暂停。",
+    "Abjure Foes": "以魔法动作消耗一次引导神力，迫使60尺内等同你魅力调整值数量（至少1名）的敌人进行感知豁免，失败者陷入恐慌且每回合只能移动或动作二选一。",
+    "Radiant Strikes": "你的近战武器或徒手打击每次命中时额外造成1d8光耀伤害。",
+    "Restoring Touch": "使用圣疗恢复生命时，你还可同时每项消耗5点治疗量，移除目标身上的目盲、魅惑、耳聋、恐慌、麻痹或震慑状态。",
+    "Aura Expansion": "你的守护灵光半径扩展至30尺。",
     "Favored Enemy": "你始终准备猎人印记，且拥有无需消耗法术位施展猎人印记的专属次数（长休恢复）。",
+    "Precise Hunter": "你对当前受你《猎人印记》标记的生物发动的攻击检定具有优势。",
     "Innate Sorcery": "以附赠动作释放体内奥术本源（持续1分钟）：你的术士法术豁免难度+1，且你的术士法术攻击检定具有优势。",
     "Font of Magic": "掌握术法点储备，可在术法点与法术位之间灵活转化，并驱动超魔法；长休恢复。",
     "Metamagic": "消耗术法点改造所施法术的形态，例如谨慎法术、远距法术、强效法术、瞬发法术、默发法术或孪生法术。",
+    "Metamagic Options": "从超魔法列表中习得指定数量的超魔法选项，并在升级时可替换其中一项。",
+    "Eldritch Invocation Options": "从魔能祈唤列表中习得指定数量的异界秘术能力，升级时可按规则增学或替换。",
+    "Improved Blessed Strikes": "强化你的受祝打击：神圣打击的额外光耀或死灵伤害提升至2d8；或强力施法命中敌人时为你或10尺内盟友赋予等同感知调整值两倍的临时生命。",
+    "Improved Elemental Fury": "强化你的元素狂怒：强力施法的10尺及以上德鲁伊戏法射程增加300尺；或原初打击额外元素伤害提升至2d8。",
+    "Improved Cunning Strike": "你在单次偷袭中可同时应用最多两种不同的诡诈打击战术效应（分别支付各自所需的偷袭骰代价）。",
+    "Devious Strikes": "为你的诡诈打击解锁更高阶控制选项：重创（失神）、击晕（昏迷）与致盲（目盲）。",
+    "Inspiring Movement": "当敌人在你5尺外结束移动并进入你5尺内时，你可用反应消耗一枚吟游激励骰移动一半速度（不引发借机攻击），并令30尺内一名盟友同样可用反应移动一半速度。",
+    "Subclass Feature": "在该等级获得你所选子职业道途对应的专属进阶特性。",
     "Arcane Recovery": "每天一次，完成短休时可冥想恢复总环阶不超过法师等级一半（向上取整）的已消耗法术位（单环最高5环）。",
     "Scholar": "潜心钻研学术，从奥秘、历史、调查、医药、自然或宗教中选择一项你已熟练的技能获得专精。",
 }
@@ -113,52 +150,109 @@ def _normalize_feature_key(name: str) -> str:
     return re.sub(r"\s+", " ", str(name or "").replace("’", "'")).strip().casefold()
 
 
+CLASS_ZH_NAMES = {
+    "Artificer": "奇械师",
+    "Barbarian": "野蛮人",
+    "Bard": "吟游诗人",
+    "Cleric": "牧师",
+    "Druid": "德鲁伊",
+    "Fighter": "战士",
+    "Monk": "武僧",
+    "Paladin": "圣武士",
+    "Ranger": "游侠",
+    "Rogue": "游荡者",
+    "Sorcerer": "术士",
+    "Warlock": "邪术师",
+    "Wizard": "法师",
+}
+
+
 @lru_cache(maxsize=1)
 def _corpus_feature_catalog():
-    """可选地从本地规范化《玩家手册2024》职业语料提取特性中文译名与原文；缺失时安全退回内置摘要。"""
+    """从本地规范化《玩家手册2024》职业语料提取按职业/子职作用域隔离的特性中文译名与纯净中文规则正文。"""
+    from library import strip_bilingual_english
+
     corpus_dir = Path(__file__).parent / "Knowledge" / "grep_corpus" / "核心规则" / "玩家手册2024" / "角色职业"
     if not corpus_dir.is_dir():
-        return {}
+        return {"by_owner": {}, "by_key": {}, "en_titles": {}}
     heading_pattern = re.compile(r"\*\*(\d+)级\s*[:：]\s*(.+?)\*\*", re.DOTALL)
-    split_pattern = re.compile(r"^(.+?)\s+([A-Za-z][A-Za-z0-9'’ /(),:-]*)$")
-    found = {}
+    split_pattern = re.compile(r"^(.+?[\u4e00-\u9fff）)])\s*([A-Za-z][A-Za-z0-9'’ /(),:-]*)$")
+    by_owner = {}
+    by_key = {}
+    en_titles = {}
     for md_path in sorted(corpus_dir.rglob("*.md")):
         try:
             text = md_path.read_text(encoding="utf-8")
         except OSError:
             continue
+        parent_zh = md_path.parent.name.strip()
+        stem_zh = md_path.stem.strip()
         matches = list(heading_pattern.finditer(text))
         for idx, match in enumerate(matches):
             raw_title = re.sub(r"\s+", " ", match.group(2)).strip()
             parts = split_pattern.match(raw_title)
             if not parts:
                 continue
-            zh_title = parts.group(1).strip()
+            zh_title = strip_bilingual_english(parts.group(1).strip()).strip()
             en_title = parts.group(2).strip()
             body_start = match.end()
             body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
             body = text[body_start:body_end]
-            # 截断到下一个 Markdown 大章节标题之前，防止把子职总起段带入上一条特性。
-            next_section = re.search(r"\n#{1,3}\s+", body)
+            next_section = re.search(r"\n#{1,6}\s+", body)
             if next_section:
                 body = body[:next_section.start()]
-            body = body.strip()
+            body = strip_bilingual_english(body).strip()
             if not body:
                 continue
             key = _normalize_feature_key(en_title)
-            if key not in found:
-                found[key] = {
-                    "name_display": zh_title,
-                    "description": body,
-                    "source_label": f"《玩家手册2024》 · {md_path.stem}",
-                }
-    return found
+            entry = {
+                "name_display": zh_title,
+                "description": body,
+                "source_label": f"《玩家手册2024》 · {stem_zh}",
+                "parent_zh": parent_zh,
+            }
+            if stem_zh and (stem_zh, key) not in by_owner:
+                by_owner[(stem_zh, key)] = entry
+            if parent_zh and (parent_zh, key) not in by_owner:
+                by_owner[(parent_zh, key)] = entry
+            if key not in by_key:
+                by_key[key] = entry
+            if en_title and zh_title and en_title not in en_titles:
+                en_titles[en_title] = zh_title
+    return {"by_owner": by_owner, "by_key": by_key, "en_titles": en_titles}
 
 
-def enrich_feature_entries(features, library=None):
+_CORPUS_OWNER_ALIASES = {
+    "邪术师": ("邪术师", "魔契师"),
+    "奥法诡术师": ("奥法诡术师", "诡术师"),
+    "魅惑学院": ("魅惑学院", "魅心学院"),
+}
+
+
+def _resolve_owner_zh(origin: str, class_name: str = "") -> list[str]:
+    owners: list[str] = []
+    for candidate in (origin, class_name):
+        clean = str(candidate or "").strip()
+        if not clean:
+            continue
+        zh = CLASS_ZH_NAMES.get(clean) or SUBCLASS_LABELS.get(clean) or clean
+        for alias in _CORPUS_OWNER_ALIASES.get(zh, (zh,)):
+            if alias not in owners:
+                owners.append(alias)
+    return owners
+
+
+def enrich_feature_entries(features, library=None, class_name: str = ""):
+    from library import strip_bilingual_english
+
     corpus = _corpus_feature_catalog()
+    by_owner = corpus.get("by_owner") or {}
+    by_key = corpus.get("by_key") or {}
     builtin_by_key = {_normalize_feature_key(k): v for k, v in BUILTIN_FEATURE_DESCRIPTIONS.items()}
-    labels_by_key = {_normalize_feature_key(k): v for k, v in FEATURE_LABELS.items()}
+    labels_by_key = {
+        **{_normalize_feature_key(k): v for k, v in SUBCLASS_LABELS.items()},
+        **{_normalize_feature_key(k): v for k, v in FEATURE_LABELS.items()},
+    }
     enriched = []
     for raw_feature in features or []:
         if not isinstance(raw_feature, dict):
@@ -167,19 +261,49 @@ def enrich_feature_entries(features, library=None):
         feature = dict(raw_feature)
         raw_name = str(feature.get("name") or "").strip()
         key = _normalize_feature_key(raw_name)
-        corpus_hit = corpus.get(key) or {}
-        if not feature.get("name_display") or feature.get("name_display") == raw_name:
-            localized = (
-                FEATURE_LABELS.get(raw_name)
-                or labels_by_key.get(key)
-                or corpus_hit.get("name_display")
-                or (library.localize_game_terms(raw_name) if library else raw_name)
+        owner_candidates = _resolve_owner_zh(str(feature.get("origin") or ""), class_name)
+        corpus_hit = {}
+        for owner_zh in owner_candidates:
+            if (owner_zh, key) in by_owner:
+                corpus_hit = by_owner[(owner_zh, key)]
+                break
+        if not corpus_hit and not owner_candidates:
+            corpus_hit = by_key.get(key) or {}
+
+        localized = (
+            FEATURE_LABELS.get(raw_name)
+            or SUBCLASS_LABELS.get(raw_name)
+            or labels_by_key.get(key)
+            or corpus_hit.get("name_display")
+            or (library.localize_game_terms(raw_name) if library else raw_name)
+        )
+        existing_display = str(feature.get("name_display") or "").strip()
+        if not existing_display or existing_display == raw_name or re.search(r"[A-Za-z]", existing_display):
+            feature["name_display"] = strip_bilingual_english(localized)
+        else:
+            feature["name_display"] = strip_bilingual_english(existing_display)
+
+        raw_desc = str(feature.get("description") or "").strip()
+        if not raw_desc:
+            description = (
+                corpus_hit.get("description")
+                or BUILTIN_FEATURE_DESCRIPTIONS.get(raw_name)
+                or builtin_by_key.get(key)
+                or (
+                    f"选择并开启该职业的专精道途（{feature['name_display']}），解锁后续等级对应的子职业特性。"
+                    if raw_name.endswith(" Subclass")
+                    else ""
+                )
+                or (
+                    f"正式踏入「{feature['name_display']}」子职业道途，获得该道途在当前等级授予的专属能力。"
+                    if raw_name in SUBCLASS_LABELS
+                    else ""
+                )
             )
-            feature["name_display"] = localized
-        if not feature.get("description"):
-            description = corpus_hit.get("description") or BUILTIN_FEATURE_DESCRIPTIONS.get(raw_name) or builtin_by_key.get(key) or ""
             if description:
-                feature["description"] = description
+                feature["description"] = strip_bilingual_english(description)
+        else:
+            feature["description"] = strip_bilingual_english(raw_desc)
         if not feature.get("source_label") and corpus_hit.get("source_label"):
             feature["source_label"] = corpus_hit["source_label"]
         enriched.append(feature)
@@ -341,10 +465,20 @@ def options(rules, character):
         elif name == "Rogue": expertise_count = 4 if level >= 6 else 2
         elif name == "Ranger": expertise_count = 3 if level >= 9 else 1
         elif name == "Wizard": expertise_count = 1
-    features = [{**feature, "origin": name} for feature in data["features"] if feature["level"] <= level]
+    sub_feature_levels = {int(f.get("level") or 0) for f in (subclass["features"] if subclass else [])}
+    features = [
+        {**feature, "origin": name}
+        for feature in data["features"]
+        if feature["level"] <= level
+        and not (
+            subclass
+            and int(feature.get("level") or 0) in sub_feature_levels
+            and (feature.get("name") == "Subclass Feature" or str(feature.get("name") or "").endswith(" Subclass"))
+        )
+    ]
     if subclass:
         features += [{**feature, "origin": subclass["name"]} for feature in subclass["features"] if feature["level"] <= level]
-    features = enrich_feature_entries(features, rules.library)
+    features = enrich_feature_entries(features, rules.library, class_name=name)
     weapon_previews = {}
     preview_actor = character.model_copy(update={"stats": Stats(**scores)})
     for item in get_shop_catalog():

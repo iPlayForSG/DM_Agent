@@ -153,14 +153,142 @@ export const AI_GENERATED_ADVENTURE_ID = "adv-ai-generated";
 export const CUSTOM_OPENING_ADVENTURE_ID = "adv-custom-opening";
 
 export const CLASS_RESOURCE_NAME_LABELS = {
-  "Wild Shape": "野性变身",
-  "Second Wind": "二次呼吸",
+  "Wild Shape": "荒野形态",
+  "Second Wind": "回气",
+  "Action Surge": "动作如潮",
+  "Indomitable": "不屈",
   "Lay on Hands": "圣疗之手",
   "Channel Divinity": "引导神力",
   "Rage": "狂暴",
-  "Sorcery Points": "法术点",
-  "Ki Points": "气力点",
+  "Sorcery Points": "术法点",
+  "Focus Points": "专注点",
+  "Ki Points": "专注点",
   "Bardic Inspiration": "吟游激励",
+  "Favored Enemy": "宿敌（猎人印记）",
+  "Innate Sorcery": "先天术法",
+  "Arcane Recovery": "奥术回想",
+  "Uncanny Metabolism": "非凡代谢",
+  "Sorcerous Restoration": "术法复苏",
+  "Magical Cunning": "秘法回流",
+  "Contact Patron": "联络宗主",
+  "Divine Intervention": "神圣干预",
+  "Divine Smite": "至圣斩（免费施法）",
+  "Find Steed": "寻获坐骑（免费施法）",
+  "Tireless": "不倦",
+  "Nature's Veil": "自然面纱",
+  "Stroke of Luck": "幸运一击",
+  "Superiority Dice": "卓越骰",
+  "Psionic Energy Dice": "灵能骰",
+};
+
+export const SUBCLASS_NAME_LABELS = {
+  "Path of the Berserker": "狂战士道途",
+  "path-of-the-berserker": "狂战士道途",
+  "Path of the Wild Heart": "兽心道途",
+  "path-of-the-wild-heart": "兽心道途",
+  "Path of the World Tree": "世界树道途",
+  "path-of-the-world-tree": "世界树道途",
+  "Path of the Zealot": "狂热者道途",
+  "path-of-the-zealot": "狂热者道途",
+  "College of Dance": "舞蹈学院",
+  "college-of-dance": "舞蹈学院",
+  "College of Glamour": "魅惑学院",
+  "college-of-glamour": "魅惑学院",
+  "College of Lore": "逸闻学院",
+  "college-of-lore": "逸闻学院",
+  "College of Valor": "勇气学院",
+  "college-of-valor": "勇气学院",
+  "Life Domain": "生命领域",
+  "life-domain": "生命领域",
+  "Light Domain": "光明领域",
+  "light-domain": "光明领域",
+  "Trickery Domain": "诡术领域",
+  "trickery-domain": "诡术领域",
+  "War Domain": "战争领域",
+  "war-domain": "战争领域",
+  "Circle of the Land": "大地结社",
+  "circle-of-the-land": "大地结社",
+  "Circle of the Moon": "月亮结社",
+  "circle-of-the-moon": "月亮结社",
+  "Circle of the Sea": "海洋结社",
+  "circle-of-the-sea": "海洋结社",
+  "Circle of the Stars": "星辰结社",
+  "circle-of-the-stars": "星辰结社",
+  "Battle Master": "战斗大师",
+  "battle-master": "战斗大师",
+  "Champion": "勇士",
+  "champion": "勇士",
+  "Eldritch Knight": "奥法骑士",
+  "eldritch-knight": "奥法骑士",
+  "Psi Warrior": "灵能武士",
+  "psi-warrior": "灵能武士",
+  "Warrior of Mercy": "慈悲武者",
+  "warrior-of-mercy": "慈悲武者",
+  "Warrior of Shadow": "暗影武者",
+  "warrior-of-shadow": "暗影武者",
+  "Warrior of the Elements": "元素武者",
+  "warrior-of-the-elements": "元素武者",
+  "Warrior of the Open Hand": "散打武者",
+  "warrior-of-the-open-hand": "散打武者",
+  "Oath of Devotion": "奉献之誓",
+  "oath-of-devotion": "奉献之誓",
+  "Oath of Glory": "荣耀之誓",
+  "oath-of-glory": "荣耀之誓",
+  "Oath of the Ancients": "古贤之誓",
+  "oath-of-the-ancients": "古贤之誓",
+  "Oath of Vengeance": "复仇之誓",
+  "oath-of-vengeance": "复仇之誓",
+  "Beast Master": "驯兽师",
+  "beast-master": "驯兽师",
+  "Fey Wanderer": "妖精漫游者",
+  "fey-wanderer": "妖精漫游者",
+  "Gloom Stalker": "幽域追猎者",
+  "gloom-stalker": "幽域追猎者",
+  "Hunter": "猎人",
+  "hunter": "猎人",
+  "Arcane Trickster": "奥法诡术师",
+  "arcane-trickster": "奥法诡术师",
+  "Assassin": "刺客",
+  "assassin": "刺客",
+  "Soulknife": "魂刃",
+  "soulknife": "魂刃",
+  "Thief": "盗贼",
+  "thief": "盗贼",
+  "Aberrant Sorcery": "畸变术法",
+  "aberrant-sorcery": "畸变术法",
+  "Clockwork Sorcery": "时钟术法",
+  "clockwork-sorcery": "时钟术法",
+  "Draconic Sorcery": "龙族术法",
+  "draconic-sorcery": "龙族术法",
+  "Wild Magic Sorcery": "狂野魔法",
+  "wild-magic-sorcery": "狂野魔法",
+  "Archfey Patron": "至高妖精宗主",
+  "archfey-patron": "至高妖精宗主",
+  "Celestial Patron": "天界宗主",
+  "celestial-patron": "天界宗主",
+  "Fiend Patron": "邪魔宗主",
+  "fiend-patron": "邪魔宗主",
+  "Great Old One Patron": "旧日支配者宗主",
+  "great-old-one-patron": "旧日支配者宗主",
+  "Abjurer": "防护师",
+  "abjurer": "防护师",
+  "Diviner": "预言师",
+  "diviner": "预言师",
+  "Evoker": "塑能师",
+  "evoker": "塑能师",
+  "Illusionist": "幻术师",
+  "illusionist": "幻术师",
+};
+
+export const SPELL_VARIANT_LABELS = {
+  "Arid Land": "干旱之地",
+  "Polar Land": "极寒之地",
+  "Temperate Land": "温带之地",
+  "Tropical Land": "热带之地",
+  "Arid": "干旱之地",
+  "Polar": "极寒之地",
+  "Temperate": "温带之地",
+  "Tropical": "热带之地",
 };
 
 export const CLASS_NAME_LABELS = {
@@ -676,7 +804,28 @@ export const localizeSkill = (skill) => {
   return SKILL_LABELS[key] || skill;
 };
 
-export const localizeClassResource = (name) => CLASS_RESOURCE_NAME_LABELS[name] || name;
+export const localizeClassResource = (name) => {
+  if (!name) return name;
+  const trimmed = String(name).trim();
+  if (CLASS_RESOURCE_NAME_LABELS[trimmed]) return CLASS_RESOURCE_NAME_LABELS[trimmed];
+  const arcanumMatch = trimmed.match(/^Mystic Arcanum\s*\((\d+)\)$/i);
+  if (arcanumMatch) return `${arcanumMatch[1]}环玄奥秘法`;
+  const sigMatch = trimmed.match(/^Signature Spell\s*(\d+)$/i);
+  if (sigMatch) return `招牌法术${sigMatch[1]}（免费施法）`;
+  return name;
+};
+
+export const localizeSubclassName = (value) => {
+  if (!value) return value;
+  const trimmed = String(value).trim();
+  return SUBCLASS_NAME_LABELS[trimmed] || SUBCLASS_NAME_LABELS[trimmed.toLowerCase()] || value;
+};
+
+export const localizeSpellVariant = (value) => {
+  if (!value) return value;
+  const trimmed = String(value).trim();
+  return SPELL_VARIANT_LABELS[trimmed] || value;
+};
 
 export const localizeClassName = (value) => {
   if (!value) return value;

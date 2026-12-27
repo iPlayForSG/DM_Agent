@@ -29,6 +29,7 @@ import {
   localizeSide,
   localizeSkill,
   localizeStat,
+  localizeSubclassName,
 } from "../dndLabels";
 import {
   ALL_SKILL_KEYS,
@@ -1118,7 +1119,12 @@ export function CharacterStatusCard({
                 <div className="sheet-row">
                   <DescriptionTooltip
                     label={resource.display_name || localizeClassResource(name)}
-                    description={resource.rules_text || resource.description_display || resource.description}
+                    description={
+                      resource.rules_text_display ||
+                      resource.rules_text ||
+                      resource.description_display ||
+                      resource.description
+                    }
                     metadata={[resource.rules_source].filter(Boolean)}
                   />
                   <strong>
@@ -1214,7 +1220,11 @@ export function CharacterStatusCard({
         {classFeatures.length > 0 && (
           <details className="sheet-section">
             <summary>
-              职业特性 · {character.subclass_name || localizeClassName(character.class_name)} · {character.level}级
+              职业特性 ·{" "}
+              {character.subclass_name
+                ? localizeSubclassName(character.subclass_name)
+                : localizeClassName(character.class_name)}{" "}
+              · {character.level}级
             </summary>
             {classFeatures.map((feature, index) => (
               <div className="timeline-content" key={`${feature.name}-${index}`}>

@@ -22,6 +22,7 @@ import {
   localizeSpeciesName,
   localizeSpellcastingMode,
   localizeStat,
+  localizeSubclassName,
 } from "../dndLabels";
 import {
   ALL_SKILL_KEYS,
@@ -141,7 +142,7 @@ export default function CharacterSheetDetail({
               metadata={classInfo.metadata}
               description={classInfo.description}
             />{" "}
-            {level}级{character.subclass_name ? `（${character.subclass_name}）` : ""} ·{" "}
+            {level}级{character.subclass_name ? `（${localizeSubclassName(character.subclass_name)}）` : ""} ·{" "}
             <DescriptionTooltip {...getTermTooltip("熟练加值", `熟练加值 +${profBonus}`)} />
           </p>
         </div>
@@ -242,7 +243,7 @@ export default function CharacterSheetDetail({
             {character.subclass_name && (
               <div>
                 <span>子职业</span>
-                <strong>{character.subclass_name}</strong>
+                <strong>{localizeSubclassName(character.subclass_name)}</strong>
               </div>
             )}
             <div>
@@ -416,7 +417,12 @@ export default function CharacterSheetDetail({
               <div key={name} className="sheet-row">
                 <DescriptionTooltip
                   label={resource.display_name || localizeClassResource(name)}
-                  description={resource.rules_text || resource.description_display || resource.description}
+                  description={
+                    resource.rules_text_display ||
+                    resource.rules_text ||
+                    resource.description_display ||
+                    resource.description
+                  }
                   metadata={[resource.rules_source].filter(Boolean)}
                 />
                 <strong>

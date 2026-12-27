@@ -93,6 +93,7 @@ import {
   localizeSize,
   localizeSkill,
   localizeSpeciesName,
+  localizeSubclassName,
   localizeSpellcastingMode,
   localizeStat,
   mapMessages,
@@ -451,7 +452,9 @@ export default function App() {
       character.species_display || (character.species ? localizeSpeciesName(character.species) : "");
     if (speciesLabel) parts.push(speciesLabel);
     const clsLabel = character.class_name_display || localizeClassName(character.class_name);
-    const clsWithSub = character.subclass_name ? `${clsLabel}（${character.subclass_name}）` : clsLabel;
+    const clsWithSub = character.subclass_name
+      ? `${clsLabel}（${localizeSubclassName(character.subclass_name)}）`
+      : clsLabel;
     if (clsWithSub) parts.push(clsWithSub);
     parts.push(`${character.level || 1}级`);
     if (duplicateCharacterNames.has(String(character.name || "").trim())) {
@@ -4243,7 +4246,10 @@ export default function App() {
                                 <DescriptionTooltip
                                   label={resource.display_name || localizeClassResource(name)}
                                   description={
-                                    resource.rules_text || resource.description_display || resource.description
+                                    resource.rules_text_display ||
+                                    resource.rules_text ||
+                                    resource.description_display ||
+                                    resource.description
                                   }
                                   metadata={[resource.rules_source].filter(Boolean)}
                                 />{" "}
@@ -4521,7 +4527,9 @@ export default function App() {
                   <div className="builder-preview-card">
                     <h3>职业构筑 · {charDraft.level || 1}级</h3>
                     <p className="spell-meta">
-                      {currentLevelProfile?.subclass_name ? `${currentLevelProfile.subclass_name} · ` : ""}
+                      {currentLevelProfile?.subclass_name
+                        ? `${localizeSubclassName(currentLevelProfile.subclass_name)} · `
+                        : ""}
                       <DescriptionTooltip
                         {...getTermTooltip(
                           "熟练加值",
