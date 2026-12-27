@@ -673,6 +673,8 @@ class AgentToolService:
         summary: str,
         chapter_number: int = 0,
         completed: bool = False,
+        next_chapter_title: str = "",
+        next_chapter_summary: str = "",
     ) -> AgentToolExecution:
         logic = GameLogic(state)
         result = logic.record_chapter_progress(
@@ -680,12 +682,24 @@ class AgentToolService:
             summary=summary,
             chapter_number=chapter_number,
             completed=completed,
+            next_chapter_title=next_chapter_title,
+            next_chapter_summary=next_chapter_summary,
         )
         chapter = result["chapter"]
-        payload = chapter.model_dump(mode="json")
+        payload = {
+            **chapter.model_dump(mode="json"),
+            "current_chapter_number": state.campaign.current_chapter_number,
+            "current_chapter_title": state.campaign.current_chapter_title,
+        }
+        msg = f"章节已记录：{chapter.chapter_number} - {chapter.title}"
+        if completed:
+            msg = (
+                f"第 {chapter.chapter_number} 章《{chapter.title}》已完结，已切换至第 "
+                f"{state.campaign.current_chapter_number} 章《{state.campaign.current_chapter_title}》"
+            )
         return self._success(
             tool_name="campaign.record_chapter_progress",
-            summary=f"章节已记录：{chapter.chapter_number} - {chapter.title}",
+            summary=msg,
             payload=payload,
             event_type="chapter_recorded",
             state_patch=result["patch"],
@@ -2124,7 +2138,7 @@ class AgentToolService:
         event_summaries = [
             str(ev.get("summary") or "").strip()
             for ev in logic.effect_events
-            if ev.get("type") in {"death_save", "spell_save"} and str(ev.get("summary") or "").strip()
+            if ev.get("type") in {"death_save", "spell_save", "heroic_warrior_inspiration"} and str(ev.get("summary") or "").strip()
         ]
         if event_summaries:
             summary += " | " + " | ".join(event_summaries)
@@ -3104,21 +3118,64 @@ class AgentToolService:
         character_ref: str,
         granted: bool = True,
         reason: str = "",
+        transfer_to_ref: str = "",
     ) -> AgentToolExecution:
+        from rest_rules import grant_heroic_inspiration_with_overflow
+
         logic = GameLogic(state)
         character = logic.get_character(character_ref)
         if not character:
             return self._error(f"Character not found: {character_ref}")
 
-        character.inspiration = bool(granted)
-        state_str = "获得英雄激励" if character.inspiration else "消耗/移除英雄激励"
-        summary = f"{character.name} {state_str}"
+        if not granted:
+            character.inspiration = False
+            summary = f"{character.name} 消耗/移除英雄激励"
+            if reason:
+                summary += f" | {self.library.localize_game_terms(reason)}"
+            payload = {
+                "character_id": character.character_id,
+                "character_name": character.name,
+                "inspiration": False,
+                "reason": reason,
+            }
+            return self._success(
+                tool_name="character.set_inspiration",
+                summary=summary,
+                payload=payload,
+                event_type="inspiration_updated",
+                content=reason,
+                state_patch={"characters": {character.character_id: {"inspiration": False}}},
+            )
+
+        outcome = grant_heroic_inspiration_with_overflow(
+            state,
+            character,
+            preferred_transfer_ref=transfer_to_ref,
+        )
+        recipient = outcome.get("recipient")
+        overflow_from = outcome.get("overflow_from")
+        if recipient is None:
+            summary = f"{character.name} 与全队成员当前均已持有英雄激励（每人上限 1 个）"
+            patch_chars: Dict[str, Any] = {}
+            target_char = character
+        elif overflow_from is not None:
+            summary = f"{character.name} 已有英雄激励，按 2024 溢出规则将新获得的英雄激励转交给 {recipient.name}"
+            patch_chars = {recipient.character_id: {"inspiration": True}}
+            target_char = recipient
+        else:
+            summary = f"{recipient.name} 获得英雄激励"
+            patch_chars = {recipient.character_id: {"inspiration": True}}
+            target_char = recipient
+
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         payload = {
-            "character_id": character.character_id,
-            "character_name": character.name,
-            "inspiration": character.inspiration,
+            "character_id": target_char.character_id,
+            "character_name": target_char.name,
+            "requested_character_id": character.character_id,
+            "requested_character_name": character.name,
+            "overflow_transferred": bool(recipient is not None and overflow_from is not None),
+            "inspiration": bool(target_char.inspiration),
             "reason": reason,
         }
         return self._success(
@@ -3127,7 +3184,7 @@ class AgentToolService:
             payload=payload,
             event_type="inspiration_updated",
             content=reason,
-            state_patch={"characters": {character.character_id: {"inspiration": character.inspiration}}},
+            state_patch={"characters": patch_chars} if patch_chars else {},
         )
 
     def level_up_character(

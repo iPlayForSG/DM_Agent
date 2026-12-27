@@ -48,7 +48,8 @@ def effect_patch(logic):
                                   "concentration_spell_level": value.concentration_spell_level, "temp_hp": value.temp_hp,
                                   "temp_hp_source": value.temp_hp_source, "hp_current": value.hp_current,
                                   "defeat_state": value.defeat_state, "death_save_successes": value.death_save_successes,
-                                  "death_save_failures": value.death_save_failures, "is_stable": value.is_stable} for key, value in state.characters.items()}}
+                                  "death_save_failures": value.death_save_failures, "is_stable": value.is_stable,
+                                  "inspiration": value.inspiration} for key, value in state.characters.items()}}
     if state.encounter:
         patch['encounter'] = {
             "auto_death_save_rounds": dict(state.encounter.auto_death_save_rounds),
@@ -394,6 +395,7 @@ def advance_with_effects(logic):
             logic._reset_turn_action_state(encounter)
         logic._maybe_settle_turn_death_save(next_actor)
         if logic._combatant_can_take_turn(next_actor):
+            logic._maybe_grant_champion_heroic_warrior(next_actor)
             return next_actor
         if next_actor.defeat_state != 'dead':
             logic.effect_events.append({'type':'turn_skipped','target_name':next_actor.name,'reason':'无法行动，仍结算回合末事件'})

@@ -38,6 +38,91 @@ CLASS_HIT_DICE: Dict[str, int] = {
 
 WARLOCK_NAMES = {"warlock", "魔契师", "邪术师"}
 HUMAN_SPECIES = {"human", "人类"}
+MUSICIAN_FEATS = {"musician", "音乐家"}
+
+
+def grant_heroic_inspiration_with_overflow(
+    state: GameState,
+    recipient: Character,
+    *,
+    preferred_transfer_ref: str = "",
+) -> Dict[str, Any]:
+    """按 D&D 5e 2024『一次只有一个（Only One at a Time）』与溢出转交规则授予英雄激励：
+    - 若目标尚无英雄激励，直接授予目标；
+    - 若目标已有英雄激励，自动转交给 preferred_transfer_ref（若有效且尚无激励）或小队中第一位尚无英雄激励的存活同伴。
+    """
+    if not recipient.inspiration:
+        recipient.inspiration = True
+        return {
+            "granted": True,
+            "recipient": recipient,
+            "overflow_from": None,
+            "wasted": False,
+        }
+
+    logic = GameLogic(state)
+    candidate: Optional[Character] = None
+    if preferred_transfer_ref:
+        explicit = logic.get_character(preferred_transfer_ref)
+        if explicit and explicit.character_id != recipient.character_id and explicit.defeat_state != "dead" and not explicit.inspiration:
+            candidate = explicit
+    if candidate is None:
+        candidate = next(
+            (
+                c
+                for c in state.characters.values()
+                if c.character_id != recipient.character_id and c.defeat_state != "dead" and not c.inspiration
+            ),
+            None,
+        )
+    if candidate is not None:
+        candidate.inspiration = True
+        return {
+            "granted": True,
+            "recipient": candidate,
+            "overflow_from": recipient,
+            "wasted": False,
+        }
+    return {
+        "granted": False,
+        "recipient": None,
+        "overflow_from": recipient,
+        "wasted": True,
+    }
+
+
+def _apply_musician_encouraging_song(
+    state: GameState,
+    resting_targets: List[Character],
+    char_patches: Dict[str, Any],
+) -> List[str]:
+    """D&D 5e 2024 起源专长『音乐家（鼓舞之歌）』：短休或长休完成时，令至多等于熟练加值数量的盟友获得英雄激励。"""
+    notes: List[str] = []
+    for musician in resting_targets:
+        all_feats = {
+            str(f or "").strip().casefold()
+            for f in ([musician.origin_feat] if musician.origin_feat else []) + list(musician.feats or [])
+            if str(f or "").strip()
+        }
+        if not (all_feats & MUSICIAN_FEATS):
+            continue
+        pb = 2 + (max(1, int(musician.level or 1)) - 1) // 4
+        recipients: List[str] = []
+        # 优先赋予尚无英雄激励的盟友，若仍有剩余名额再惠及自身
+        ordered_candidates = [
+            *(c for c in state.characters.values() if c.character_id != musician.character_id and c.defeat_state != "dead"),
+            musician,
+        ]
+        for ally in ordered_candidates:
+            if len(recipients) >= pb:
+                break
+            if not ally.inspiration:
+                ally.inspiration = True
+                char_patches.setdefault(ally.character_id, {})["inspiration"] = True
+                recipients.append(ally.name)
+        if recipients:
+            notes.append(f"{musician.name}奏响【鼓舞之歌】，令 {'、'.join(recipients)} 获得英雄激励")
+    return notes
 
 
 def class_hit_die(class_name: str) -> int:
@@ -218,8 +303,11 @@ def take_short_rest(
             "pact_slots_restored": False,
         })
 
+    musician_notes = _apply_musician_encouraging_song(state, targets, char_patches)
     summary_parts = [f"{r['name']} HP {r['hp_before']}→{r['hp_after']}/{r['hp_max']}" for r in reports]
     summary = f"短休完成（1 小时）：{'；'.join(summary_parts)}"
+    if musician_notes:
+        summary += f"（{'；'.join(musician_notes)}）"
     logic.append_adventure_log(summary)
     rest_patch: Dict[str, Any] = {
         "characters": char_patches,
@@ -262,6 +350,7 @@ def take_long_rest(
     char_patches: Dict[str, Any] = {}
     reports: List[Dict[str, Any]] = []
 
+    inspiration_notes: List[str] = []
     for char in targets:
         hp_before = char.hp_current
         exhaustion_before = int(char.exhaustion_level or 0)
@@ -284,11 +373,6 @@ def take_long_rest(
 
         if char.exhaustion_level > 0:
             char.exhaustion_level = max(0, char.exhaustion_level - 1)
-
-        gained_human_inspiration = False
-        if str(char.species or "").strip().casefold() in HUMAN_SPECIES:
-            char.inspiration = True
-            gained_human_inspiration = True
 
         char_patches[char.character_id] = {
             "hp_current": char.hp_current,
@@ -317,8 +401,27 @@ def take_long_rest(
             "hit_dice_remaining": char.hit_dice_remaining,
             "exhaustion_before": exhaustion_before,
             "exhaustion_after": char.exhaustion_level,
-            "gained_human_inspiration": gained_human_inspiration,
+            "gained_human_inspiration": False,
+            "overflow_inspiration_to": "",
         })
+
+    # 在所有休整角色基础状态结清后统一结算人类『机敏』与『音乐家』英雄激励（支持 2024 溢出转交未持激励同伴）
+    report_by_id = {r["character_id"]: r for r in reports}
+    for char in targets:
+        if str(char.species or "").strip().casefold() not in HUMAN_SPECIES:
+            continue
+        outcome = grant_heroic_inspiration_with_overflow(state, char)
+        rec = outcome.get("recipient")
+        if rec is not None:
+            char_patches.setdefault(rec.character_id, {})["inspiration"] = True
+            if rec.character_id == char.character_id:
+                report_by_id[char.character_id]["gained_human_inspiration"] = True
+                inspiration_notes.append(f"{char.name}触发人类【机敏】获得英雄激励")
+            else:
+                report_by_id[char.character_id]["overflow_inspiration_to"] = rec.name
+                inspiration_notes.append(f"{char.name}触发人类【机敏】，已有英雄激励按规则转交给 {rec.name}")
+
+    inspiration_notes.extend(_apply_musician_encouraging_song(state, targets, char_patches))
 
     companion_patches: Dict[str, Any] = {}
     for comp in state.scene_actors.values():
@@ -352,6 +455,8 @@ def take_long_rest(
         })
 
     summary = f"长休完成（8 小时）：{', '.join(r['name'] for r in reports)} 生命值、全部生命骰、法术位与职业资源已恢复。"
+    if inspiration_notes:
+        summary += f"（{'；'.join(inspiration_notes)}）"
     logic.append_adventure_log(summary)
     rest_patch: Dict[str, Any] = {
         "characters": char_patches,

@@ -684,6 +684,8 @@ class GameActionService:
         summary: str,
         chapter_number: int = 0,
         completed: bool = False,
+        next_chapter_title: str = "",
+        next_chapter_summary: str = "",
     ) -> Dict[str, Any]:
         logic = GameLogic(state)
         result = logic.record_chapter_progress(
@@ -691,6 +693,8 @@ class GameActionService:
             summary=summary,
             chapter_number=chapter_number,
             completed=completed,
+            next_chapter_title=next_chapter_title,
+            next_chapter_summary=next_chapter_summary,
         )
         chapter = result["chapter"]
         return self._append_result(

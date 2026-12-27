@@ -97,10 +97,18 @@ class RecordMajorExperienceArgs(BaseModel):
 
 
 class RecordChapterProgressArgs(BaseModel):
-    chapter_title: str
-    summary: str
-    chapter_number: int = Field(default=0)
-    completed: bool = Field(default=False)
+    chapter_title: str = Field(description="本章纯标题（无需附带“第一章：”或模组总名，系统会自动排版章号）。")
+    summary: str = Field(description="本章当前推进概况或完结总结。")
+    chapter_number: int = Field(default=0, description="章节序号（从 1 开始；传 0 时默认取当前未完结章号）。")
+    completed: bool = Field(default=False, description="本章是否已正式完结。设为 True 时将封存本章并自动翻页至下一章。")
+    next_chapter_title: str = Field(
+        default="",
+        description="当 completed=True 完结本章时，推荐一并填入紧接开启的下一章纯标题（如 '巨魔头骨巷的旧宅与暗流'）。",
+    )
+    next_chapter_summary: str = Field(
+        default="",
+        description="当 completed=True 完结本章时，可选填入下一章的初始引子或阶段目标摘要。",
+    )
 
 
 class SetDefeatStateArgs(BaseModel):
@@ -479,8 +487,12 @@ class SetExhaustionArgs(BaseModel):
 
 class SetInspirationArgs(BaseModel):
     character_ref: str
-    granted: bool = Field(default=True, description="True 授予英雄激励，False 消耗或移除。")
+    granted: bool = Field(default=True, description="True 授予英雄激励（若本人已有英雄激励，将按 2024 规则自动转交给尚无激励的同伴），False 消耗或移除。")
     reason: str = Field(default="")
+    transfer_to_ref: str = Field(
+        default="",
+        description="可选：当目标角色已有英雄激励时，指定优先接收溢出英雄激励的同伴名称或 ID。",
+    )
 
 
 class LevelUpCharacterArgs(BaseModel):

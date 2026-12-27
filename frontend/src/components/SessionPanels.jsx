@@ -252,6 +252,12 @@ function CollapsiblePanelCard({ title, countLabel, initialOpen = true, extraClas
   );
 }
 
+function stripRedundantChapterPrefix(title) {
+  return String(title || "")
+    .replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节幕篇]|Chapter\s*\d+)\s*[:：·\-—]?\s*/i, "")
+    .trim();
+}
+
 export function CampaignChroniclePanel({
   campaign,
   initialOpen = true,
@@ -262,7 +268,7 @@ export function CampaignChroniclePanel({
 }) {
   const entries = [...(campaign?.chronicle_entries || [])].reverse();
   const completedChapters = campaign?.completed_chapters || [];
-  const currentChapterTitle = campaign?.current_chapter_title || "";
+  const currentChapterTitle = stripRedundantChapterPrefix(campaign?.current_chapter_title || "");
   const currentChapterNumber = campaign?.current_chapter_number || 0;
   const currentChapterSummary = campaign?.current_chapter_summary || "";
   const currentLocation = campaign?.current_location || "";
@@ -355,7 +361,8 @@ export function CampaignChroniclePanel({
             <details key={`arc-${arc.chapter_number}`} className="chronicle-archive-item">
               <summary className="chronicle-archive-summary">
                 <span>
-                  第 {arc.chapter_number} 章 · <strong>{arc.chapter_title || "完结篇章"}</strong>
+                  第 {arc.chapter_number} 章 ·{" "}
+                  <strong>{stripRedundantChapterPrefix(arc.chapter_title) || "完结篇章"}</strong>
                 </span>
                 {arc.archived_at_turn > 0 && (
                   <span className="chronicle-entry-time">回合 #{arc.archived_at_turn}</span>
@@ -372,7 +379,7 @@ export function CampaignChroniclePanel({
           <span className="chronicle-completed-label">已完结章节（{unarchivedChapters.length}）：</span>
           {unarchivedChapters.map((ch) => (
             <span key={ch.chapter_number} className="tag">
-              第 {ch.chapter_number} 章 · {ch.title}
+              第 {ch.chapter_number} 章 · {stripRedundantChapterPrefix(ch.title)}
             </span>
           ))}
         </div>

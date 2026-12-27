@@ -342,6 +342,8 @@ class GameLogic:
         encounter.current_combatant_id = eligible[0] if eligible else None
         encounter.turn_order_started = True
         self._reset_turn_action_state(encounter)
+        if encounter.current_combatant_id:
+            self._maybe_grant_champion_heroic_warrior(encounter.combatants.get(encounter.current_combatant_id))
         return True
 
     @staticmethod
@@ -1966,24 +1968,64 @@ class GameLogic:
         }
         return {"character": character, "entry": text, "patch": self._route_actor_patch(patch)}
 
+    @staticmethod
+    def _clean_chapter_title(raw_title: str, adventure_title: str = "") -> str:
+        text = " ".join(str(raw_title or "").split()).strip()
+        if not text:
+            return text
+        text = re.sub(
+            r"^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节幕篇]|Chapter\s*\d+)\s*[:：·\-—]?\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        adv_clean = " ".join(str(adventure_title or "").split()).strip()
+        if adv_clean and text.startswith(adv_clean):
+            rest = re.sub(r"^[\s:：·\-—]+", "", text[len(adv_clean) :]).strip()
+            if rest:
+                text = rest
+        text = re.sub(
+            r"^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节幕篇]|Chapter\s*\d+)\s*[:：·\-—]?\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        return text or " ".join(str(raw_title or "").split()).strip()
+
+    def _lookup_module_chapter_title(self, chapter_number: int) -> str:
+        adv_id = str(self.state.campaign.selected_adventure_id or "").strip()
+        if not adv_id or chapter_number <= 0:
+            return ""
+        try:
+            from adventure_service import load_adventure_modules
+            mod = load_adventure_modules().get(adv_id) or {}
+            titles = mod.get("chapter_titles")
+            if isinstance(titles, dict):
+                return str(titles.get(str(chapter_number)) or titles.get(chapter_number) or "").strip()
+        except Exception:
+            return ""
+        return ""
+
     def record_chapter_progress(
         self,
         title: str,
         summary: str,
         chapter_number: int = 0,
         completed: bool = True,
+        next_chapter_title: str = "",
+        next_chapter_summary: str = "",
     ) -> Dict[str, Any]:
         resolved_number = int(chapter_number) if int(chapter_number or 0) > 0 else len(self.state.campaign.completed_chapters) + 1
+        selected_adv = self.state.campaign.selected_adventure()
+        adv_title = selected_adv.title if selected_adv else ""
+        cleaned_title = self._clean_chapter_title(title, adv_title)
+        cleaned_summary = str(summary or "").strip()
         record = ChapterRecord(
             chapter_number=resolved_number,
-            title=title.strip(),
-            summary=summary.strip(),
+            title=cleaned_title,
+            summary=cleaned_summary,
             status="completed" if completed else "in_progress",
         )
-
-        self.state.campaign.current_chapter_number = record.chapter_number
-        self.state.campaign.current_chapter_title = record.title
-        self.state.campaign.current_chapter_summary = record.summary
 
         if completed:
             remaining = [
@@ -1994,16 +2036,41 @@ class GameLogic:
             remaining.append(record)
             remaining.sort(key=lambda item: item.chapter_number)
             self.state.campaign.completed_chapters = remaining
-            log_entry = f"Chapter {record.chapter_number} complete: {record.title} | {record.summary}"
+            log_entry = f"完成第 {record.chapter_number} 章《{record.title}》：{record.summary}"
             self.append_adventure_log(log_entry)
             from chronicle import append_chronicle_entry
             append_chronicle_entry(self.state, "chapter", f"完结第 {record.chapter_number} 章：{record.title}", record.summary)
             for character in self.state.characters.values():
-                experience_entry = f"Chapter {record.chapter_number}: {record.title} - {record.summary}"
+                experience_entry = f"完成第 {record.chapter_number} 章《{record.title}》：{record.summary}"
                 if experience_entry not in character.major_experiences:
                     character.major_experiences.append(experience_entry)
                     character.major_experiences = character.major_experiences[-20:]
+
+            # 完结本章后自动推进当前章节槽位至下一章，避免编年史顶部继续停留在已完结旧章
+            next_num = record.chapter_number + 1
+            resolved_next_title = (
+                self._clean_chapter_title(next_chapter_title, adv_title)
+                if str(next_chapter_title or "").strip()
+                else self._lookup_module_chapter_title(next_num)
+            )
+            resolved_next_summary = str(next_chapter_summary or "").strip()
+            self.state.campaign.current_chapter_number = next_num
+            self.state.campaign.current_chapter_title = resolved_next_title or "新篇章待揭幕"
+            self.state.campaign.current_chapter_summary = (
+                resolved_next_summary
+                or f"已完成第 {record.chapter_number} 章《{record.title}》，冒险正式迈入第 {next_num} 章。"
+            )
+            if resolved_next_title:
+                append_chronicle_entry(
+                    self.state,
+                    "chapter",
+                    f"推进第 {next_num} 章：{resolved_next_title}",
+                    self.state.campaign.current_chapter_summary,
+                )
         else:
+            self.state.campaign.current_chapter_number = record.chapter_number
+            self.state.campaign.current_chapter_title = record.title
+            self.state.campaign.current_chapter_summary = record.summary
             from chronicle import append_chronicle_entry
             in_prog_title = f"推进第 {record.chapter_number} 章：{record.title}"
             last_entry = self.state.campaign.chronicle_entries[-1] if self.state.campaign.chronicle_entries else None
@@ -2579,6 +2646,31 @@ class GameLogic:
                 return False
         return True
 
+    def _maybe_grant_champion_heroic_warrior(self, combatant: Optional[Combatant]) -> bool:
+        """D&D 5e 2024 战士『勇士（Champion）』10 级特性【英雄斗士】：战斗中自己回合开始时若没有英雄激励，自动获得之。"""
+        if not combatant or not combatant.linked_character_id or not self._combatant_can_take_turn(combatant):
+            return False
+        character = self.state.characters.get(str(combatant.linked_character_id))
+        if not character or character.inspiration:
+            return False
+        is_fighter = str(character.class_name or "").strip().casefold() in {"fighter", "战士"}
+        is_champion = (
+            str(character.subclass_id or "").strip().casefold() == "champion"
+            or str(character.subclass_name or "").strip().casefold() in {"champion", "勇士"}
+        )
+        if not (is_fighter and int(character.level or 1) >= 10 and is_champion):
+            return False
+        character.inspiration = True
+        self.effect_events.append(
+            {
+                "type": "heroic_warrior_inspiration",
+                "character_id": character.character_id,
+                "character_name": character.name,
+                "summary": f"{character.name} 触发【英雄斗士】获得英雄激励",
+            }
+        )
+        return True
+
     def _maybe_settle_turn_death_save(self, combatant: Optional[Combatant]) -> Optional[Dict[str, Any]]:
         if not combatant or not self._combatant_needs_death_save(combatant):
             return None
@@ -2626,6 +2718,7 @@ class GameLogic:
                 self._reset_turn_action_state(encounter)
             self._maybe_settle_turn_death_save(next_actor)
             if self._combatant_can_take_turn(next_actor):
+                self._maybe_grant_champion_heroic_warrior(next_actor)
                 return next_actor
 
         encounter.current_combatant_id = None
