@@ -34,6 +34,7 @@ import {
   getOriginFeatTooltip,
   getSkillTooltip,
   getSpeciesTooltip,
+  getSpeciesTraitTooltip,
   getTermTooltip,
   getWeaponPropertyTooltip,
   resolveSkillKey,
@@ -117,6 +118,13 @@ export default function CharacterSheetDetail({
   }
 
   const speciesInfo = getSpeciesTooltip(character.species || character.race);
+  const speciesLabel =
+    character.species_display || localizeSpeciesName(character.species || character.race);
+  const subspeciesLabel = character.subspecies_display || "";
+  const speciesFullLabel = subspeciesLabel ? `${speciesLabel}（${subspeciesLabel}）` : speciesLabel;
+  const speciesTraits = character.species_traits || [];
+  const darkvisionFeet = Number(character.darkvision_feet || 0);
+  const damageResistancesDisplay = character.damage_resistances_display || [];
   const classInfo = getClassTooltip(character.class_name);
   const originFeatInfo = getOriginFeatTooltip(character.origin_feat);
 
@@ -132,7 +140,7 @@ export default function CharacterSheetDetail({
           <p>
             {character.gender ? `${character.gender} · ` : ""}
             <DescriptionTooltip
-              label={localizeSpeciesName(character.species || character.race)}
+              label={speciesFullLabel}
               metadata={speciesInfo.metadata}
               description={speciesInfo.description}
             />{" "}
@@ -237,6 +245,28 @@ export default function CharacterSheetDetail({
               <strong>{character.gender || "未记录"}</strong>
             </div>
             <div>
+              <span>种族与血脉</span>
+              <strong>
+                <DescriptionTooltip
+                  label={speciesFullLabel}
+                  metadata={speciesInfo.metadata}
+                  description={speciesInfo.description}
+                />
+              </strong>
+            </div>
+            {darkvisionFeet > 0 && (
+              <div>
+                <span>黑暗视觉</span>
+                <strong>{darkvisionFeet} 尺</strong>
+              </div>
+            )}
+            {damageResistancesDisplay.length > 0 && (
+              <div>
+                <span>天生抗性</span>
+                <strong>{damageResistancesDisplay.join("、")}</strong>
+              </div>
+            )}
+            <div>
               <span>等级</span>
               <strong>{level}级</strong>
             </div>
@@ -266,7 +296,7 @@ export default function CharacterSheetDetail({
             </div>
             {(character.feats || []).length > 0 && (
               <div>
-                <span>升级专长</span>
+                <span>额外与进阶专长</span>
                 <strong>
                   {(character.feats || []).map((featName, idx) => {
                     const info = getFeatTooltip(featName);
@@ -387,6 +417,29 @@ export default function CharacterSheetDetail({
             })}
           </div>
         </section>
+
+        {speciesTraits.length > 0 && (
+          <section className="sheet-panel">
+            <h3>种族与血脉特性 · {speciesFullLabel}</h3>
+            <div className="feature-pill-list">
+              {speciesTraits.map((trait, index) => {
+                const fallbackTip = getSpeciesTraitTooltip(trait.name || trait.id);
+                return (
+                  <div className="timeline-content feature-line" key={`${trait.id || trait.name}-${index}`}>
+                    <span className="feature-level-tag">起源</span>
+                    <span>
+                      <DescriptionTooltip
+                        label={trait.name_display || fallbackTip.label || trait.name}
+                        metadata={[trait.source_label || "D&D 2024 种族特性"].filter(Boolean)}
+                        description={trait.description || fallbackTip.description}
+                      />
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {character.class_features?.length > 0 && (
           <section className="sheet-panel">

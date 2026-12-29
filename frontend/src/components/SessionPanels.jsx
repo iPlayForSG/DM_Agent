@@ -28,6 +28,7 @@ import {
   localizeOriginFeat,
   localizeSide,
   localizeSkill,
+  localizeSpeciesName,
   localizeStat,
   localizeSubclassName,
 } from "../dndLabels";
@@ -38,6 +39,8 @@ import {
   getAbilityTooltip,
   getFeatTooltip,
   getSkillTooltip,
+  getSpeciesTooltip,
+  getSpeciesTraitTooltip,
   getTermTooltip,
   resolveSkillKey,
 } from "../dndGlossary";
@@ -993,6 +996,8 @@ export function CharacterStatusCard({
   controlDisabled,
   onOpenLevelUp,
   levelUpDisabled = false,
+  onOpenSpeciesChoices,
+  speciesChoicesDisabled = false,
   statusReady = true,
 }) {
   const [isOpen, setIsOpen] = useState(primary);
@@ -1027,6 +1032,35 @@ export function CharacterStatusCard({
       .map(([name]) => name)
   );
   const classFeatures = actor?.class_features || character?.class_features || [];
+  const rawSpecies = actor?.species || character?.species || character?.race || "";
+  const speciesLabel =
+    actor?.species_display ||
+    character?.species_display ||
+    (rawSpecies ? localizeSpeciesName(rawSpecies) : "");
+  const subspeciesLabel = actor?.subspecies_display || character?.subspecies_display || "";
+  const speciesBannerLabel = subspeciesLabel ? `${speciesLabel}（${subspeciesLabel}）` : speciesLabel;
+  const speciesTooltipInfo = getSpeciesTooltip(rawSpecies);
+  const rawSpeciesTraits =
+    (actor?.species_traits?.length ? actor.species_traits : character?.species_traits) || [];
+  const speciesTraits =
+    rawSpeciesTraits.length > 0
+      ? rawSpeciesTraits
+      : (speciesTooltipInfo.description ? [] : []);
+  const darkvisionFeet = Number(actor?.darkvision_feet ?? character?.darkvision_feet ?? 0);
+  const damageResistancesDisplay =
+    actor?.damage_resistances_display?.length
+      ? actor.damage_resistances_display
+      : character?.damage_resistances_display || [];
+  const pendingSpeciesChoices = Boolean(
+    actor?.pending_species_choices ?? character?.pending_species_choices,
+  );
+  const missingSpeciesPrompts =
+    actor?.missing_species_choice_prompts?.length
+      ? actor.missing_species_choice_prompts
+      : character?.missing_species_choice_prompts || [];
+  const hasConfigurableSpeciesChoices = ["Human", "Elf", "Dragonborn", "Gnome", "Goliath", "Tiefling"].includes(
+    String(rawSpecies || ""),
+  );
   const rankBySkillKey = {};
   for (const [rawKey, rank] of Object.entries(character?.skill_proficiencies || {})) {
     const resolved = resolveSkillKey(rawKey);
@@ -1052,11 +1086,27 @@ export function CharacterStatusCard({
           <strong>{character.name}</strong>
           <span>
             {character.gender ? `${character.gender} · ` : ""}
+            {speciesBannerLabel ? `${speciesBannerLabel} · ` : ""}
             {character.class_name_display || localizeClassName(character.class_name)} · {character.level}级
             {!isOpen && ` · ${formatHpBarLabel(character.hp_current, character.hp_max)}`}
           </span>
         </span>
         <span className="party-card-summary-actions">
+          {!isOpen && onOpenSpeciesChoices && pendingSpeciesChoices && (
+            <button
+              type="button"
+              className="party-level-up-badge party-species-badge"
+              disabled={speciesChoicesDisabled}
+              title={missingSpeciesPrompts[0] || `补全 ${character.name} 的种族起源特性`}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onOpenSpeciesChoices(character.character_id);
+              }}
+            >
+              <IconSpark size={11} /> 补全种族
+            </button>
+          )}
           {!isOpen && onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
             <button
               type="button"
@@ -1095,6 +1145,26 @@ export function CharacterStatusCard({
         </span>
       </summary>
       <div className="party-card-body">
+        {onOpenSpeciesChoices && pendingSpeciesChoices && (
+          <div className="party-level-up-strip party-species-strip">
+            <div className="party-level-up-copy-block">
+              <span className="party-level-up-copy">
+                待补选{speciesLabel || "种族"}起源特性
+              </span>
+              {missingSpeciesPrompts[0] && (
+                <small className="party-level-up-reason">{missingSpeciesPrompts[0]}</small>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn-secondary party-level-up-btn"
+              disabled={speciesChoicesDisabled}
+              onClick={() => onOpenSpeciesChoices(character.character_id)}
+            >
+              补全特性
+            </button>
+          </div>
+        )}
         {onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
           <div className="party-level-up-strip has-token">
             <div className="party-level-up-copy-block">
@@ -1157,8 +1227,31 @@ export function CharacterStatusCard({
             );
           })}
         </div>
-        {(statuses.length > 0 || defeatState !== "active" || character.inspiration || character.hiding) && (
+        {(statuses.length > 0 ||
+          defeatState !== "active" ||
+          character.inspiration ||
+          character.hiding ||
+          darkvisionFeet > 0 ||
+          damageResistancesDisplay.length > 0) && (
           <div className="tags">
+            {darkvisionFeet > 0 && (
+              <span className="tag">
+                <DescriptionTooltip
+                  label={`黑暗视觉 ${darkvisionFeet}尺`}
+                  metadata={["种族感官"]}
+                  description={`在 ${darkvisionFeet} 尺范围内将微光光照视作明亮光照，将黑暗视作微光光照（黑暗中分辨灰阶明暗）。`}
+                />
+              </span>
+            )}
+            {damageResistancesDisplay.length > 0 && (
+              <span className="tag">
+                <DescriptionTooltip
+                  label={`抗性：${damageResistancesDisplay.join("、")}`}
+                  metadata={["种族伤害抗性"]}
+                  description={`天生具有 ${damageResistancesDisplay.join("、")} 伤害抗性，受到该类型伤害时自动减半。`}
+                />
+              </span>
+            )}
             {character.hiding && (
               <span className="tag">
                 <DescriptionTooltip
@@ -1271,6 +1364,49 @@ export function CharacterStatusCard({
                 {character.backstory}
               </div>
             )}
+          </details>
+        )}
+        {speciesTraits.length > 0 && (
+          <details className="sheet-section" open={pendingSpeciesChoices}>
+            <summary className="species-traits-summary">
+              <span>
+                种族特性 ·{" "}
+                <DescriptionTooltip
+                  label={speciesBannerLabel || speciesLabel}
+                  metadata={speciesTooltipInfo.metadata}
+                  description={speciesTooltipInfo.description}
+                />
+              </span>
+              {onOpenSpeciesChoices && hasConfigurableSpeciesChoices && (
+                <button
+                  type="button"
+                  className="btn-text species-adjust-inline-btn"
+                  disabled={speciesChoicesDisabled}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onOpenSpeciesChoices(character.character_id);
+                  }}
+                >
+                  {pendingSpeciesChoices ? "补选" : "调整"}
+                </button>
+              )}
+            </summary>
+            <div className="timeline-content">
+              {speciesTraits.map((trait, idx) => {
+                const fallbackTip = getSpeciesTraitTooltip(trait.name || trait.id);
+                return (
+                  <React.Fragment key={`${character.character_id}-sptrait-${trait.id || trait.name}-${idx}`}>
+                    {idx > 0 && "、"}
+                    <DescriptionTooltip
+                      label={trait.name_display || fallbackTip.label || trait.name}
+                      metadata={[trait.source_label || "D&D 2024 种族特性"].filter(Boolean)}
+                      description={trait.description || fallbackTip.description}
+                    />
+                  </React.Fragment>
+                );
+              })}
+            </div>
           </details>
         )}
         {(character.origin_feat || earnedFeats.length > 0) && (

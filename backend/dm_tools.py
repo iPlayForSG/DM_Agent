@@ -442,6 +442,10 @@ class CreatePartyCharacterArgs(BaseModel):
     class_name: str
     gender: str = Field(default="")
     species: str = Field(default="Human")
+    species_choices: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="可选：D&D 2024 种族子选项字典（如人类 {'origin_feat':'Alert','skill':'Perception'}，精灵 {'lineage':'high_elf','keen_senses_skill':'Perception','spellcasting_ability':'INT'}，龙裔 {'ancestry':'gold'}，提夫林 {'legacy':'infernal'}，侏儒 {'lineage':'forest_gnome'}，歌利亚 {'giant_ancestry':'stone'}）。",
+    )
     background_name: str = Field(default="")
     ability_scores: Optional[Dict[str, int]] = None
     ability_generation_method: str = Field(default="standard_array")

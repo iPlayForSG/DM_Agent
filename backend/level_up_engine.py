@@ -590,10 +590,9 @@ def lookup_level_up_feat(feat_id: str) -> Optional[Dict[str, Any]]:
 
 
 def _character_has_feat(character: Character, feat_name: str) -> bool:
-    target = feat_name.casefold()
-    if str(character.origin_feat or "").strip().casefold() == target:
-        return True
-    return any(str(f or "").strip().casefold() == target for f in (character.feats or []))
+    from species_rules import character_has_any_feat
+
+    return character_has_any_feat(character, feat_name)
 
 
 def _canonical_skill_map(skill_proficiencies: Dict[str, int]) -> Dict[str, int]:
@@ -796,9 +795,11 @@ def build_level_up_preview(
     draconic_bonus = 0
     if preview.subclass_id == "draconic-sorcery":
         draconic_bonus = 3 if (old_level < 3 and new_level == 3) else 1
+    from species_rules import is_species
+    species_hp_bonus = 1 if is_species(preview, "Dwarf") else 0
 
     average_base = max(1, (hit_die // 2 + 1) + new_con_mod)
-    average_hp_gain = average_base + retro_con_hp + feat_hp_bonus + draconic_bonus
+    average_hp_gain = average_base + retro_con_hp + feat_hp_bonus + draconic_bonus + species_hp_bonus
 
     # Spell targets & current chosen spells
     forced_cantrips = list(profile.get("forced_cantrips") or [])
@@ -910,7 +911,7 @@ def build_level_up_preview(
         "old_con_mod": old_con_mod,
         "new_con_mod": new_con_mod,
         "retro_con_hp": retro_con_hp,
-        "feat_hp_bonus": feat_hp_bonus + draconic_bonus,
+        "feat_hp_bonus": feat_hp_bonus + draconic_bonus + species_hp_bonus,
         "average_hp_gain": average_hp_gain,
         "projected_hp_max_average": character.hp_max + average_hp_gain,
         "old_proficiency_bonus": 2 + (old_level - 1) // 4,
@@ -1215,6 +1216,10 @@ def apply_character_level_up(
     ]
     if gained_feat_display:
         new_feature_names.append(f"专长：{gained_feat_display}")
+
+    # Sync 2024 species traits, 3rd/5th-level lineage spells, PB-scaled species resources, darkvision & resistances
+    from species_rules import apply_species_to_character
+    apply_species_to_character(character, library=rules.library if rules else None, preserve_spent_resources=True)
 
     # Update AC, Speed & Initiative Bonus deltas cleanly
     if rules:

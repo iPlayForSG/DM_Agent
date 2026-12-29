@@ -577,6 +577,7 @@ export const EMPTY_CHAR = {
   personality: "",
   backstory: "",
   species: "Human",
+  species_choices: {},
   background_name: "",
   origin_feat: "",
   class_name: "",

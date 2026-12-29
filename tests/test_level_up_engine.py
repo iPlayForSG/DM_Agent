@@ -209,7 +209,7 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
         self.assertEqual(r3.status_code, 200, r3.text)
         rogue_lv3 = self.storage.load_game(state.game_id).characters[rogue.character_id]
         self.assertEqual(rogue_lv3.level, 3)
-        self.assertEqual(rogue_lv3.subclass_name, "奥法诡术师")
+        self.assertEqual(rogue_lv3.subclass_name, "诡术师")
         self.assertEqual(rogue_lv3.spells.slots["1"].total, 2)
         hp_at_lv3 = rogue_lv3.hp_max  # CON 13 (+1): 9 + 6 + 6 = 21
 
@@ -402,8 +402,8 @@ class LevelUpEngineAndApiTests(unittest.TestCase):
         f19 = self.storage.load_game(state.game_id).characters[fighter.character_id]
         self.assertEqual(f19.level, 19)
         self.assertEqual(f19.stats.strength, 21)
-        # Fighter d10 avg 6 + CON(+5) = 11, plus Boon of Fortitude +40 = +51 HP
-        self.assertEqual(f19.hp_max, hp_18 + 51)
+        # Fighter d10 avg 6 + CON(+5) = 11, plus Dwarven Toughness +1, plus Boon of Fortitude +40 = +52 HP
+        self.assertEqual(f19.hp_max, hp_18 + 52)
         self.assertIn("Boon of Fortitude", f19.feats)
         self.assertEqual(self.catalog.validate_character(f19), [])
 

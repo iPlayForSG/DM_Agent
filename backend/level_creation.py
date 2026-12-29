@@ -394,12 +394,18 @@ def options(rules, character):
         scores["wisdom"] += 4
     if level >= 3 and not subclass:
         errors.append("请选择当前职业的子职业")
+    from species_rules import apply_species_to_character, character_has_any_feat, compute_species_profile, is_species
+
     constitution = (scores["constitution"] - 10) // 2
     hit_die = int(data["hit_die"])
-    # 最终体质调整值适用于每一级，包含升级提升后的追溯生命增长。
+    # 最终体质调整值适用于每一级，包含升级提升后的追溯生命增长、矮人刚毅(+1/级)与健壮专长(+2/级)。
     hp = max(1, hit_die + constitution) + (level - 1) * max(1, hit_die // 2 + 1 + constitution)
     if subclass and subclass["name"] == "Draconic Sorcery":
         hp += level
+    if is_species(character, "Dwarf"):
+        hp += level
+    if character_has_any_feat(character, "Tough"):
+        hp += 2 * level
     spell_data = subclass if subclass and subclass.get("caster_progression") else data
     slots = {str(i + 1): int(n) for i, n in enumerate(spell_data["slots"][level - 1]) if int(n)} if spell_data["slots"] else {}
     metrics = {**data["metrics"][level - 1], **(subclass["metrics"][level - 1] if subclass else {})}
@@ -455,10 +461,21 @@ def options(rules, character):
             forced_spells.append(details["name"])
     if set(character.mystic_arcanum) - {str(x) for x in arcanum_levels}:
         errors.append("玄奥秘法环级超出当前职业等级")
+    sp_preview_char = character.model_copy(update={"stats": Stats(**scores)})
+    sp_profile = compute_species_profile(sp_preview_char, library=rules.library)
+    for sp_c in sp_profile["granted_cantrips"]:
+        if sp_c not in forced_cantrips:
+            forced_cantrips.append(sp_c)
+    for sp_s in sp_profile["granted_spells"]:
+        if sp_s not in forced_spells:
+            forced_spells.append(sp_s)
+
     from class_resources import resource_profile
     from resource_rule_text import project_resources
     raw_resources = resource_profile(name, level, scores, character.subclass_id, character.mystic_arcanum)
     projected_resources = project_resources(raw_resources, name, level, character.subclass_id)
+    for sp_res_key, sp_res_spec in sp_profile["species_resources"].items():
+        projected_resources.setdefault(sp_res_key, dict(sp_res_spec))
     expertise_count = 0
     if level > 1:
         if name == "Bard": expertise_count = 4 if level >= 9 else 2
@@ -552,6 +569,13 @@ def apply(rules, character):
     character.class_resource_version = 1
     for skill in character.expertise_skills:
         if character.skill_proficiencies.get(skill, 0): character.skill_proficiencies[skill] = 2
+    from species_rules import apply_species_to_character
+    apply_species_to_character(
+        character,
+        library=rules.library,
+        preserve_spent_resources=False,
+        previous_extra_origin_feat="__builder_init__",
+    )
     return profile
 
 

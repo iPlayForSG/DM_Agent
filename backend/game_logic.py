@@ -462,6 +462,18 @@ class GameLogic:
         penalty = self.exhaustion_penalty(character)
         with dice_context(kind="save", actor=character.name, label="死亡豁免", dc=10):
             natural, total, detail = DiceRoller.roll_d20(penalty, roll_mode=roll_mode)
+        from species_rules import maybe_halfling_luck_reroll
+        natural, total, detail, _ = maybe_halfling_luck_reroll(
+            character,
+            natural,
+            total,
+            detail,
+            penalty,
+            roll_mode,
+            actor_name=character.name,
+            label="死亡豁免",
+            dc=10,
+        )
 
         outcome = "failure"
         if natural == 20:
@@ -1231,7 +1243,14 @@ class GameLogic:
                 if overflow >= character.hp_max:
                     self._apply_defeat_state(character, "dead")
                 else:
-                    self._apply_defeat_state(character, "unconscious")
+                    from species_rules import is_species
+
+                    rel_pool = (character.resources or {}).get("Relentless Endurance") if is_species(character, "Orc") else None
+                    if rel_pool and int(rel_pool.current_value or 0) > 0:
+                        rel_pool.current_value = max(0, int(rel_pool.current_value) - 1)
+                        character.hp_current = 1
+                    else:
+                        self._apply_defeat_state(character, "unconscious")
             combatant = self._sync_combatant_from_character(character)
             patch: Dict[str, Any] = {
                 "characters": {
@@ -1243,6 +1262,7 @@ class GameLogic:
                         "death_save_successes": character.death_save_successes,
                         "death_save_failures": character.death_save_failures,
                         "is_stable": character.is_stable,
+                        "resources": {k: v.model_dump(mode="json") for k, v in character.resources.items()},
                     }
                 }
             }
@@ -2590,6 +2610,19 @@ class GameLogic:
         exhaustion_mod = self.exhaustion_penalty(attacker)
         with dice_context(kind="attack", actor=self.get_actor_name(attacker_ref), target=target.name, label="攻击检定", dc=target_ac):
             natural, attack_total, attack_detail = DiceRoller.roll_d20(attack_bonus - penalty + exhaustion_mod, roll_mode=effective_mode)
+        from species_rules import maybe_halfling_luck_reroll
+        attacker_char = self.get_character(attacker_ref) or self._concentration_character(attacker_ref)
+        natural, attack_total, attack_detail, luck_events = maybe_halfling_luck_reroll(
+            attacker_char,
+            natural,
+            attack_total,
+            attack_detail,
+            attack_bonus - penalty + exhaustion_mod,
+            effective_mode,
+            actor_name=self.get_actor_name(attacker_ref),
+            label="攻击检定",
+            dc=target_ac,
+        )
         from d20_bonuses import apply_failed_test
         attack_total, attack_detail, bonus_events = apply_failed_test(
             self,
@@ -2602,6 +2635,7 @@ class GameLogic:
             roll_mode=effective_mode,
             natural=natural,
         )
+        bonus_events = [*luck_events, *bonus_events]
         natural = next((ev["natural"] for ev in reversed(bonus_events) if "natural" in ev), natural)
         hiding_patch = end_hiding(self, attacker_ref) if attacker and attacker.hiding else {}
         hit = natural == 20 or (natural != 1 and attack_total >= target_ac)
@@ -2685,6 +2719,19 @@ class GameLogic:
         effective_mod = modifier + self.exhaustion_penalty(actor)
         with dice_context(kind="skill", actor=self.get_actor_name(actor_ref), label=skill_name, dc=dc if dc > 0 else None):
             natural, total, detail = DiceRoller.roll_d20(effective_mod, roll_mode=effective_mode)
+        from species_rules import maybe_halfling_luck_reroll
+        actor_char = self.get_character(actor_ref) or self._concentration_character(actor_ref)
+        natural, total, detail, luck_events = maybe_halfling_luck_reroll(
+            actor_char,
+            natural,
+            total,
+            detail,
+            effective_mod,
+            effective_mode,
+            actor_name=self.get_actor_name(actor_ref),
+            label=skill_name,
+            dc=dc if dc > 0 else None,
+        )
         from d20_bonuses import apply_failed_test
         total, detail, bonus_events = apply_failed_test(
             self,
@@ -2696,6 +2743,7 @@ class GameLogic:
             roll_mode=effective_mode,
             natural=natural,
         )
+        bonus_events = [*luck_events, *bonus_events]
         natural = next((ev["natural"] for ev in reversed(bonus_events) if "natural" in ev), natural)
         critical_success = natural == 20
         critical_failure = natural == 1
@@ -2745,9 +2793,13 @@ class GameLogic:
         modifier: int,
         dc: int,
         roll_mode: str = "normal",
+        *,
+        save_context: str = "",
     ) -> Dict[str, Any]:
+        from species_rules import maybe_halfling_luck_reroll, species_saving_throw_advantage
         from stealth_rules import actor_for, combine_roll_mode
         target = actor_for(self, target_ref)
+        target_char = self.get_character(target_ref) or self._concentration_character(target_ref)
         conds = self._condition_set(target)
         ability_key = ABILITY_ALIAS.get(save_name, save_name).lower()
         if ability_key in {"strength", "dexterity"} and bool(conds & {"paralyzed", "stunned", "unconscious", "petrified"}):
@@ -2764,13 +2816,31 @@ class GameLogic:
                 "success": False,
                 "roll_mode": roll_mode,
             }
+        sp_adv, sp_adv_reason = species_saving_throw_advantage(
+            target_char,
+            ability_key,
+            save_context=save_context,
+            active_conditions=conds,
+        )
         effective_mode = combine_roll_mode(
             roll_mode,
+            advantage=sp_adv,
             disadvantage=(ability_key == "dexterity" and "restrained" in conds),
         )
         effective_mod = modifier + self.exhaustion_penalty(target)
         with dice_context(kind="save", actor=self.get_actor_name(target_ref), label=save_name, dc=dc):
             natural, total, detail = DiceRoller.roll_d20(effective_mod, roll_mode=effective_mode)
+        natural, total, detail, luck_events = maybe_halfling_luck_reroll(
+            target_char,
+            natural,
+            total,
+            detail,
+            effective_mod,
+            effective_mode,
+            actor_name=self.get_actor_name(target_ref),
+            label=save_name,
+            dc=dc,
+        )
         from d20_bonuses import apply_failed_test
         total, detail, bonus_events = apply_failed_test(
             self,
@@ -2782,6 +2852,9 @@ class GameLogic:
             roll_mode=effective_mode,
             natural=natural,
         )
+        bonus_events = [*luck_events, *bonus_events]
+        if sp_adv_reason:
+            bonus_events.append({"kind": "species_save_advantage", "reason": sp_adv_reason})
         natural = next((ev["natural"] for ev in reversed(bonus_events) if "natural" in ev), natural)
         critical_success = natural == 20
         critical_failure = natural == 1
@@ -3201,9 +3274,17 @@ class GameLogic:
             lines.append(f"Completed Chapters: {len(self.state.campaign.completed_chapters)}")
 
         if active:
+            from species_rules import compute_species_profile
+
+            active_sp = compute_species_profile(active, library=self._library)
+            active_sp_label = (
+                f"{active_sp['species_display']}（{active_sp['subspecies_display']}）"
+                if active_sp["subspecies_display"]
+                else active_sp["species_display"]
+            )
             active_class = self._library.localize_game_terms(active.class_name)
             active_gender = f"{active.gender} · " if active.gender else ""
-            lines.append(f"Active Character: {active.name} ({active_gender}{active_class} Lv.{active.level})")
+            lines.append(f"Active Character: {active.name} ({active_gender}{active_sp_label} · {active_class} Lv.{active.level})")
 
         if self.state.monster_templates:
             from actor_gear import format_template_gear_brief
@@ -3243,9 +3324,22 @@ class GameLogic:
                     extra_bits.append("Heroic Inspiration: Available")
                 if int(character.pending_level_ups or 0) > 0:
                     extra_bits.append(f"Pending Level-Ups: {character.pending_level_ups}")
-                if character.feats:
+                from species_rules import character_all_feat_names, compute_species_profile
+
+                sp_prof = compute_species_profile(character, library=self._library)
+                sp_label = (
+                    f"{sp_prof['species_display']}（{sp_prof['subspecies_display']}）"
+                    if sp_prof["subspecies_display"]
+                    else sp_prof["species_display"]
+                )
+                if sp_prof["darkvision_feet"] > 0:
+                    extra_bits.append(f"黑暗视觉 {sp_prof['darkvision_feet']}尺")
+                if sp_prof["damage_resistances_display"]:
+                    extra_bits.append(f"抗性: {'、'.join(sp_prof['damage_resistances_display'])}")
+                all_feats = character_all_feat_names(character)
+                if all_feats:
                     extra_bits.append(
-                        "Feats: " + ", ".join(self._library.localize_game_terms(f) for f in character.feats)
+                        "Feats: " + ", ".join(self._library.localize_game_terms(f) for f in all_feats)
                     )
                 if character.defeat_state == "unconscious" and character.hp_current <= 0:
                     if character.is_stable:
@@ -3256,14 +3350,21 @@ class GameLogic:
                 lines.append(
                     (
                         f"- {character.name} [{character.character_id}] | "
-                        f"{gender_part}{class_name} Lv.{character.level} | "
-                        f"HP {character.hp_current}/{character.hp_max} | AC {character.ac} | "
+                        f"{gender_part}种族 {sp_label} | {class_name} Lv.{character.level} | "
+                        f"HP {character.hp_current}/{character.hp_max} | AC {character.ac} | Speed {character.speed}ft | "
                         f"Init Bonus {character.initiative_bonus:+d} | "
                         f"{' | '.join(extra_bits)} | "
                         f"Defeat State: {character.defeat_state} | "
                         f"Status: {statuses} | Concentration: {self._library.normalize_spell_name(character.concentration_spell) if character.concentration_spell else 'none'} | Prepared Spells: {prepared_spells}"
                     )
                 )
+                trait_labels = [
+                    str(t.get("name_display") or t.get("name") or "")
+                    for t in sp_prof["species_traits"]
+                    if not t.get("pending_choice")
+                ]
+                if trait_labels:
+                    lines.append(f"  Species Traits ({character.name}): {' | '.join(trait_labels)}")
                 persona_bits = [
                     label_val
                     for label_val in (

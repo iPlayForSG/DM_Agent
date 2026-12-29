@@ -51,12 +51,22 @@ def _cast_spell_bookkeeping(state: GameState, rules: RuleCatalog, caster_ref: st
         details = validation["spell"]
         canonical_name = str(validation["spell_name"])
         resolved_slot = int(validation["resolved_slot_level"])
+        free_cast_resource = str(validation.get("free_cast_resource") or "")
+        effective_cast_level = int(validation.get("effective_cast_level") or resolved_slot or int(details.get("level") or 0))
+    if as_ritual:
+        free_cast_resource = ""
+        effective_cast_level = int(details.get("level") or 0)
     cost = "free" if as_ritual else rules.spell_action_cost(details)
     logic.require_actor_slot_available(caster.character_id, cost, "cast_spell")
-    profile = rules.get_spell_attack_profile(caster, canonical_name, resolved_slot or int(details.get("level") or 0))
+    profile = rules.get_spell_attack_profile(caster, canonical_name, effective_cast_level)
     previous = caster.concentration_spell
     if not as_ritual:
-        rules.consume_spell_slot(caster, resolved_slot)
+        if free_cast_resource and free_cast_resource in caster.resources:
+            caster.resources[free_cast_resource].current_value = max(
+                0, int(caster.resources[free_cast_resource].current_value) - 1
+            )
+        else:
+            rules.consume_spell_slot(caster, resolved_slot)
     from spell_effects import dispatch, advance_time as advance_spell_time
     if as_ritual:
         advance_spell_time(logic, 600)
@@ -99,6 +109,7 @@ def _cast_spell_bookkeeping(state: GameState, rules: RuleCatalog, caster_ref: st
         "characters": {caster.character_id: {
             "spells": caster.spells.model_dump(mode="json"), "concentration_spell": caster.concentration_spell,
             "concentration_spell_level": caster.concentration_spell_level,
+            "resources": {k: v.model_dump(mode="json") for k, v in caster.resources.items()},
         }},
         "pending_spell_attacks": [item.model_dump(mode="json") for item in state.pending_spell_attacks],
     })
@@ -132,7 +143,7 @@ def cast_spell(state: GameState, rules: RuleCatalog, caster_ref: str, spell_name
         if not validation["ok"]:
             raise RuleConflict(validation["error"])
         resolved_slot = int(validation["resolved_slot_level"])
-        effective_level = resolved_slot
+        effective_level = int(validation.get("effective_cast_level") or resolved_slot or int(details.get("level") if "details" in locals() and details else validation["spell"].get("level") or 0))
         details = validation["spell"]
         cost = rules.spell_action_cost(details)
         logic.require_actor_slot_available(caster.character_id, cost, "cast_spell")
@@ -148,8 +159,11 @@ def cast_spell(state: GameState, rules: RuleCatalog, caster_ref: str, spell_name
         refs.insert(0, target_ref)
     target_ids = validate_targets(logic, caster, refs, effective_level, rule) if rule else []
     payload, result_patch = _cast_spell_bookkeeping(work, rules, caster_ref, canonical, slot_level, as_ritual=as_ritual)
+    from species_rules import resolve_innate_spellcasting_ability
+
     class_def = rules.get_class_def(caster.class_name) or {}
-    ability = class_def.get("spellcasting_ability") or caster.spells.ability
+    innate_ab = resolve_innate_spellcasting_ability(caster, canonical, rules.library)
+    ability = class_def.get("spellcasting_ability") or innate_ab or caster.spells.ability
     modifier = rules.get_ability_modifier(caster, ability)
     prof = proficiency_bonus_for_level(caster.level)
     save_dc = 8 + prof + modifier

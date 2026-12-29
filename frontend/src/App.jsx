@@ -8,6 +8,7 @@ import DescriptionTooltip from "./DescriptionTooltip";
 import LevelBuildChoices from "./LevelBuildChoices";
 import CharacterSheetDetail, { SpellNames } from "./components/CharacterSheetDetail";
 import LevelUpModal from "./components/LevelUpModal";
+import SpeciesChoicesModal from "./components/SpeciesChoicesModal";
 import TokenUsageMeter, { TurnTokenBadge } from "./components/TokenUsageMeter";
 import {
   IconAdventurer,
@@ -245,6 +246,7 @@ export default function App() {
   const [retryingMessageIndex, setRetryingMessageIndex] = useState(null);
   const [deleteRequest, setDeleteRequest] = useState(null);
   const [levelUpCharacterId, setLevelUpCharacterId] = useState("");
+  const [speciesChoicesCharacterId, setSpeciesChoicesCharacterId] = useState("");
   const [levelUpNotice, setLevelUpNotice] = useState(null);
   const [gameDeleteMode, setGameDeleteMode] = useState(false);
   const [selectedGameDeleteIds, setSelectedGameDeleteIds] = useState([]);
@@ -386,6 +388,9 @@ export default function App() {
   const baseClassDef = builder.classes.find((c) => c.name === charDraft.class_name);
   const levelRequest = JSON.stringify({
     class_name: charDraft.class_name,
+    species: charDraft.species || "Human",
+    origin_feat: charDraft.origin_feat || "",
+    species_choices: charDraft.species_choices || {},
     level: Number(charDraft.level || 1),
     subclass_id: charDraft.subclass_id || "",
     stats: charDraft.stats,
@@ -431,6 +436,14 @@ export default function App() {
       : String(charDraft.gender_mode || "").trim();
   const background = builder.backgrounds.find((b) => b.name === charDraft.background_name);
   const backgroundSkills = new Set(background?.skill_proficiencies || []);
+  const draftSpeciesChoices = charDraft.species_choices || {};
+  const speciesSkills = new Set(
+    [
+      charDraft.species === "Human" ? draftSpeciesChoices.skill : "",
+      charDraft.species === "Elf" ? draftSpeciesChoices.keen_senses_skill : "",
+    ].filter(Boolean),
+  );
+  const fixedOriginSkills = new Set([...backgroundSkills, ...speciesSkills]);
   const builderReady = builder.species.length > 0 && builder.backgrounds.length > 0 && builder.classes.length > 0;
   const pointBuyRules = builder.ability_generation?.point_buy || { budget: 27, minimum: 8, maximum: 15 };
   const starterOptions = classDef?.starter_equipment_options || [];
@@ -500,7 +513,7 @@ export default function App() {
     charDraft.selectedSpells.length === startingPreparedSpellCount;
   const classSkillTarget = Number(classDef?.skills_to_choose || 0);
   const selectedClassSkillCount = Object.entries(charDraft.skill_proficiencies || {}).filter(
-    ([skill, rank]) => Number(rank) > 0 && !backgroundSkills.has(skill),
+    ([skill, rank]) => Number(rank) > 0 && !fixedOriginSkills.has(skill),
   ).length;
   const pointBuySpent = STATS.reduce(
     (total, stat) => total + (POINT_BUY_COSTS[Number(charDraft.stats?.[stat] || 0)] ?? 0),
@@ -786,6 +799,7 @@ export default function App() {
   function freshCharacterDraft() {
     return {
       ...EMPTY_CHAR,
+      species_choices: {},
       stats: { ...DEFAULT_STATS },
       ability_generation_method: "point_buy",
       ability_rolls: [],
@@ -1734,6 +1748,41 @@ export default function App() {
     }));
   }
 
+  function chooseSpecies(speciesName) {
+    const spDef = builder.species.find((s) => s.name === speciesName);
+    const fields = spDef?.choice_schema?.fields || [];
+    const nextChoices = {};
+    for (const field of fields) {
+      if (field.kind === "spell_ability") {
+        nextChoices[field.key] = field.options?.[0]?.id || "CHA";
+      } else if (field.kind === "select" && field.options?.length > 0) {
+        nextChoices[field.key] = field.options[0].id;
+      }
+    }
+    setError("");
+    setCharDraft((p) => ({
+      ...p,
+      species: speciesName,
+      species_choices: nextChoices,
+    }));
+  }
+
+  function updateDraftSpeciesChoice(key, value) {
+    setError("");
+    setCharDraft((p) => {
+      const nextChoices = { ...(p.species_choices || {}), [key]: value };
+      const nextProf = { ...(p.skill_proficiencies || {}) };
+      if ((key === "skill" || key === "keen_senses_skill") && value) {
+        delete nextProf[value];
+      }
+      return {
+        ...p,
+        species_choices: nextChoices,
+        skill_proficiencies: nextProf,
+      };
+    });
+  }
+
   function chooseClass(c) {
     setError("");
     const baseSkills = Object.fromEntries((background?.skill_proficiencies || []).map((skill) => [skill, 1]));
@@ -1767,25 +1816,47 @@ export default function App() {
     const bg = builder.backgrounds.find((x) => x.name === name);
     const nextSkills = Object.fromEntries(
       (classDef?.skill_choices || [])
-        .filter((skill) => Number(charDraft.skill_proficiencies?.[skill] || 0) > 0)
+        .filter((skill) => Number(charDraft.skill_proficiencies?.[skill] || 0) > 0 && !speciesSkills.has(skill))
         .map((skill) => [skill, 1]),
     );
     for (const skill of bg?.skill_proficiencies || []) nextSkills[skill] = 1;
     setError("");
-    setCharDraft((p) => ({
-      ...p,
-      background_name: name,
-      origin_feat: bg?.origin_feat || "",
-      skill_proficiencies: nextSkills,
-      expertise_skills: [],
-    }));
+    setCharDraft((p) => {
+      const nextSpChoices = { ...(p.species_choices || {}) };
+      if (
+        p.species === "Human" &&
+        nextSpChoices.origin_feat &&
+        nextSpChoices.origin_feat === bg?.origin_feat &&
+        nextSpChoices.origin_feat !== "Skilled"
+      ) {
+        nextSpChoices.origin_feat = "";
+      }
+      if (p.species === "Human" && nextSpChoices.skill && (bg?.skill_proficiencies || []).includes(nextSpChoices.skill)) {
+        nextSpChoices.skill = "";
+      }
+      if (
+        p.species === "Elf" &&
+        nextSpChoices.keen_senses_skill &&
+        (bg?.skill_proficiencies || []).includes(nextSpChoices.keen_senses_skill)
+      ) {
+        nextSpChoices.keen_senses_skill = "";
+      }
+      return {
+        ...p,
+        background_name: name,
+        origin_feat: bg?.origin_feat || "",
+        species_choices: nextSpChoices,
+        skill_proficiencies: nextSkills,
+        expertise_skills: [],
+      };
+    });
   }
 
   function toggleSkill(skill) {
-    if (backgroundSkills.has(skill)) return;
+    if (fixedOriginSkills.has(skill)) return;
     const selected = Number(charDraft.skill_proficiencies?.[skill] || 0) > 0;
     const picked = Object.entries(charDraft.skill_proficiencies || {}).filter(
-      ([name, rank]) => !backgroundSkills.has(name) && Number(rank) > 0 && name !== skill,
+      ([name, rank]) => !fixedOriginSkills.has(name) && Number(rank) > 0 && name !== skill,
     );
     if (!selected && picked.length >= classSkillTarget) {
       return setError(`该职业最多只能额外选择 ${classSkillTarget} 项技能。`);
@@ -1871,6 +1942,12 @@ export default function App() {
       }
       if (!charDraft.species) return "请先选择种族。";
       if (!charDraft.background_name) return "请先选择背景。";
+      const spFields = selectedSpeciesDef?.choice_schema?.fields || [];
+      for (const field of spFields) {
+        if (field.required && !String(charDraft.species_choices?.[field.key] || "").trim()) {
+          return `请先完成种族特性选择：${field.label}。`;
+        }
+      }
     }
 
     if (stepIndex === 1) {
@@ -1952,6 +2029,10 @@ export default function App() {
         }
       }
       setError("");
+      const mergedCreateSkills = { ...(charDraft.skill_proficiencies || {}) };
+      for (const spSkill of speciesSkills) {
+        mergedCreateSkills[spSkill] = Math.max(1, Number(mergedCreateSkills[spSkill] || 0));
+      }
       await saveCharacter({
         name: charDraft.name.trim(),
         gender: resolvedDraftGender,
@@ -1959,6 +2040,7 @@ export default function App() {
         personality: String(charDraft.personality || "").trim(),
         backstory: String(charDraft.backstory || "").trim(),
         species: charDraft.species,
+        species_choices: charDraft.species_choices || {},
         background_name: charDraft.background_name,
         origin_feat: charDraft.origin_feat,
         class_name: charDraft.class_name,
@@ -1980,7 +2062,7 @@ export default function App() {
         stats: charDraft.stats,
         ability_generation_method: abilityGenerationMethod,
         ability_rolls: charDraft.ability_rolls,
-        skill_proficiencies: charDraft.skill_proficiencies,
+        skill_proficiencies: mergedCreateSkills,
         spells: { cantrips: charDraft.selectedCantrips, prepared: charDraft.selectedSpells },
         inventory: [],
       });
@@ -2668,6 +2750,24 @@ export default function App() {
     }
   }
 
+  async function handleSpeciesChoicesSuccess(result) {
+    const gameId = activeGameId;
+    const lifecycleToken = gameLifecycleRef.current;
+    setSpeciesChoicesCharacterId("");
+    if (result?.summary) {
+      setLevelUpNotice({
+        summary: result.summary,
+        rollRecords: [],
+      });
+    }
+    if (gameId && result?.game_state) {
+      await syncGame(gameId, result.game_state, {
+        lifecycleToken,
+        actionOptions: result.action_options,
+      });
+    }
+  }
+
   async function toggleCombatControl(characterId, controller) {
     const gameId = activeGameId;
     const lifecycleToken = gameLifecycleRef.current;
@@ -2977,6 +3077,17 @@ export default function App() {
             stateVersion={gameState.state_version || ""}
             onClose={() => setLevelUpCharacterId("")}
             onSuccess={handleLevelUpSuccess}
+          />
+        )}
+
+        {speciesChoicesCharacterId && gameState?.characters?.[speciesChoicesCharacterId] && (
+          <SpeciesChoicesModal
+            key={`sp-${speciesChoicesCharacterId}`}
+            gameId={activeGameId}
+            character={gameState.characters[speciesChoicesCharacterId]}
+            stateVersion={gameState.state_version || ""}
+            onClose={() => setSpeciesChoicesCharacterId("")}
+            onSuccess={handleSpeciesChoicesSuccess}
           />
         )}
 
@@ -3636,7 +3747,7 @@ export default function App() {
                               <ChoiceButton
                                 key={species.id}
                                 selected={charDraft.species === species.name}
-                                onClick={() => setCharDraft((p) => ({ ...p, species: species.name }))}
+                                onClick={() => chooseSpecies(species.name)}
                               >
                                 <strong>
                                   <DescriptionTooltip
@@ -3669,6 +3780,138 @@ export default function App() {
                                     description={traitTooltip.description}
                                   />
                                 </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {(selectedSpeciesDef?.choice_schema?.fields || []).length > 0 && (
+                          <div className="species-subchoice-box">
+                            {(selectedSpeciesDef.choice_schema.fields || []).map((field) => {
+                              const currentVal = charDraft.species_choices?.[field.key] || "";
+                              if (field.kind === "origin_feat") {
+                                return (
+                                  <div key={field.key} className="species-subchoice-group">
+                                    <label>{field.label}</label>
+                                    <div className="class-grid">
+                                      {(builder.origin_feats || []).map((feat) => {
+                                        const isBgDuplicate =
+                                          charDraft.origin_feat &&
+                                          feat.name === charDraft.origin_feat &&
+                                          feat.name !== "Skilled";
+                                        const tip = getOriginFeatTooltip(feat.name);
+                                        return (
+                                          <ChoiceButton
+                                            key={feat.id || feat.name}
+                                            selected={currentVal === feat.name}
+                                            disabled={Boolean(isBgDuplicate)}
+                                            onClick={() => updateDraftSpeciesChoice(field.key, feat.name)}
+                                          >
+                                            <strong>
+                                              <DescriptionTooltip
+                                                insideButton
+                                                label={feat.name_display || tip.label}
+                                                metadata={tip.metadata}
+                                                description={tip.description}
+                                              />
+                                            </strong>
+                                            <span className="choice-note">
+                                              {isBgDuplicate ? "背景已提供" : "额外起源专长"}
+                                            </span>
+                                          </ChoiceButton>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              if (field.kind === "skill") {
+                                const allowedSkills = field.allowed_skills || [];
+                                return (
+                                  <div key={field.key} className="species-subchoice-group">
+                                    <label>{field.label}</label>
+                                    <div className="class-grid skill-choice-grid">
+                                      {allowedSkills.map((sk) => {
+                                        const inBg = backgroundSkills.has(sk);
+                                        const tip = getSkillTooltip(sk, { rank: 1 });
+                                        return (
+                                          <ChoiceButton
+                                            key={sk}
+                                            className="skill-choice-card"
+                                            selected={currentVal === sk}
+                                            disabled={inBg}
+                                            onClick={() => updateDraftSpeciesChoice(field.key, sk)}
+                                          >
+                                            <strong>
+                                              <DescriptionTooltip
+                                                insideButton
+                                                label={tip.label}
+                                                metadata={tip.metadata}
+                                                description={tip.description}
+                                              />
+                                            </strong>
+                                            <span className="choice-note">
+                                              {inBg ? "背景已提供" : tip.metadata?.[0] || "技能熟练"}
+                                            </span>
+                                          </ChoiceButton>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              if (field.kind === "spell_ability") {
+                                return (
+                                  <div key={field.key} className="species-subchoice-group">
+                                    <label>{field.label}</label>
+                                    <div className="btn-row">
+                                      {(field.options || []).map((opt) => (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          className={currentVal === opt.id ? "btn-primary" : "btn-secondary"}
+                                          onClick={() => updateDraftSpeciesChoice(field.key, opt.id)}
+                                        >
+                                          {opt.name_display}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={field.key} className="species-subchoice-group">
+                                  <label>{field.label}</label>
+                                  <div className="class-grid">
+                                    {(field.options || []).map((opt) => (
+                                      <ChoiceButton
+                                        key={opt.id}
+                                        selected={currentVal === opt.id}
+                                        onClick={() => updateDraftSpeciesChoice(field.key, opt.id)}
+                                      >
+                                        <strong>
+                                          <DescriptionTooltip
+                                            insideButton
+                                            label={opt.name_display || opt.id}
+                                            metadata={[
+                                              opt.damage_type_display && `元素：${opt.damage_type_display}`,
+                                              opt.resistance_display && `抗性：${opt.resistance_display}`,
+                                              opt.speed && `速度 ${opt.speed} 尺`,
+                                              opt.darkvision && `黑暗视觉 ${opt.darkvision} 尺`,
+                                            ].filter(Boolean)}
+                                            description={opt.description || ""}
+                                          />
+                                        </strong>
+                                        {opt.description && (
+                                          <span className="choice-note">
+                                            {opt.description.length > 44
+                                              ? `${opt.description.slice(0, 44)}…`
+                                              : opt.description}
+                                          </span>
+                                        )}
+                                      </ChoiceButton>
+                                    ))}
+                                  </div>
+                                </div>
                               );
                             })}
                           </div>
@@ -4117,7 +4360,9 @@ export default function App() {
                         <div className="class-grid skill-choice-grid" style={{ marginTop: 10 }}>
                           {(classDef?.skill_choices || []).map((skill) => {
                             const providedByBackground = backgroundSkills.has(skill);
-                            const selected = Number(charDraft.skill_proficiencies[skill] || 0) > 0;
+                            const providedBySpecies = speciesSkills.has(skill);
+                            const providedByOrigin = providedByBackground || providedBySpecies;
+                            const selected = Number(charDraft.skill_proficiencies[skill] || 0) > 0 || providedByOrigin;
                             const isExpertise = (charDraft.expertise_skills || []).includes(skill);
                             const rank = isExpertise ? 2 : selected ? 1 : 0;
                             const effectiveStats = currentLevelProfile?.stats || charDraft.stats;
@@ -4139,7 +4384,7 @@ export default function App() {
                                 key={skill}
                                 className="skill-choice-card"
                                 selected={selected}
-                                disabled={providedByBackground}
+                                disabled={providedByOrigin}
                                 onClick={() => toggleSkill(skill)}
                               >
                                 <strong>
@@ -4153,7 +4398,9 @@ export default function App() {
                                 <span className="choice-note">
                                   {providedByBackground
                                     ? `背景已提供 · ${formatSigned(mod)}`
-                                    : `${skillInfo.metadata[0]?.replace("关联属性：", "") || ""} · ${formatSigned(mod)}`}
+                                    : providedBySpecies
+                                      ? `种族已提供 · ${formatSigned(mod)}`
+                                      : `${skillInfo.metadata[0]?.replace("关联属性：", "") || ""} · ${formatSigned(mod)}`}
                                 </span>
                               </ChoiceButton>
                             );
@@ -6379,6 +6626,11 @@ export default function App() {
                                 setLevelUpCharacterId(charId);
                               }}
                               levelUpDisabled={isGameMutationBusy || localActionsLocked}
+                              onOpenSpeciesChoices={(charId) => {
+                                setError("");
+                                setSpeciesChoicesCharacterId(charId);
+                              }}
+                              speciesChoicesDisabled={isGameMutationBusy || localActionsLocked}
                               statusReady={statusProjectionCurrent}
                             />
                           ))}

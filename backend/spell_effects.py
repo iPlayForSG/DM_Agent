@@ -183,7 +183,14 @@ def _save(logic, effect, trigger, mode='normal', automatic=None):
             from rules_catalog import ABILITY_ALIAS
             modifier = next((int(number) for key, number in value.saving_throws.items() if ABILITY_ALIAS.get(key, key).casefold() == effect.save_name), logic._ability_modifier_from_stats(value.stats, effect.save_name))
         with dice_context(reason=f'{effect.spell_name}：{trigger}', visibility='public'):
-            result = logic.roll_saving_throw(effect.target_id, effect.save_name, modifier, effect.save_dc, mode)
+            result = logic.roll_saving_throw(
+                effect.target_id,
+                effect.save_name,
+                modifier,
+                effect.save_dc,
+                mode,
+                save_context=f"{effect.spell_name} {' '.join(effect.conditions or [])}",
+            )
         from combat_feedback import check_outcome_text
         summary = f"{value.name} {SAVE_LABELS.get(effect.save_name, effect.save_name)}豁免{'（优势）' if mode == 'advantage' else ''} {result['total']} vs DC {effect.save_dc} -> {check_outcome_text(result)} | {effect.spell_name}：{trigger}"
     logic.effect_events.append({'type':'spell_save', 'spell_name':effect.spell_name, 'trigger':trigger, 'summary':summary, **result})

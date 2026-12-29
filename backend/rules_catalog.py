@@ -142,9 +142,16 @@ class RuleCatalog:
             )
             class_copy["custom_purchase_option_id"] = custom_purchase_option.get("id", "") if custom_purchase_option else ""
             classes.append(class_copy)
+        from species_rules import species_builder_option_schemas
+        sp_schemas = species_builder_option_schemas()
+        species_entries: List[Dict[str, Any]] = []
+        for sp_def in self.data.get("species", []):
+            sp_copy = deepcopy(sp_def)
+            sp_copy["choice_schema"] = sp_schemas.get(sp_def.get("name"), {"requires_choices": False, "fields": []})
+            species_entries.append(sp_copy)
         return {
             "ability_generation": self.data.get("ability_generation", {}),
-            "species": self.data.get("species", []),
+            "species": species_entries,
             "backgrounds": self.data.get("backgrounds", []),
             "origin_feats": self.data.get("origin_feats", []),
             "classes": classes,
@@ -159,8 +166,11 @@ class RuleCatalog:
         return None
 
     def get_species(self, name: str) -> Optional[Dict[str, Any]]:
+        from species_rules import canonical_species_name
+
+        canon = canonical_species_name(name)
         for species in self.data.get("species", []):
-            if species["name"] == name:
+            if species["name"] == name or species["name"] == canon:
                 return species
         return None
 
@@ -307,16 +317,23 @@ class RuleCatalog:
         return modifier
 
     def get_spell_save_profile(self, character: Character, spell_name: str) -> Dict[str, Any]:
-        class_def = self.get_class_def(character.class_name)
-        casting_ability = str((class_def or {}).get("spellcasting_ability") or "").strip()
-        if not casting_ability:
-            raise ValueError(f"{character.name} has no authoritative spellcasting ability")
+        from species_rules import resolve_innate_spellcasting_ability
 
         details = self.library.get_spell_details(spell_name)
         if not details:
             raise ValueError(f"Unknown spell: {spell_name}")
-
         canonical_name = str(details.get("name") or spell_name).strip()
+
+        class_def = self.get_class_def(character.class_name)
+        casting_ability = (
+            resolve_innate_spellcasting_ability(character, canonical_name, self.library)
+            or str((class_def or {}).get("spellcasting_ability") or "").strip()
+        )
+        if class_def and class_def.get("spellcasting_ability") and not resolve_innate_spellcasting_ability(character, canonical_name, self.library):
+            casting_ability = str(class_def.get("spellcasting_ability") or "").strip()
+        if not casting_ability:
+            raise ValueError(f"{character.name} has no authoritative spellcasting ability")
+
         known_spells = set(
             self.library.normalize_spell_names(
                 list(character.spells.cantrips) + list(character.spells.prepared)
@@ -353,12 +370,16 @@ class RuleCatalog:
         }
 
     def get_spell_attack_profile(self, character: Character, spell_name: str, slot_level: int = 0) -> Optional[Dict[str, Any]]:
+        from species_rules import resolve_innate_spellcasting_ability
+
         details = self.library.get_spell_details(spell_name) or {}
         description = str(details.get("desc") or details.get("description") or "")
         if not re.search(r"法术攻击|spell attack", description, re.IGNORECASE):
             return None
+        canonical_name = str(details.get("name") or spell_name).strip()
         class_def = self.get_class_def(character.class_name) or {}
-        ability = str(class_def.get("spellcasting_ability") or "")
+        innate_ab = resolve_innate_spellcasting_ability(character, canonical_name, self.library)
+        ability = str(class_def.get("spellcasting_ability") or innate_ab or character.spells.ability or "")
         if not ability:
             raise ValueError("Character has no authoritative spellcasting ability")
         damage = re.search(r"(\d+)d(\d+)", description, re.IGNORECASE)
@@ -424,10 +445,17 @@ class RuleCatalog:
         return total_cost
 
     def get_expected_level_one_hp(self, character: Character, class_def: Optional[Dict[str, Any]]) -> int:
+        from species_rules import character_has_any_feat, is_species
+
         if not class_def:
             return max(1, int(character.hp_max or 1))
         hit_die = int(class_def.get("hit_die", 8))
-        return max(1, hit_die + self.get_ability_modifier(character, "constitution"))
+        hp = max(1, hit_die + self.get_ability_modifier(character, "constitution"))
+        if is_species(character, "Dwarf"):
+            hp += 1
+        if character_has_any_feat(character, "Tough"):
+            hp += 2
+        return hp
 
     def _resolve_pending_custom_item(self, pending_item: PendingCustomEquipment) -> Optional[InventoryItem]:
         name = str(pending_item.name or "").strip()
@@ -841,6 +869,22 @@ class RuleCatalog:
         if character.species and not self.get_species(character.species):
             errors.append(f"Unknown species: {character.species}")
 
+        from species_rules import compute_species_profile, validate_species_choices
+
+        if getattr(character, "species_choices", None):
+            errors.extend(
+                validate_species_choices(
+                    character,
+                    character.species_choices,
+                    require_complete=False,
+                    valid_origin_feats=[f["name"] for f in self.data.get("origin_feats", [])],
+                )
+            )
+        sp_profile = compute_species_profile(character, library=self.library)
+        species_granted_skills = set(sp_profile["granted_skills"])
+        species_granted_cantrips = set(sp_profile["granted_cantrips"])
+        species_granted_spells = set(sp_profile["granted_spells"])
+
         background = self.get_background(character.background_name) if character.background_name else None
         if character.background_name and not background:
             errors.append(f"Unknown background: {character.background_name}")
@@ -907,6 +951,7 @@ class RuleCatalog:
             errors.append(f"Unsupported ability generation method: {character.ability_generation_method}")
 
         allowed_skills = set(background.get("skill_proficiencies", [])) if background else set()
+        allowed_skills.update(species_granted_skills)
         if class_def:
             allowed_skills.update(class_def.get("skill_choices", []))
         for skill in character.skill_proficiencies:
@@ -920,7 +965,10 @@ class RuleCatalog:
             class_selected_skills = [
                 skill
                 for skill, rank in character.skill_proficiencies.items()
-                if int(rank) > 0 and skill in class_def.get("skill_choices", []) and skill not in background_skills
+                if int(rank) > 0
+                and skill in class_def.get("skill_choices", [])
+                and skill not in background_skills
+                and skill not in species_granted_skills
             ]
             skill_target = int(class_def.get("skills_to_choose", 0))
             if len(class_selected_skills) > skill_target:
@@ -1017,22 +1065,29 @@ class RuleCatalog:
                 errors.append(f"Cantrip list contains a non-cantrip spell: {cantrip_name}")
 
         if class_def and class_def.get("spellcasting_ability") and character.level == 1:
+            norm_cantrips = self.library.normalize_spell_names(character.spells.cantrips)
+            norm_prepared = self.library.normalize_spell_names(character.spells.prepared)
+            class_only_cantrips = [c for c in norm_cantrips if c not in species_granted_cantrips]
+            class_only_prepared = [s for s in norm_prepared if s not in species_granted_spells]
             starting_cantrip_count = int(class_def.get("starting_cantrips", 0)) if character.level == 1 else 0
-            if character.level == 1 and starting_cantrip_count > 0 and len(character.spells.cantrips) != starting_cantrip_count:
+            if character.level == 1 and starting_cantrip_count >= 0 and (
+                (starting_cantrip_count > 0 and len(class_only_cantrips) != starting_cantrip_count)
+                or (starting_cantrip_count == 0 and len(class_only_cantrips) > 0)
+            ):
                 errors.append(
-                    f"Cantrip count {len(character.spells.cantrips)} must equal level 1 requirement {starting_cantrip_count}"
+                    f"Cantrip count {len(class_only_cantrips)} must equal level 1 requirement {starting_cantrip_count}"
                 )
             if class_def.get("spellcasting_mode") == "prepared":
                 prepared_limit = int(class_def.get("starting_prepared_spells", 0)) if character.level == 1 else 0
-                if character.level == 1 and prepared_limit > 0 and len(character.spells.prepared) != prepared_limit:
+                if character.level == 1 and prepared_limit > 0 and len(class_only_prepared) != prepared_limit:
                     errors.append(
-                        f"Prepared spell count {len(character.spells.prepared)} must equal level 1 requirement {prepared_limit}"
+                        f"Prepared spell count {len(class_only_prepared)} must equal level 1 requirement {prepared_limit}"
                     )
                 if prepared_limit <= 0:
                     prepared_limit = max(1, self.get_ability_modifier(character, character.spells.ability) + character.level)
-                if len(character.spells.prepared) > prepared_limit:
+                if len(class_only_prepared) > prepared_limit:
                     errors.append(
-                        f"Prepared spell count {len(character.spells.prepared)} exceeds limit {prepared_limit}"
+                        f"Prepared spell count {len(class_only_prepared)} exceeds limit {prepared_limit}"
                     )
 
         for skill, rank in character.skill_proficiencies.items():
@@ -1050,12 +1105,15 @@ class RuleCatalog:
     def apply_builder_defaults(self, character: Character) -> Character:
         # 此入口只用于创建/构筑；不能用于重置运行中的受伤角色。
         from level_creation import apply as apply_level
-        level_profile = apply_level(self, character) if self.get_class_def(character.class_name) else None
+        from species_rules import apply_species_to_character, character_has_any_feat
+
         background = self.get_background(character.background_name) if character.background_name else None
         class_def = self.get_class_def(character.class_name) if character.class_name else None
 
         if background and not character.origin_feat:
             character.origin_feat = background["origin_feat"]
+
+        level_profile = apply_level(self, character) if class_def else None
 
         if background:
             merged_skills = dict(character.skill_proficiencies)
@@ -1137,7 +1195,16 @@ class RuleCatalog:
             for skill in character.expertise_skills:
                 if character.skill_proficiencies.get(skill):
                     character.skill_proficiencies[skill] = 2
-            character.initiative_bonus = self.get_ability_modifier(character, "dexterity")
+        apply_species_to_character(
+            character,
+            library=self.library,
+            preserve_spent_resources=False,
+            previous_extra_origin_feat="__builder_init__",
+        )
+        pb = proficiency_bonus_for_level(character.level)
+        character.initiative_bonus = self.get_ability_modifier(character, "dexterity") + (
+            pb if character_has_any_feat(character, "Alert") else 0
+        )
         return character
 
     def can_cast_spell(
@@ -1164,12 +1231,34 @@ class RuleCatalog:
         if canonical_name not in self.library.normalize_spell_names(character.spells.prepared):
             return {"ok": False, "error": f"Spell not prepared or known: {canonical_name}"}
 
+        from species_rules import find_free_species_spell_resource
+
+        free_res_key = find_free_species_spell_resource(character, canonical_name, self.library)
+        if free_res_key and (slot_level is None or int(slot_level) == 0):
+            return {
+                "ok": True,
+                "spell": details,
+                "spell_name": canonical_name,
+                "resolved_slot_level": 0,
+                "effective_cast_level": spell_level,
+                "free_cast_resource": free_res_key,
+            }
+
         resolved_slot = spell_level if slot_level is None else int(slot_level)
         if resolved_slot < spell_level:
             return {"ok": False, "error": f"Slot level {resolved_slot} is too low for {canonical_name}"}
 
         slot_state = character.spells.slots.get(str(resolved_slot))
         if not slot_state or slot_state.total - slot_state.used <= 0:
+            if free_res_key and resolved_slot == spell_level:
+                return {
+                    "ok": True,
+                    "spell": details,
+                    "spell_name": canonical_name,
+                    "resolved_slot_level": 0,
+                    "effective_cast_level": spell_level,
+                    "free_cast_resource": free_res_key,
+                }
             return {"ok": False, "error": f"No available spell slot at level {resolved_slot}"}
 
         return {"ok": True, "spell": details, "spell_name": canonical_name, "resolved_slot_level": resolved_slot}

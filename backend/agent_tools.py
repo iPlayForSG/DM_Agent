@@ -1866,12 +1866,14 @@ class AgentToolService:
             modifier=int(resolved_modifier or 0),
             dc=resolved_dc,
             roll_mode=roll_mode,
+            save_context=f"{resolved_spell_name} {reason} {' '.join(raw_fail_conditions or [])}",
         )
         state_patch: Dict[str, Any] = dict(result.get("patch") or {})
         if logic.effect_events:
             state_patch = GameLogic._merge_patches(state_patch, effect_patch(logic))
 
         save_display = self.library.localize_game_terms(canonical_save_name.title())
+        eff_roll_mode = str(result.get("roll_mode") or roll_mode)
         payload: Dict[str, Any] = {
             **result,
             "requested_save_name": requested_save_name,
@@ -1883,7 +1885,7 @@ class AgentToolService:
             "spell_name": resolved_spell_name,
             "reason": reason,
         }
-        summary = f"{result['target_name']} {save_display}豁免{self._roll_mode_summary(roll_mode)} {result['total']} vs DC {resolved_dc} -> {check_outcome_text(result)}"
+        summary = f"{result['target_name']} {save_display}豁免{self._roll_mode_summary(eff_roll_mode)} {result['total']} vs DC {resolved_dc} -> {check_outcome_text(result)}"
 
         save_succeeded = bool(result.get("success"))
         prev_conc_spell = str(getattr(target, "concentration_spell", "") or "") if target else ""
@@ -2573,6 +2575,7 @@ class AgentToolService:
         appearance: str = "",
         personality: str = "",
         backstory: str = "",
+        species_choices: Optional[Dict[str, Any]] = None,
     ) -> AgentToolExecution:
         if state.campaign.setup_complete:
             return self._error("Party setup is already complete; use level_up or downtime tools instead.")
@@ -2600,6 +2603,7 @@ class AgentToolService:
             mystic_arcanum=mystic_arcanum or {},
             species=str(species or "Human").strip() or "Human",
             race=str(species or "Human").strip() or "Human",
+            species_choices=dict(species_choices or {}),
             background_name=str(background_name or "").strip(),
             class_name=str(class_name or "").strip(),
             ability_generation_method=str(ability_generation_method or "standard_array").strip().lower(),
@@ -2693,6 +2697,7 @@ class AgentToolService:
         backstory: str = "",
         combat_controller: str = "dm",
         reason: str = "",
+        species_choices: Optional[Dict[str, Any]] = None,
     ) -> AgentToolExecution:
         from chronicle import append_chronicle_entry
 
@@ -2723,6 +2728,7 @@ class AgentToolService:
             mystic_arcanum=mystic_arcanum or {},
             species=str(species or "Human").strip() or "Human",
             race=str(species or "Human").strip() or "Human",
+            species_choices=dict(species_choices or {}),
             background_name=str(background_name or "").strip(),
             class_name=str(class_name or "").strip(),
             ability_generation_method=str(ability_generation_method or "standard_array").strip().lower(),

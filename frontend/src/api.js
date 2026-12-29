@@ -190,6 +190,17 @@ export async function commitCharacterLevelUp(gameId, characterId, payload = {}) 
   });
 }
 
+export async function fetchCharacterSpeciesOptions(gameId, characterId) {
+  return request(`/games/${encodeURIComponent(gameId)}/characters/${encodeURIComponent(characterId)}/species-options`);
+}
+
+export async function commitCharacterSpeciesChoices(gameId, characterId, payload = {}) {
+  return request(`/games/${encodeURIComponent(gameId)}/characters/${encodeURIComponent(characterId)}/species-choices`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function loadGame(gameId) {
   return request(`/games/${encodeURIComponent(gameId)}`);
 }
