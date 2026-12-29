@@ -310,15 +310,15 @@ def enrich_feature_entries(features, library=None, class_name: str = ""):
     return enriched
 SUBCLASS_LABELS = {
     "Path of the Berserker": "狂战士道途", "Path of the Wild Heart": "兽心道途", "Path of the World Tree": "世界树道途", "Path of the Zealot": "狂热者道途",
-    "College of Dance": "舞蹈学院", "College of Glamour": "魅惑学院", "College of Lore": "逸闻学院", "College of Valor": "勇气学院",
+    "College of Dance": "舞蹈学院", "College of Glamour": "魅心学院", "College of Lore": "逸闻学院", "College of Valor": "勇气学院",
     "Life Domain": "生命领域", "Light Domain": "光明领域", "Trickery Domain": "诡术领域", "War Domain": "战争领域",
     "Circle of the Land": "大地结社", "Circle of the Moon": "月亮结社", "Circle of the Sea": "海洋结社", "Circle of the Stars": "星辰结社",
     "Battle Master": "战斗大师", "Champion": "勇士", "Eldritch Knight": "奥法骑士", "Psi Warrior": "灵能武士",
-    "Warrior of Mercy": "慈悲武者", "Warrior of Shadow": "暗影武者", "Warrior of the Elements": "元素武者", "Warrior of the Open Hand": "散打武者",
+    "Warrior of Mercy": "命流武者", "Warrior of Shadow": "暗影武者", "Warrior of the Elements": "四象武者", "Warrior of the Open Hand": "散打武者",
     "Oath of Devotion": "奉献之誓", "Oath of Glory": "荣耀之誓", "Oath of the Ancients": "古贤之誓", "Oath of Vengeance": "复仇之誓",
     "Beast Master": "驯兽师", "Fey Wanderer": "妖精漫游者", "Gloom Stalker": "幽域追猎者", "Hunter": "猎人",
-    "Arcane Trickster": "奥法诡术师", "Assassin": "刺客", "Soulknife": "魂刃", "Thief": "盗贼",
-    "Aberrant Sorcery": "畸变术法", "Clockwork Sorcery": "时钟术法", "Draconic Sorcery": "龙族术法", "Wild Magic Sorcery": "狂野魔法",
+    "Arcane Trickster": "诡术师", "Assassin": "刺客", "Soulknife": "魂刃", "Thief": "盗贼",
+    "Aberrant Sorcery": "畸变术法", "Clockwork Sorcery": "时械术法", "Draconic Sorcery": "龙族术法", "Wild Magic Sorcery": "狂野术法",
     "Archfey Patron": "至高妖精宗主", "Celestial Patron": "天界宗主", "Fiend Patron": "邪魔宗主", "Great Old One Patron": "旧日支配者宗主",
     "Abjurer": "防护师", "Diviner": "预言师", "Evoker": "塑能师", "Illusionist": "幻术师",
 }

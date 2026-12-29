@@ -470,10 +470,17 @@ class DMEngine:
 
                     for mid, tmpl in candidate_game_templates.items():
                         base_name = re.split(r"[·（(\s]+", tmpl.name.replace("“", "").replace("”", "").strip())[0]
+                        alt_base = (
+                            base_name.replace("瑞纳尔", "雷纳尔")
+                            .replace("瓦罗", "沃洛")
+                            .replace("那兹纳尔", "内兹纳")
+                            .replace("桑巴莱特", "桑巴拉特")
+                        )
                         if (
                             mid in combined_scan
                             or tmpl.name in combined_scan
                             or (len(base_name) >= 2 and base_name in combined_scan)
+                            or (len(alt_base) >= 2 and alt_base in combined_scan)
                         ):
                             matched_monster_ids.append(mid)
                             ctype = canonical_creature_type(tmpl.creature_type) or tmpl.creature_type

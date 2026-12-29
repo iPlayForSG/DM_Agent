@@ -85,7 +85,7 @@ class CompanionAndModuleTemplateTests(unittest.TestCase):
         self.assertTrue(meta["used"])
         self.assertIn("mod-npc-renaer-neverember", meta["monster_templates"])
         self.assertIn("mod-npc-grumshar", meta["monster_templates"])
-        self.assertIn("[模组专属人物/怪物模板] 雷纳尔·无冬", text)
+        self.assertIn("[模组专属人物/怪物模板] 瑞纳尔·无烬", text)
 
     def test_temporary_companion_upgrades_placeholder_auto_joins_combat_syncs_hp_rests_and_dismisses(self) -> None:
         state = self._build_waterdeep_state()

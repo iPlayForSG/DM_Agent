@@ -911,6 +911,38 @@ class AgentToolService:
                 ]
         return summary
 
+    _LORE_TRANSLITERATION_PAIRS: tuple[tuple[str, str], ...] = (
+        ("瑞纳尔", "雷纳尔"),
+        ("无烬", "无冬"),
+        ("无烬", "奈沃兰波"),
+        ("瓦罗", "沃洛"),
+        ("格达姆", "盖达姆"),
+        ("那兹纳尔", "内兹纳"),
+        ("桑巴莱特", "桑巴拉特"),
+        ("胡克瑞乐", "胡克尔"),
+    )
+
+    @classmethod
+    def _lore_names_match(cls, a: str, b: str) -> bool:
+        ca = str(a or "").strip().casefold()
+        cb = str(b or "").strip().casefold()
+        if not ca or not cb:
+            return False
+        if ca == cb or ca in cb or cb in ca:
+            return True
+        na, nb = ca, cb
+        for canonical, legacy in cls._LORE_TRANSLITERATION_PAIRS:
+            na = na.replace(legacy, canonical)
+            nb = nb.replace(legacy, canonical)
+        na_first = re.split(r"[·\s（(]+", na)[0]
+        nb_first = re.split(r"[·\s（(]+", nb)[0]
+        return bool(
+            na == nb
+            or na in nb
+            or nb in na
+            or (len(na_first) >= 2 and na_first == nb_first)
+        )
+
     def recruit_companion(
         self,
         state: GameState,
@@ -946,9 +978,7 @@ class AgentToolService:
                 (
                     tmpl
                     for tmpl in state.monster_templates.values()
-                    if tmpl.name.casefold() == clean_name.casefold()
-                    or clean_name in tmpl.name
-                    or tmpl.name in clean_name
+                    if self._lore_names_match(clean_name, tmpl.name)
                 ),
                 None,
             )
@@ -987,11 +1017,7 @@ class AgentToolService:
 
         world_patched = False
         for entry in (work.world.entries or {}).values():
-            if getattr(entry.fact, "kind", "") == "npc" and (
-                entry.fact.title == clean_name
-                or clean_name in entry.fact.title
-                or entry.fact.title in clean_name
-            ):
+            if getattr(entry.fact, "kind", "") == "npc" and self._lore_names_match(clean_name, entry.fact.title):
                 if getattr(entry.fact, "actor_id", None) != actor.combatant_id:
                     entry.fact.actor_id = actor.combatant_id
                     world_patched = True

@@ -1,4 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  DEFAULT_VISIBLE_CHAT_ROUNDS,
+  LOAD_MORE_CHAT_ROUNDS_STEP,
+  computeChatRoundWindow,
+} from "./chatPagination";
 import DescriptionTooltip from "./DescriptionTooltip";
 import LevelBuildChoices from "./LevelBuildChoices";
 import CharacterSheetDetail, { SpellNames } from "./components/CharacterSheetDetail";
@@ -248,8 +253,11 @@ export default function App() {
   const [isControlSaving, setIsControlSaving] = useState(false);
   const [isCompactingContext, setIsCompactingContext] = useState(false);
   const [compactNotice, setCompactNotice] = useState("");
+  const [visibleChatRounds, setVisibleChatRounds] = useState(DEFAULT_VISIBLE_CHAT_ROUNDS);
 
   const messagesEndRef = useRef(null);
+  const chatWindowRef = useRef(null);
+  const chatPrependScrollRef = useRef(null);
   const chatInputRef = useRef(null);
   const activeGameIdRef = useRef(null);
   const currentStateVersionRef = useRef("");
@@ -354,6 +362,11 @@ export default function App() {
   useEffect(() => {
     void refreshLobby();
   }, [refreshLobby]);
+
+  useEffect(() => {
+    setVisibleChatRounds(DEFAULT_VISIBLE_CHAT_ROUNDS);
+    chatPrependScrollRef.current = null;
+  }, [activeGameId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: isLoading ? "auto" : "smooth" });
@@ -651,6 +664,44 @@ export default function App() {
       ...messages.slice(insertionIndex),
     ];
   }
+  const chatRoundWindow = useMemo(
+    () => computeChatRoundWindow(visibleMessages, visibleChatRounds),
+    [visibleMessages, visibleChatRounds],
+  );
+
+  useLayoutEffect(() => {
+    const anchor = chatPrependScrollRef.current;
+    const container = chatWindowRef.current;
+    if (!anchor || !container) return;
+    chatPrependScrollRef.current = null;
+    const addedHeight = container.scrollHeight - anchor.prevScrollHeight;
+    if (addedHeight > 0) {
+      container.scrollTop = anchor.prevScrollTop + addedHeight;
+    }
+  }, [visibleChatRounds, chatRoundWindow.sliceStart]);
+
+  function handleLoadMoreChatRounds() {
+    const container = chatWindowRef.current;
+    if (container) {
+      chatPrependScrollRef.current = {
+        prevScrollHeight: container.scrollHeight,
+        prevScrollTop: container.scrollTop,
+      };
+    }
+    setVisibleChatRounds((prev) => prev + LOAD_MORE_CHAT_ROUNDS_STEP);
+  }
+
+  function handleShowAllChatRounds() {
+    const container = chatWindowRef.current;
+    if (container) {
+      chatPrependScrollRef.current = {
+        prevScrollHeight: container.scrollHeight,
+        prevScrollTop: container.scrollTop,
+      };
+    }
+    setVisibleChatRounds(Math.max(DEFAULT_VISIBLE_CHAT_ROUNDS, chatRoundWindow.totalRounds));
+  }
+
   const chatComposerDisabled = gameState?.campaign?.phase === "adventure_selection";
   const isGameMutationBusy = isLoading || isReplyLengthSaving || isControlSaving || isCompactingContext;
   const chatSubmitDisabled = chatComposerDisabled || isGameMutationBusy;
@@ -4878,7 +4929,7 @@ export default function App() {
           <div className="chat-layout">
             <div className="session-content">
               <div className="chat-main-column">
-                <div className="chat-window">
+                <div className="chat-window" ref={chatWindowRef}>
                   {gameState?.campaign?.phase === "adventure_selection" && (
                     <div className="panel-card adventure-selection-card">
                       <div className="panel-heading">
@@ -5266,8 +5317,37 @@ export default function App() {
                     </div>
                   )}
 
-                  {visibleMessages.map((message, index) => {
-                    const previousMessage = visibleMessages[index - 1];
+                  {gameState?.campaign?.phase !== "adventure_selection" &&
+                    chatRoundWindow.hiddenRounds > 0 && (
+                      <div className="chat-history-loader" role="region" aria-label="更早的对话记录">
+                        <span className="chat-history-loader-meta">
+                          已折叠前序 {chatRoundWindow.hiddenRounds} 轮对话（当前展示最近{" "}
+                          {chatRoundWindow.shownRounds} 轮）
+                        </span>
+                        <div className="chat-history-loader-actions">
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            onClick={handleLoadMoreChatRounds}
+                          >
+                            加载更早 {chatRoundWindow.nextLoadCount} 轮
+                          </button>
+                          {chatRoundWindow.hiddenRounds > LOAD_MORE_CHAT_ROUNDS_STEP && (
+                            <button
+                              type="button"
+                              className="btn-text btn-sm"
+                              onClick={handleShowAllChatRounds}
+                            >
+                              展开全部
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                  {chatRoundWindow.displayedMessages.map((message, localIndex) => {
+                    const globalIndex = chatRoundWindow.sliceStart + localIndex;
+                    const previousMessage = visibleMessages[globalIndex - 1];
                     const canRetryDmMessage =
                       message.sender === "dm" &&
                       !message.pendingContext &&
@@ -5276,7 +5356,7 @@ export default function App() {
                     const isFailedDmMessage = canRetryDmMessage && message.turnStatus === "failed";
                     return (
                       <div
-                        key={message.renderKey || `${message.sender}-${message.index ?? index}`}
+                        key={message.renderKey || `${message.sender}-${message.index ?? globalIndex}`}
                         className={`message-stack ${message.sender} ${
                           message.narrativeMode === "combat"
                             ? "combat-narrative"

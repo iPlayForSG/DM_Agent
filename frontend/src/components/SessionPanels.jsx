@@ -42,7 +42,7 @@ import {
   resolveSkillKey,
 } from "../dndGlossary";
 
-export function RollLedger({ records = [], recorded = true }) {
+export const RollLedger = React.memo(function RollLedger({ records = [], recorded = true }) {
   const hidden = records.filter((record) => record.visibility === "hidden").length;
   const labels = {
     dice: "掷骰",
@@ -144,7 +144,7 @@ export function RollLedger({ records = [], recorded = true }) {
       )}
     </details>
   );
-}
+});
 
 export function DmThinkingPanel({ thinking, onToggle }) {
   const isRunning = thinking?.status === "running";

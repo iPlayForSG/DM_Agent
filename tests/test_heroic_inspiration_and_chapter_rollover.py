@@ -124,14 +124,14 @@ class HeroicInspirationAndChapterRolloverTests(unittest.TestCase):
 
         res = self.service.record_chapter_progress(
             state,
-            chapter_title="第一章：深水暗流：金龙秘钥 · 张口巨门与错绑之客",
+            chapter_title="第一章：深水暗流：金龙秘钥 · 哈欠门与错绑之客",
             summary="救出弗隆并接手巨魔头骨巷旧酒馆地契。",
             chapter_number=1,
             completed=True,
         )
         self.assertTrue(res.ok)
         self.assertEqual(len(state.campaign.completed_chapters), 1)
-        self.assertEqual(state.campaign.completed_chapters[0].title, "张口巨门与错绑之客")
+        self.assertEqual(state.campaign.completed_chapters[0].title, "哈欠门与错绑之客")
         self.assertEqual(state.campaign.current_chapter_number, 2)
         self.assertEqual(state.campaign.current_chapter_title, "巨魔头骨巷的旧宅与暗流")
 

@@ -97,7 +97,11 @@ const NARRATIVE_MARKDOWN_COMPONENTS = {
   },
 };
 
-export default function MarkdownBlock({ children, highlightQuotes = false, highlightNarrativeRolls = false }) {
+const MarkdownBlock = React.memo(function MarkdownBlock({
+  children,
+  highlightQuotes = false,
+  highlightNarrativeRolls = false,
+}) {
   const components = highlightNarrativeRolls
     ? NARRATIVE_MARKDOWN_COMPONENTS
     : highlightQuotes
@@ -108,4 +112,6 @@ export default function MarkdownBlock({ children, highlightQuotes = false, highl
       {String(children || "")}
     </ReactMarkdown>
   );
-}
+});
+
+export default MarkdownBlock;

@@ -480,7 +480,8 @@ export const SPECIES_GLOSSARY = {
     description: "乐观灵巧的旅者。拥有掷出自然1即可重投的**好运**、对抗恐慌优势的**勇敢**、穿梭大体型生物空间的**半身人轻巧**及借队友遮挡隐蔽的**天生善隐**。",
   },
   Aasimar: {
-    label: "神裔",
+    label: "阿斯莫",
+    aliases: ["神裔"],
     speed: 30,
     traits: ["Celestial Resistance", "Darkvision", "Healing Hands", "Light Bearer", "Celestial Revelation"],
     description: "身负上层位面神圣火花的凡人。兼具光耀与黯蚀**天界抗性**、**黑暗视觉**、**治疗之手**、光亮术以及3级觉醒的**天界启示**形态。",

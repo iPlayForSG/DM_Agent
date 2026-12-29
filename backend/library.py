@@ -57,7 +57,7 @@ TERM_TRANSLATIONS = {
     "Elf": "精灵",
     "Dwarf": "矮人",
     "Halfling": "半身人",
-    "Aasimar": "神裔",
+    "Aasimar": "阿斯莫",
     "Dragonborn": "龙裔",
     "Gnome": "侏儒",
     "Goliath": "歌利亚",
