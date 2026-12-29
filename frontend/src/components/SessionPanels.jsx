@@ -277,8 +277,8 @@ export function CampaignChroniclePanel({
   const activeRecap = compaction?.active_recap || null;
   const chapterArchives = compaction?.chapter_archives || [];
   const contextTokens = Number(compaction?.context_tokens || 0);
-  const contextWindowTokens = Number(compaction?.context_window_tokens || 200000);
-  const autoCompactLimitTokens = Number(compaction?.auto_compact_token_limit || 160000);
+  const contextWindowTokens = Number(compaction?.context_window_tokens || 272000);
+  const autoCompactLimitTokens = Number(compaction?.auto_compact_token_limit || 218000);
   const contextUsagePercent = Number(compaction?.context_usage_percent || 0);
   const formatCompactK = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, "")}k` : String(n));
   const archivedChapterNumbers = new Set(chapterArchives.map((arc) => Number(arc?.chapter_number)));

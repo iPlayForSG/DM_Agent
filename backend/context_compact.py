@@ -35,14 +35,14 @@ from token_usage import capture_token_usage, estimate_text_tokens, record_model_
 
 logger = logging.getLogger(__name__)
 
-# Coding-Agent 风格上下文窗口预算与压缩后尾部保留参数
+# Coding-Agent 风格上下文窗口预算与压缩后尾部保留参数（统一按 272k 窗口设计）
 MIN_RECENT_MESSAGES = 4                   # 压缩后至少保留最近 2 个完整问答回合原文
 MIN_COMPACTABLE_MESSAGES = 4              # 至少有 2 个完整回合可折叠时才执行自动滚动压缩
 MAX_POST_COMPACT_RETAIN_MESSAGES = 24     # 压缩后最多保留最近 12 个完整回合原文
-DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000   # 默认有效高注意力上下文窗口（200k）
-DEFAULT_AUTO_COMPACT_TOKEN_LIMIT = 160_000  # 默认达 80%（160k Tokens）自动触发滚动压缩
-DEFAULT_POST_COMPACT_RETAIN_TOKENS = 20_000 # 参照 Codex COMPACT_USER_MESSAGE_MAX_TOKENS=20_000，压缩后保留约 20k Tokens 近期原文
-ACTIVE_VERBATIM_SAFETY_CEILING_CHARS = 180_000  # 单轮原文硬安全阀（约 150k Tokens），常规状态下不做短窗截断
+DEFAULT_CONTEXT_WINDOW_TOKENS = 272_000   # 统一上下文窗口上限（272k Tokens）
+DEFAULT_AUTO_COMPACT_TOKEN_LIMIT = 218_000  # 达约 80%（218k Tokens）自动触发滚动压缩
+DEFAULT_POST_COMPACT_RETAIN_TOKENS = 24_000 # 压缩后保留尾部约 24k Tokens 近期完整原文
+ACTIVE_VERBATIM_SAFETY_CEILING_CHARS = 260_000  # 单轮原文硬安全阀（约 220k Tokens），常规状态下不做短窗截断
 
 # 兼容显式按字符预算裁剪的辅助调用（如 _prepare_context 单元测试）
 MAX_RECENT_MESSAGES = 12
@@ -57,7 +57,7 @@ MAX_HANDOFF_HISTORY = 12                  # 保留最近 12 代滚动检查点�
 
 @dataclass(frozen=True)
 class ContextWindowPolicy:
-    """按 Coding Agent 标准为不同模型家族解析上下文窗口与自动压缩水位线（~80%）。"""
+    """统一按 272k Coding-Agent 上下文窗口与 ~80%（218k）自动压缩水位线管理。"""
 
     context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
     auto_compact_token_limit: int = DEFAULT_AUTO_COMPACT_TOKEN_LIMIT
@@ -65,26 +65,10 @@ class ContextWindowPolicy:
 
 
 def resolve_context_window_policy(provider: str = "", model_name: str = "") -> ContextWindowPolicy:
-    prov = str(provider or "").strip().lower()
-    model = str(model_name or "").strip().lower()
-
-    if "32k" in model:
-        win, lim, retain = 32_768, 26_000, 5_000
-    elif "64k" in model:
-        win, lim, retain = 65_536, 52_000, 8_000
-    elif prov == "codex-cli" or any(k in model for k in ("gpt-5", "o3", "o4", "codex")):
-        # OpenAI Codex (272k context window, ~200k auto-compact sweet spot)
-        win, lim, retain = 272_000, 200_000, 24_000
-    elif prov in {"antigravity-cli", "gemini-cli", "claude-code"} or any(
-        k in model for k in ("gemini", "claude", "glm-4", "qwen-max", "minimax")
-    ):
-        # Gemini 200k 高速标准计费/注意力档 & Claude 200k 窗口：80% = 160k 自动压缩
-        win, lim, retain = 200_000, 160_000, 20_000
-    elif prov or model:
-        # DeepSeek / GPT-4o / 通用 128k OpenAI 兼容模型：80% = 102.4k 自动压缩
-        win, lim, retain = 128_000, 102_400, 16_000
-    else:
-        win, lim, retain = DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_AUTO_COMPACT_TOKEN_LIMIT, DEFAULT_POST_COMPACT_RETAIN_TOKENS
+    _ = (provider, model_name)
+    win = DEFAULT_CONTEXT_WINDOW_TOKENS
+    lim = DEFAULT_AUTO_COMPACT_TOKEN_LIMIT
+    retain = DEFAULT_POST_COMPACT_RETAIN_TOKENS
 
     try:
         env_win = int(os.getenv("DM_CONTEXT_WINDOW_TOKENS", "0") or 0)
@@ -98,7 +82,7 @@ def resolve_context_window_policy(provider: str = "", model_name: str = "") -> C
     if env_win >= 16_000:
         win = env_win
         if env_lim <= 0:
-            lim = int(win * 0.8)
+            lim = int(round(win * 0.8 / 1000.0)) * 1000
     if env_lim >= 8_000:
         lim = min(win, env_lim) if env_win >= 16_000 else env_lim
         win = max(win, lim)

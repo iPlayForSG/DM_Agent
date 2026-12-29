@@ -153,9 +153,16 @@ def _build_public_compaction_markers(raw_comp: dict, raw_chat_history: Any = Non
 
 
 def _compute_public_context_window_stats(raw_comp: dict, raw_state: Optional[dict] = None) -> dict:
-    """计算面向前端展示的 Coding-Agent 风格上下文窗口实时占用（单步上下文 Tokens / 窗口上限 / 自动压缩水位线）。"""
-    win_tokens = max(16_000, int(raw_comp.get("context_window_tokens") or 200_000))
-    limit_tokens = max(8_000, int(raw_comp.get("auto_compact_token_limit") or int(win_tokens * 0.8)))
+    """计算面向前端展示的 Coding-Agent 风格上下文窗口实时占用（统一按 272k 窗口 / 218k 自动压缩水位线）。"""
+    raw_win = int(raw_comp.get("context_window_tokens") or 0)
+    raw_lim = int(raw_comp.get("auto_compact_token_limit") or 0)
+    # 旧默认 200k/160k 自动升级对齐至统一的 272k/218k 策略
+    if raw_win in {0, 200_000} and raw_lim in {0, 160_000}:
+        win_tokens = 272_000
+        limit_tokens = 218_000
+    else:
+        win_tokens = max(16_000, raw_win or 272_000)
+        limit_tokens = max(8_000, raw_lim or 218_000)
     ctx_tokens = int(raw_comp.get("context_tokens") or raw_comp.get("last_context_tokens") or 0)
     if ctx_tokens <= 0 and isinstance(raw_state, dict):
         try:
