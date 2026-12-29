@@ -9,6 +9,7 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "backend"))
 os.environ.setdefault("DM_AGENT_SKIP_DOTENV", "1")
 os.environ.setdefault("LANGGRAPH_CHECKPOINT_MODE", "memory")
@@ -135,14 +136,26 @@ class CodexContextCompactionTests(unittest.TestCase):
         short_visible.extend([("user", "短消息12"), ("assistant", "短消息13")])
         self.assertEqual(compute_budgeted_history_cutoff(short_visible), 6)
 
+        # 真实跑团以 DM 开场引言（leading assistant）起始时，锚点仍严格落在 USER 回合起点并维持 3 轮块稳定
+        opening_visible = [("assistant", "【模组开场】哈欠门酒馆灯火通明。")]
+        for t in range(1, 10):
+            opening_visible.append(("user", f"第{t}轮行动"))
+            opening_visible.append(("assistant", "甲" * 2400))
+        cut_t7 = compute_budgeted_history_cutoff(opening_visible[:15])
+        cut_t8 = compute_budgeted_history_cutoff(opening_visible[:17])
+        cut_t9 = compute_budgeted_history_cutoff(opening_visible[:19])
+        self.assertEqual(opening_visible[cut_t7][0], "user")
+        self.assertEqual(cut_t7, cut_t8)
+        self.assertEqual(cut_t8, cut_t9)
+
     def test_intra_chapter_rolling_compaction_runs_via_async_queue_and_merges_usage(self) -> None:
         state = build_test_state(True)
         state.campaign.phase = "exploration"
         state.campaign.current_chapter_number = 1
         state.campaign.current_chapter_title = "寻友记"
 
-        # 填入 8 轮（16 条可见消息），使前 6 条滑出近期窗口并满足章内滚动压缩触发条件
-        for turn_idx in range(1, 9):
+        # 填入 7 轮（仅滑出 6 条消息 = 3 轮）：尚不足章内滚动压缩下限，避免每 1~2 轮高频重压缩冲刷 KV Cache
+        for turn_idx in range(1, 8):
             state.chat_history.append(ChatMessage(role="user", content=f"第{turn_idx}轮：追查烛巷里的黑羽鸦人。"))
             state.chat_history.append(
                 ChatMessage(
@@ -150,7 +163,19 @@ class CodexContextCompactionTests(unittest.TestCase):
                     content=f"第{turn_idx}轮主持：鸦人哨兵退向阁楼，留下带眼魔纹章的铜扣。" + ("雨声淅沥。" * 60),
                 )
             )
-        state.turn_number = 8
+        state.turn_number = 7
+        self.assertIsNone(should_schedule_compaction(state))
+
+        # 继续推进至 10 轮（20 条可见消息，前 12 条 = 6 轮滑出近期窗口），触发章内滚动压缩
+        for turn_idx in range(8, 11):
+            state.chat_history.append(ChatMessage(role="user", content=f"第{turn_idx}轮：追查烛巷里的黑羽鸦人。"))
+            state.chat_history.append(
+                ChatMessage(
+                    role="assistant",
+                    content=f"第{turn_idx}轮主持：鸦人哨兵退向阁楼，留下带眼魔纹章的铜扣。" + ("雨声淅沥。" * 60),
+                )
+            )
+        state.turn_number = 10
 
         self.assertEqual(should_schedule_compaction(state), "rolling")
 

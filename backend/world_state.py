@@ -251,6 +251,16 @@ class CampaignWorld(WorldModel):
                 sections.append(title + "\n" + "\n".join(sorted_lines))
         return "\n".join(sections)
 
+    def entry_lines_snapshot(self, *, separate_active_clocks: bool = True) -> dict[str, str]:
+        """返回按稳定 entry_id 排序的单条世界档案快照，供跨回合热会话仅同步新增/变更条目增量。"""
+        out: dict[str, str] = {}
+        for entry_id, entry in sorted(self.entries.items()):
+            fact = entry.fact
+            if separate_active_clocks and isinstance(fact, Clock) and (entry.progress or 0) < fact.segments:
+                continue
+            out[entry_id] = self._format_entry_line(entry_id, entry)
+        return out
+
 
 class RecordWorldEntry(WorldModel):
     """Create or replace a complete private fact using a stable ID and an established fictional basis. Preserve existing links when updating. Publish observations separately with reveal_world_entry."""

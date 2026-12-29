@@ -562,7 +562,22 @@ class KvCacheAndSpeedupTests(unittest.TestCase):
             _ = bg_model.invoke([SystemMessage(content="WorldPrep"), HumanMessage(content="prep")])
             self.assertEqual(len(procs), 2)
 
-            # Turn 2（正常顺延）：复用 Slot 0 的 sess-p0-1，不触发 session/close，仅发送增量回合状态与新行动
+            # Turn 2（正常顺延）：即使回合间安装了新的章内滚动检查点且后台并发执行了 WorldPrep + Compaction，仍复用 Slot 0 的 sess-p0-1，不触发 session/close，且不重复回灌全量 UPDATED_CAMPAIGN_CHRONICLE
+            from models import RollingHandoffCheckpoint
+
+            state_after_t1.campaign.compaction.window_number = 3
+            state_after_t1.campaign.compaction.active_handoff = RollingHandoffCheckpoint(
+                checkpoint_id="cmp-test",
+                window_number=3,
+                chapter_number=1,
+                chapter_title="测试章",
+                start_visible_index=0,
+                covered_visible_count=0,
+                covered_turn_number=1,
+                history_prefix_sig="empty:0",
+                handoff_markdown="阶段交接摘要",
+                public_recap="公开提要",
+            )
             r2 = engine.run_turn(state_after_t1, "借着月光查看地上的脚印。")
             self.assertEqual(r2.turn_status, "completed")
 
@@ -575,6 +590,7 @@ class KvCacheAndSpeedupTests(unittest.TestCase):
             ]["prompt"][0]["text"]
             self.assertIn("NEW_PLAYER_TURN_AUTHORITATIVE_STATE:", second_prompt_text)
             self.assertIn("NEW_PLAYER_ACTION_JSON:", second_prompt_text)
+            self.assertNotIn("UPDATED_CAMPAIGN_CHRONICLE:", second_prompt_text)
 
             # 模拟玩家点击回滚/重试（传入回退后的 state_after_t1 而非 r2.game_state）-> 立即检测到历史分叉并轮换新会话
             r2_retry = engine.run_turn(state_after_t1, "改从二楼天窗翻入。")

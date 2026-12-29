@@ -29,6 +29,7 @@ from agent_tools import AgentToolExecution, AgentToolService, merge_patch
 from chronicle import compile_campaign_chronicle, compute_anchored_history_start, format_recalled_chapter_archives
 from combat_flow import after_tool as update_combat_flow, guidance as combat_guidance, handoff_ready, initial_flow, narrative_scope
 from context_compact import (
+    RECENT_VERBATIM_BUDGET_CHARS,
     CompactionQueue,
     apply_compaction_candidate,
     generate_compaction_candidate,
@@ -84,6 +85,7 @@ except Exception:  # pragma: no cover
 
 PROMPT_CONTEXT_MAX_CHARS = 7200
 CHRONICLE_CONTEXT_MAX_CHARS = 5600
+WORLD_CONTEXT_MAX_CHARS = 4200
 STATE_SUMMARY_MAX_CHARS = 7200
 MAX_TOOL_STEPS = 18
 MAX_SAFE_BATCH_SIZE = 6
@@ -670,7 +672,9 @@ class DMEngine:
         allowed = self._allowed_tools_for_state(state)
         logic = GameLogic(state)
         state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
-        recent_history, anchored_cutoff = render_anchored_recent_history(state, max_chars=PROMPT_CONTEXT_MAX_CHARS)
+        recent_history, anchored_cutoff = render_anchored_recent_history(
+            state, max_chars=RECENT_VERBATIM_BUDGET_CHARS
+        )
         chronicle = compile_campaign_chronicle(
             state,
             max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
@@ -681,7 +685,7 @@ class DMEngine:
         clipped_rag = self._clip_head(str(rag_context or ""), PROMPT_CONTEXT_MAX_CHARS)
         can_advance_clock = "advance_world_clock" in allowed
         can_record_world = "record_world_entry" in allowed
-        world_ctx = state.world.context(user_input, max_chars=2400, separate_active_clocks=True)
+        world_ctx = state.world.context(user_input, max_chars=WORLD_CONTEXT_MAX_CHARS, separate_active_clocks=True)
         focus_ids = state.world.focus_ids(user_input)
         world_focus_hint = "、".join(focus_ids) if focus_ids else ""
         agenda_ctx = agenda_context(state, can_advance=can_advance_clock, can_record=can_record_world)
@@ -723,14 +727,13 @@ class DMEngine:
             for m in (base_state.chat_history or [])
             if m.kind != "tool_result"
         ]
-        comp_win = int(state.campaign.compaction.window_number or 0)
-        curr_sig = f"w{comp_win}:" + hashlib.sha256(
+        # 仅依据真实可见对话链计算前缀指纹，检测玩家回档/重写；后台滚动检查点不应打断已承载完整原对话的跨回合热会话。
+        curr_sig = hashlib.sha256(
             json.dumps(visible, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).hexdigest()[:16]
         has_prev_pair = len(visible) >= 2 and visible[-2][0] == "user" and visible[-1][0] == "assistant"
         prev_sig = (
-            f"w{comp_win}:"
-            + hashlib.sha256(
+            hashlib.sha256(
                 json.dumps(visible[:-2], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ).hexdigest()[:16]
             if has_prev_pair
@@ -740,18 +743,23 @@ class DMEngine:
         allowed = self._allowed_tools_for_state(state)
         logic = GameLogic(state)
         state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
-        _, anchored_cutoff = render_anchored_recent_history(state, max_chars=PROMPT_CONTEXT_MAX_CHARS)
+        _, anchored_cutoff = render_anchored_recent_history(state, max_chars=RECENT_VERBATIM_BUDGET_CHARS)
         chronicle = compile_campaign_chronicle(
             state,
             max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
             recent_chat_window=12,
             anchored_cutoff=anchored_cutoff,
         )
+        chapter_archive_sig = "|".join(
+            f"{arc.chapter_number}:{arc.archive_id}"
+            for arc in (state.campaign.compaction.chapter_archives or [])
+        )
         recalled_chapters = format_recalled_chapter_archives(state, query_text=user_input)
         clipped_rag = self._clip_head(str(rag_context or ""), PROMPT_CONTEXT_MAX_CHARS)
         can_advance_clock = "advance_world_clock" in allowed
         can_record_world = "record_world_entry" in allowed
-        world_ctx = state.world.context(user_input, max_chars=2400, separate_active_clocks=True)
+        world_ctx = state.world.context(user_input, max_chars=WORLD_CONTEXT_MAX_CHARS, separate_active_clocks=True)
+        world_entries_map = state.world.entry_lines_snapshot(separate_active_clocks=True)
         focus_ids = state.world.focus_ids(user_input)
         world_focus_hint = "、".join(focus_ids) if focus_ids else ""
         agenda_ctx = agenda_context(state, can_advance=can_advance_clock, can_record=can_record_world)
@@ -780,7 +788,9 @@ class DMEngine:
             "prev_assistant_reply": visible[-1][1] if has_prev_pair else "",
             "curr_user_input": str(user_input or ""),
             "chronicle": chronicle,
+            "chapter_archive_sig": chapter_archive_sig,
             "world_context": world_ctx,
+            "world_entries_map": world_entries_map,
             "turn_tail": turn_tail,
         }
 

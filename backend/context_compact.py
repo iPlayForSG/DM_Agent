@@ -38,13 +38,14 @@ logger = logging.getLogger(__name__)
 MIN_RECENT_MESSAGES = 4          # 至少保留最近 2 个完整问答回合
 MAX_RECENT_MESSAGES = 12         # 最多保留最近 6 个完整问答回合
 BLOCK_STEP_MESSAGES = 6          # 块锚定步长（3 个问答回合），保护跨回合 KV Cache 前缀稳定
-RECENT_VERBATIM_BUDGET_CHARS = 7200
-HARD_RECENT_CEILING_CHARS = 7200
-SINGLE_MESSAGE_SAFE_CAP_CHARS = 6800
+RECENT_VERBATIM_BUDGET_CHARS = 18000
+HARD_RECENT_CEILING_CHARS = 18000
+SINGLE_MESSAGE_SAFE_CAP_CHARS = 8500
 
 # 触发阈值
-ROLLING_COMPACT_MIN_MESSAGES = 6       # 章内滑出近期窗口满 6 条消息（3 轮）触发滚动压缩
-ROLLING_COMPACT_MIN_CHARS = 3600       # 或滑出原文累计达 3600 字触发滚动压缩
+ROLLING_COMPACT_MIN_MESSAGES = 12      # 章内滑出近期窗口满 12 条消息（6 轮）触发滚动压缩
+ROLLING_COMPACT_MIN_CHARS = 15000      # 或滑出原文满 8 条消息（4 轮）且累计达 15000 字触发滚动压缩
+ROLLING_COMPACT_FLOOR_MESSAGES = 8     # 字数触发的最少消息条数下限，防止长文每 1~2 轮高频重压缩冲刷 KV Cache
 AUTO_ARCHIVE_SPAN_MESSAGES = 48        # 无显式完结章节的超长跑团满 48 条可见消息（24 轮）允许在里程碑处阶段归档
 MAX_HANDOFF_HISTORY = 4                # 保留最近 4 代滚动检查点供玩家回档秒级回退
 
@@ -116,20 +117,25 @@ def compute_budgeted_history_cutoff(
     if step % 2 == 1:
         step += 1
 
-    budget = min(int(char_budget or 7200), int(hard_ceiling or 7200))
+    budget = min(int(char_budget or RECENT_VERBATIM_BUDGET_CHARS), int(hard_ceiling or HARD_RECENT_CEILING_CHARS))
     single_cap = min(SINGLE_MESSAGE_SAFE_CAP_CHARS, max(1200, budget - 32))
 
-    # 先按块锚定计算候选起点（保持跨回合 KV Cache 稳定）
-    if total <= floor_msgs or total <= (cap_msgs - step + 2):
+    # 兼容真实跑团首条消息为 DM 开场引言（['assistant', 'user', 'assistant', ...]）的奇偶偏移，确保切分点始终落在 USER 回合起点
+    leading_offset = 1 if (total > 1 and visible[0][0] == "assistant" and visible[1][0] == "user") else 0
+    pair_total = total - leading_offset
+
+    # 先按块锚定计算候选起点（保持连续数轮内近期对话前缀严格单调追加，命中 KV Cache）
+    if total <= floor_msgs or pair_total <= (cap_msgs - step + 2):
         anchored = 0
     else:
         base_keep = max(floor_msgs, cap_msgs - step + 2)
-        anchored = max(0, ((total - base_keep) // step) * step)
+        pair_anchored = max(0, ((pair_total - base_keep) // step) * step)
+        anchored = (leading_offset + pair_anchored) if pair_anchored > 0 else (leading_offset if total > cap_msgs else 0)
 
     if total - anchored > cap_msgs:
         anchored = total - cap_msgs
-    if anchored % 2 == 1 and anchored > 0:
-        anchored -= 1
+    if anchored > 0 and (anchored - leading_offset) % 2 == 1:
+        anchored = max(leading_offset, anchored - 1)
 
     def _window_chars(start_idx: int) -> int:
         if start_idx >= total:
@@ -138,9 +144,12 @@ def compute_budgeted_history_cutoff(
         newlines = max(0, total - start_idx - 1)
         return body + newlines
 
-    # 第一阶段：按整轮（2 条消息，保持 USER 开头与成对上下文）收缩至预算内
+    # 第一阶段：按整轮（保持 USER 开头与成对上下文）收缩至预算内
     while (total - anchored) > 2 and _window_chars(anchored) > budget:
-        anchored += 2
+        if anchored == 0 and leading_offset == 1:
+            anchored = 1
+        else:
+            anchored += 2
 
     # 第二阶段：仅当极端单条消息本身达数千字、成对保留仍超预算时，按整条消息退至最新 1 条完整消息
     while (total - anchored) > 1 and _window_chars(anchored) > budget:
@@ -614,6 +623,14 @@ def _detect_unarchived_completed_chapter(state: GameState) -> Optional[Tuple[int
     return None
 
 
+def _meets_rolling_compaction_threshold(evicted_count: int, evicted_chars: int) -> bool:
+    if evicted_count >= ROLLING_COMPACT_MIN_MESSAGES:
+        return True
+    if evicted_count >= ROLLING_COMPACT_FLOOR_MESSAGES and evicted_chars >= ROLLING_COMPACT_MIN_CHARS:
+        return True
+    return False
+
+
 def should_schedule_compaction(
     state: GameState,
     *,
@@ -638,7 +655,7 @@ def should_schedule_compaction(
     if recent_milestone and unarchived_span >= AUTO_ARCHIVE_SPAN_MESSAGES:
         return "chapter"
 
-    # 3. 章内滚动交接压缩：滑出近期窗口且尚未吸收进 active_handoff 的消息达到阈值（默认 3 轮 / 6 条或 3600 字）
+    # 3. 章内滚动交接压缩：滑出近期窗口且尚未吸收进 active_handoff 的消息达到阈值（默认满 6 轮 / 12 条，或满 4 轮且累计 >= 15000 字）
     # 活跃战斗进行中暂缓普通章内滚动压缩，避免战斗中途刷新编年史前缀影响热会话 KV Cache
     if state.encounter and state.encounter.active:
         return None
@@ -651,7 +668,7 @@ def should_schedule_compaction(
     if evicted_count <= 0:
         return None
     evicted_chars = sum(len(text) for _, text in visible[covered:cutoff])
-    if evicted_count >= ROLLING_COMPACT_MIN_MESSAGES or evicted_chars >= ROLLING_COMPACT_MIN_CHARS:
+    if _meets_rolling_compaction_threshold(evicted_count, evicted_chars):
         return "rolling"
     return None
 
@@ -773,8 +790,7 @@ def generate_compaction_candidate(
         evicted_chars = sum(len(t) for _, t in visible[covered:rolling_target]) if evicted_count > 0 else 0
         do_rolling = evicted_count > 0 and (
             force_rolling
-            or evicted_count >= ROLLING_COMPACT_MIN_MESSAGES
-            or evicted_chars >= ROLLING_COMPACT_MIN_CHARS
+            or _meets_rolling_compaction_threshold(evicted_count, evicted_chars)
         )
 
         if do_rolling:

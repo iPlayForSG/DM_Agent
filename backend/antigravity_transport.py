@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 _SESSION_POOL_LOCK = threading.Lock()
 _WARM_SESSIONS: dict[str, List["_WarmAntigravitySession"]] = {}
 _MAX_WARM_SESSIONS_PER_KEY = 2
-_MAX_REUSED_TURNS_PER_SESSION = 4
-_MAX_CROSS_TURN_STEPS_PER_SESSION = 14
+_MAX_REUSED_TURNS_PER_SESSION = 8
+_MAX_CROSS_TURN_STEPS_PER_SESSION = 28
 _MAX_INTRA_TURN_STEPS_PER_SESSION = 64
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")
@@ -237,7 +237,9 @@ class _WarmAntigravitySession:
         self._active_turn_user_input: str = ""
         self._active_last_assistant_text: str = ""
         self._active_last_chronicle: str = ""
+        self._active_chapter_archive_sig: str = ""
         self._active_last_world_context: str = ""
+        self._active_known_world_lines: Dict[str, str] = {}
         self._temp_dir = tempfile.TemporaryDirectory(prefix="dm-agent-agy-daemon-")
         base_temp = Path(self._temp_dir.name)
         workspace_dir = base_temp / "workspace"
@@ -432,7 +434,9 @@ class _WarmAntigravitySession:
         self._active_turn_user_input = ""
         self._active_last_assistant_text = ""
         self._active_last_chronicle = ""
+        self._active_chapter_archive_sig = ""
         self._active_last_world_context = ""
+        self._active_known_world_lines = {}
 
     @staticmethod
     def _prose_fingerprint(text: str) -> str:
@@ -648,15 +652,34 @@ class _WarmAntigravitySession:
                 session_id = self._active_session_id
                 tools_block, next_known_schemas, next_active_tool_names = self._build_tools_delta_block(next_tools_json)
                 next_chronicle = str(session_ctx.get("chronicle") or "")
+                has_archive_sig = "chapter_archive_sig" in session_ctx
+                next_archive_sig = str(session_ctx.get("chapter_archive_sig") or "")
                 next_world = str(session_ctx.get("world_context") or "")
+                next_world_map = (
+                    dict(session_ctx["world_entries_map"])
+                    if isinstance(session_ctx.get("world_entries_map"), dict)
+                    else None
+                )
                 turn_tail = str(session_ctx.get("turn_tail") or "")
                 committed_prev_reply = str(session_ctx.get("prev_assistant_reply") or "")
                 parts: List[str] = []
                 if tools_block:
                     parts.append(tools_block)
-                if next_chronicle and next_chronicle != self._active_last_chronicle:
+                # 跨回合热会话已完整亲历本轮链内的全部原对话与工具调用，仅在大章归档变更时才同步全量编年史（常规过渡与滚动检查点在下次新建会话时自动载入）
+                if has_archive_sig:
+                    if next_chronicle and next_archive_sig != self._active_chapter_archive_sig:
+                        parts.append(f"UPDATED_CAMPAIGN_CHRONICLE:\n{next_chronicle}")
+                elif next_chronicle and next_chronicle != self._active_last_chronicle:
                     parts.append(f"UPDATED_CAMPAIGN_CHRONICLE:\n{next_chronicle}")
-                if next_world and next_world != self._active_last_world_context:
+                if next_world_map is not None:
+                    changed_world_lines = [
+                        line
+                        for eid, line in next_world_map.items()
+                        if self._active_known_world_lines.get(eid) != line
+                    ]
+                    if changed_world_lines:
+                        parts.append("UPDATED_WORLD_ARCHIVE_DELTA:\n" + "\n".join(changed_world_lines))
+                elif next_world and next_world != self._active_last_world_context:
                     parts.append(f"UPDATED_WORLD_ARCHIVE:\n{next_world}")
                 if committed_prev_reply and (
                     self._prose_fingerprint(committed_prev_reply)
@@ -784,13 +807,18 @@ class _WarmAntigravitySession:
                             self._active_pre_turn_history_sig = str(session_ctx.get("curr_history_sig") or "")
                             self._active_turn_user_input = str(session_ctx.get("curr_user_input") or "")
                             self._active_last_chronicle = str(session_ctx.get("chronicle") or "")
+                            self._active_chapter_archive_sig = str(session_ctx.get("chapter_archive_sig") or "")
                             self._active_last_world_context = str(session_ctx.get("world_context") or "")
+                            if isinstance(session_ctx.get("world_entries_map"), dict):
+                                self._active_known_world_lines = dict(session_ctx["world_entries_map"])
                         elif not can_reuse_intra_turn:
                             self._active_game_id = ""
                             self._active_pre_turn_history_sig = ""
                             self._active_turn_user_input = ""
                             self._active_last_chronicle = ""
+                            self._active_chapter_archive_sig = ""
                             self._active_last_world_context = ""
+                            self._active_known_world_lines = {}
                     break
 
                 if value.get("method") != "session/update":
@@ -935,7 +963,8 @@ def stream_antigravity_events(
                 session.lock.acquire()
                 acquired = True
                 bucket.append(session)
-            if session is None:
+            # 仅前台其它存档请求（env_game_id 非空）才允许轮换已绑定的空闲存档槽；无 game_id 的后台任务（如并发执行的 WorldPrep + Compaction）绝不驱逐前台热存档会话，宁可降级走临时 oneshot
+            if session is None and env_game_id:
                 for candidate in bucket:
                     if candidate.lock.acquire(blocking=False):
                         session = candidate
