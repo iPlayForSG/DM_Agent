@@ -325,6 +325,124 @@ class CompanionAndModuleTemplateTests(unittest.TestCase):
         self.assertTrue(any("沐瑞安：暗门铁钥匙 +1" in m for m in annots))
         self.assertFalse(any("地精头领" in m for m in annots))
 
+    def test_dm_template_gear_customization_variants_removals_and_combat_resolution(self):
+        from main import action_options_payload
+        from storage import MonsterStorage
+
+        state = self._build_waterdeep_state()
+        store = MonsterStorage()
+        scout_tmpl = store.load_monster("mon-mm25-scout")
+        self.assertIsNotNone(scout_tmpl)
+        brief = store.format_template_brief(scout_tmpl)
+        self.assertIn("默认装备(可按剧情增删替换): 皮甲、长弓、短剑", brief)
+
+        # 1. 同行盟友风味升级：『紫杉长弓』自动替换模板通用『长弓』并继承 +4 / 1d8+2 穿刺，不产生两把弓
+        comp_res = self.service.recruit_companion(
+            state,
+            name="梅拉·苔风",
+            template_ref="mon-mm25-scout",
+            role="丛林猎人向导",
+            items=["紫杉长弓", "箭矢×20", "猎人行囊（干粮与火绒）", "8 银币"],
+        )
+        self.assertTrue(comp_res.ok, comp_res.error)
+        meira_id = comp_res.payload["actor_id"]
+        meira = state.scene_actors[meira_id]
+        meira_names = [it.name for it in meira.inventory]
+        self.assertIn("紫杉长弓", meira_names)
+        self.assertNotIn("长弓", meira_names)
+        self.assertIn("皮甲", meira_names)
+        self.assertIn("短剑", meira_names)
+        self.assertIn("箭矢", meira_names)
+        self.assertIn("银币", meira_names)
+        yew_bow = next(it for it in meira.inventory if it.name == "紫杉长弓")
+        self.assertEqual(yew_bow.rules_name, "Longbow")
+        self.assertEqual(yew_bow.attack_bonus, 4)
+        self.assertEqual(yew_bow.damage_expression, "1d8+2")
+        self.assertEqual(yew_bow.damage_type, "piercing")
+        self.assertTrue(yew_bow.is_equipped)
+
+        # 2. 按处境剔除或整套覆写：被缴械俘虏 replace_template_items=True 清空武器，轻装哨兵 remove_items 卸除盾与弓
+        captive_res = self.service.register_scene_actor(
+            state,
+            name="被俘地精",
+            template_ref="mon-mm25-goblin-warrior",
+            source="审讯室",
+            replace_template_items=True,
+            items=["破麻绳脚镣"],
+        )
+        self.assertTrue(captive_res.ok, captive_res.error)
+        captive = state.scene_actors[captive_res.payload["actor"]["combatant_id"]]
+        self.assertEqual([it.name for it in captive.inventory], ["破麻绳脚镣"])
+
+        # 3. start_encounter 支持 enemy_items 单步按敌人名称微调装备/减配/缴械
+        enc_res = self.service.start_encounter(
+            state,
+            enemy_names=["地精头目", "地精暗哨", "赤手混混"],
+            enemy_hp=12,
+            enemy_ac=13,
+            enemy_items={
+                "地精头目": ["锯齿弯刀", "牢房铜钥匙", "12 银币"],
+                "地精暗哨": ["-盾牌", "-短弓", "吹箭筒"],
+                "赤手混混": [],
+            },
+        )
+        self.assertTrue(enc_res.ok, enc_res.error)
+        by_name = {c.name: c for c in state.encounter.combatants.values()}
+
+        chief_items = {it.name: it for it in by_name["地精头目"].inventory}
+        self.assertIn("锯齿弯刀", chief_items)
+        self.assertNotIn("弯刀", chief_items)
+        self.assertEqual(chief_items["锯齿弯刀"].attack_bonus, 4)
+        self.assertEqual(chief_items["锯齿弯刀"].damage_expression, "1d6+2")
+        self.assertIn("牢房铜钥匙", chief_items)
+
+        sentry_names = [it.name for it in by_name["地精暗哨"].inventory]
+        self.assertNotIn("盾牌", sentry_names)
+        self.assertNotIn("短弓", sentry_names)
+        self.assertIn("弯刀", sentry_names)
+        self.assertIn("吹箭筒", sentry_names)
+        self.assertEqual(by_name["赤手混混"].inventory, [])
+
+        # 4. action-options 攻击菜单同步展示『紫杉长弓』，且非角色攻击可自动从定制武器读取命中与伤害
+        opts = action_options_payload(state)
+        meira_opt = next(a for a in opts["actors"] if a["ref"] == meira_id)
+        atk_names = [a["name"] for a in meira_opt["attacks"]]
+        self.assertIn("紫杉长弓", atk_names)
+        self.assertNotIn("长弓", atk_names)
+
+        state.encounter.current_combatant_id = meira_id
+        state.encounter.turn_order_started = True
+        atk_res = self.service.attack_target(
+            state,
+            attacker_ref=meira_id,
+            target_ref=by_name["地精头目"].combatant_id,
+            attack_name="紫杉长弓",
+        )
+        self.assertTrue(atk_res.ok, atk_res.error)
+        self.assertEqual(atk_res.payload["attack_name"], "紫杉长弓")
+        self.assertEqual(atk_res.payload["damage_expression"], "1d8+2")
+
+        # 5. 跑团途中动态风味替换（replaces_item）与负数 quantity 移除/缴械
+        rep_res = self.service.add_inventory_item(
+            state,
+            character_ref=meira_id,
+            item_name="猎鹿短剑",
+            replaces_item="短剑",
+        )
+        self.assertTrue(rep_res.ok, rep_res.error)
+        after_rep_names = [it.name for it in state.encounter.combatants[meira_id].inventory]
+        self.assertIn("猎鹿短剑", after_rep_names)
+        self.assertNotIn("短剑", after_rep_names)
+
+        disarm_res = self.service.add_inventory_item(
+            state,
+            character_ref=by_name["地精暗哨"].combatant_id,
+            item_name="吹箭筒",
+            quantity=-1,
+        )
+        self.assertTrue(disarm_res.ok, disarm_res.error)
+        self.assertNotIn("吹箭筒", [it.name for it in by_name["地精暗哨"].inventory])
+
 
 if __name__ == "__main__":
     unittest.main()

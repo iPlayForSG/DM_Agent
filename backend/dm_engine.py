@@ -490,13 +490,17 @@ class DMEngine:
                             or (len(base_name) >= 2 and base_name in combined_scan)
                             or (len(alt_base) >= 2 and alt_base in combined_scan)
                         ):
+                            from actor_gear import format_template_gear_brief
+
                             matched_monster_ids.append(mid)
                             ctype = canonical_creature_type(tmpl.creature_type) or tmpl.creature_type
                             act_str = "；".join(f"{a.name}({a.description})" for a in tmpl.actions[:3])
+                            gear_str = format_template_gear_brief(tmpl)
+                            gear_part = f" | 默认装备(可按剧情增删替换): {gear_str}" if gear_str else ""
                             lines.append(
                                 f"[模组专属人物/怪物模板] {tmpl.name} (template_ref=\"{mid}\") | "
                                 f"类型={ctype} | CR {tmpl.challenge_rating} | HP {tmpl.hp_max} | AC {tmpl.ac} | "
-                                f"先攻 {tmpl.initiative_bonus:+d} | 动作: {act_str}"
+                                f"先攻 {tmpl.initiative_bonus:+d}{gear_part} | 动作: {act_str}"
                             )
                 except Exception:
                     pass

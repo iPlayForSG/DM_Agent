@@ -552,6 +552,7 @@ class MonsterStorage:
         return [self._templates_by_id[m].model_copy(deep=True) for m in matched_ids]
 
     def format_template_brief(self, monster: MonsterTemplate) -> str:
+        from actor_gear import format_template_gear_brief
         from scene_actors import creature_type as canonical_creature_type
 
         self._ensure_catalog_index()
@@ -568,6 +569,7 @@ class MonsterStorage:
         skills_text = ", ".join(f"{k}+{v}" for k, v in (monster.skills or {}).items())
         traits_text = "；".join(f"{t.name}（{t.description[:60]}）" for t in (monster.traits or [])[:2])
         actions_text = "；".join(f"{a.name}（{a.description[:70]}）" for a in (monster.actions or [])[:2])
+        gear_brief = format_template_gear_brief(monster)
         parts = [
             f"[MM25 权威怪物模板] {monster.name}{en_part}",
             f'template_ref="{monster.monster_id}"',
@@ -581,6 +583,8 @@ class MonsterStorage:
             parts.append(f"熟练豁免: {saves_text}")
         if skills_text:
             parts.append(f"技能: {skills_text}")
+        if gear_brief:
+            parts.append(f"默认装备(可按剧情增删替换): {gear_brief}")
         if traits_text:
             parts.append(f"特质: {traits_text}")
         if actions_text:

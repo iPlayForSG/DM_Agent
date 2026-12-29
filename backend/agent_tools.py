@@ -458,6 +458,7 @@ class AgentToolService:
         spell_name: str = "",
         spell_level: Optional[int] = None,
         transfer_from_ref: str = "",
+        replaces_item: str = "",
     ) -> AgentToolExecution:
         logic = GameLogic(state)
         try:
@@ -474,6 +475,7 @@ class AgentToolService:
                 healing_expression=healing_expression, effect_description=effect_description,
                 properties=properties, spell_name=spell_name, spell_level=spell_level,
                 transfer_from_ref=transfer_from_ref,
+                replaces_item=replaces_item,
             )
         except ValueError as exc:
             return self._error(str(exc))
@@ -488,6 +490,29 @@ class AgentToolService:
             and (not getattr(owner, "is_companion", False) or getattr(owner, "conceal_companion_stats", False))
         )
         item = result["item"]
+        if result.get("removed_quantity"):
+            removed_qty = int(result["removed_quantity"])
+            rem_qty = int(result.get("remaining_quantity") or 0)
+            disp_name = self.library.localize_game_terms(item.name)
+            payload = {
+                "character_id": owner_id,
+                "character_name": owner.name,
+                "item_name": item.name,
+                "item_name_display": disp_name,
+                "quantity": -removed_qty,
+                "removed_quantity": removed_qty,
+                "remaining_quantity": rem_qty,
+                "item_type": item.type,
+                "item_type_display": self.library.localize_game_terms(item.type),
+                **({"visibility": "hidden"} if is_hidden_actor else {}),
+            }
+            return self._success(
+                tool_name="character.add_inventory_item",
+                summary=f"{owner.name} 移除 {removed_qty} x {disp_name}（剩余 {rem_qty}）",
+                payload=payload,
+                event_type="inventory_item_removed",
+                state_patch=result["patch"],
+            )
         unpacked_items = result.get("unpacked_items")
         if unpacked_items:
             pack_name = str(result.get("pack_name") or item_name)
@@ -522,7 +547,9 @@ class AgentToolService:
                 state_patch=result["patch"],
             )
         transferred_from = str(result.get("transferred_from") or "")
+        replaced_from = str(result.get("replaced_item") or "")
         transfer_note = f"（自 {transferred_from} 移交/搜获）" if transferred_from else ""
+        replace_note = f"（替换原 {self.library.localize_game_terms(replaced_from)}）" if replaced_from else ""
         payload = {
             "character_id": owner_id,
             "character_name": owner.name,
@@ -536,11 +563,12 @@ class AgentToolService:
             "tags": list(item.tags),
             "item": item.model_dump(mode="json"),
             **({"transferred_from": transferred_from} if transferred_from else {}),
+            **({"replaced_item": replaced_from} if replaced_from else {}),
             **({"visibility": "hidden"} if is_hidden_actor else {}),
         }
         return self._success(
             tool_name="character.add_inventory_item",
-            summary=f"{owner.name} 获得 {quantity} x {self.library.localize_game_terms(item.name)}{transfer_note}",
+            summary=f"{owner.name} 获得 {quantity} x {self.library.localize_game_terms(item.name)}{transfer_note}{replace_note}",
             payload=payload,
             event_type="inventory_item_added",
             state_patch=result["patch"],
@@ -871,7 +899,9 @@ class AgentToolService:
                              ability_scores: Optional[Dict[str, int]] = None, template_ref: str = "",
                              hp_max: int = 10, ac: int = 10, saving_throws: Optional[Dict[str, int]] = None,
                              condition_immunities: Optional[List[str]] = None,
-                             items: Optional[List[Any]] = None) -> AgentToolExecution:
+                             items: Optional[List[Any]] = None,
+                             remove_items: Optional[List[str]] = None,
+                             replace_template_items: bool = False) -> AgentToolExecution:
         from adventure_service import ensure_selected_module_templates
         from scene_actors import register_actor
 
@@ -896,8 +926,21 @@ class AgentToolService:
                 template = self.monster_storage.find_best_template(f"{name} {source}")
         work = state.model_copy(deep=True)
         try:
-            actor, reused = register_actor(GameLogic(work), name, creature_type, ability_scores, source,
-                hp_max, ac, saving_throws, condition_immunities, template, items=items)
+            actor, reused = register_actor(
+                GameLogic(work),
+                name,
+                creature_type,
+                ability_scores,
+                source,
+                hp_max,
+                ac,
+                saving_throws,
+                condition_immunities,
+                template,
+                items=items,
+                remove_items=remove_items,
+                replace_template_items=replace_template_items,
+            )
         except ValueError as exc:
             return self._error(str(exc))
         state.scene_actors, state.encounter = work.scene_actors, work.encounter
@@ -920,6 +963,8 @@ class AgentToolService:
     def _compact_monster_template_summary(template: Optional[MonsterTemplate]) -> Optional[Dict[str, Any]]:
         if template is None:
             return None
+        from actor_gear import format_template_gear_brief
+
         summary: Dict[str, Any] = {
             "monster_id": template.monster_id,
             "name": template.name,
@@ -928,6 +973,9 @@ class AgentToolService:
             "hp_max": template.hp_max,
             "ac": template.ac,
         }
+        gear_brief = format_template_gear_brief(template)
+        if gear_brief:
+            summary["default_gear"] = gear_brief
         for field in ("traits", "actions", "bonus_actions", "reactions"):
             entries = getattr(template, field, None) or []
             if entries:
@@ -986,6 +1034,8 @@ class AgentToolService:
         combat_controller: str = "dm",
         conceal_stats: bool = False,
         items: Optional[List[Any]] = None,
+        remove_items: Optional[List[str]] = None,
+        replace_template_items: bool = False,
     ) -> AgentToolExecution:
         from adventure_service import ensure_selected_module_templates
         from scene_actors import upsert_companion_actor
@@ -1028,6 +1078,8 @@ class AgentToolService:
                 condition_immunities=condition_immunities,
                 conceal_stats=conceal_stats,
                 items=items,
+                remove_items=remove_items,
+                replace_template_items=replace_template_items,
             )
         except ValueError as exc:
             return self._error(str(exc))
@@ -1182,6 +1234,7 @@ class AgentToolService:
         surprise_basis: str = "hidden",
         clear_previous_scene_actors: bool = False,
         keep_actor_refs: Optional[List[str]] = None,
+        enemy_items: Optional[Dict[str, List[Any]]] = None,
     ) -> AgentToolExecution:
         if surprise_basis not in {"hidden", "other"}:
             return self._error("Surprise basis must be hidden or other")
@@ -1208,6 +1261,7 @@ class AgentToolService:
                 surprise_reason=surprise_reason,
                 clear_previous_scene_actors=clear_previous_scene_actors,
                 keep_actor_refs=keep_actor_refs,
+                enemy_items=enemy_items,
             )
         except ValueError as exc:
             return self._error(str(exc))
@@ -1277,6 +1331,8 @@ class AgentToolService:
         side: str = "enemy",
         auto_roll_initiative: bool = True,
         items: Optional[List[Any]] = None,
+        remove_items: Optional[List[str]] = None,
+        replace_template_items: bool = False,
     ) -> AgentToolExecution:
         logic = GameLogic(state)
         combatant = logic.add_enemy(
@@ -1286,6 +1342,8 @@ class AgentToolService:
             initiative_bonus=initiative_bonus,
             side=side,
             items=items,
+            remove_items=remove_items,
+            replace_template_items=replace_template_items,
         )
         if auto_roll_initiative and combatant.initiative is None:
             logic.roll_initiative(combatant.combatant_id)
@@ -1376,6 +1434,8 @@ class AgentToolService:
         side: str = "enemy",
         auto_roll_initiative: bool = True,
         items: Optional[List[Any]] = None,
+        remove_items: Optional[List[str]] = None,
+        replace_template_items: bool = False,
     ) -> AgentToolExecution:
         logic = GameLogic(state)
         monster = self._load_monster_template(state, monster_ref)
@@ -1389,6 +1449,8 @@ class AgentToolService:
             hp_override=hp_override or None,
             side=side,
             items=items,
+            remove_items=remove_items,
+            replace_template_items=replace_template_items,
         )
         if auto_roll_initiative:
             for combatant in spawned:
@@ -1501,11 +1563,25 @@ class AgentToolService:
             resolved_attack_name = str(profile["attack_name"])
             modifier_source = "character_sheet"
         else:
-            if attack_bonus is None or not str(damage_expression or "").strip():
-                return self._error("Non-character attacks require attack_bonus and damage_expression")
-            attack_bonus = int(attack_bonus)
-            resolved_attack_name = str(attack_name or "")
-            modifier_source = "explicit_non_character"
+            from actor_gear import resolve_non_character_attack_profile
+
+            cmb_attacker = logic.get_combatant(attacker_ref)
+            try:
+                nc_prof = resolve_non_character_attack_profile(
+                    logic,
+                    cmb_attacker,
+                    attack_name=attack_name,
+                    attack_bonus=attack_bonus,
+                    damage_expression=damage_expression,
+                    damage_type=damage_type,
+                )
+            except ValueError as exc:
+                return self._error(str(exc))
+            attack_bonus = int(nc_prof["attack_bonus"])
+            damage_expression = str(nc_prof["damage_expression"])
+            damage_type = str(nc_prof["damage_type"])
+            resolved_attack_name = str(nc_prof["attack_name"])
+            modifier_source = str(nc_prof["source"])
 
         result = logic.resolve_attack(
             attacker_ref=attacker_ref,

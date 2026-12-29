@@ -835,19 +835,67 @@ def _derive_character_attack_options(character: Character):
     return attacks
 
 
-def _derive_monster_attack_options(monster):
+def _derive_monster_attack_options(monster, actor=None):
+    from actor_gear import _MANUFACTURED_WEAPON_KEYWORDS, _NATURAL_OR_SPELL_ATTACK_MARKERS, _base_name_stem
+    from item_effects import lookup_item_rules
+
     attacks = []
+    inv_items = list(getattr(actor, "inventory", None) or []) if actor is not None else []
+    has_tracked_inventory = actor is not None and bool(inv_items or getattr(actor, "is_companion", False))
+    covered_rules = set()
+    covered_names = set()
+    for itm in inv_items:
+        if int(itm.quantity or 0) <= 0 or itm.type != "weapon":
+            continue
+        if itm.attack_bonus is None or not str(itm.damage_expression or "").strip():
+            continue
+        attacks.append(
+            {
+                "name": itm.name,
+                "name_display": library.localize_game_terms(itm.name),
+                "attack_bonus": int(itm.attack_bonus),
+                "damage_expression": str(itm.damage_expression),
+                "damage_type": str(itm.damage_type or ""),
+                "damage_type_display": library.localize_game_terms(str(itm.damage_type or "")),
+                "source": "inventory",
+            }
+        )
+        covered_names.add(itm.name.strip().casefold())
+        covered_names.add(_base_name_stem(itm.name).casefold())
+        if itm.rules_name:
+            covered_rules.add(itm.rules_name.strip().casefold())
+
+    if monster is None:
+        return attacks
+
     for action in monster.actions:
         parsed = _parse_monster_action(action.description)
-        if parsed:
-            attacks.append(
-                {
-                    "name": action.name,
-                    "name_display": library.localize_game_terms(action.name),
-                    **parsed,
-                    "damage_type_display": library.localize_game_terms(parsed.get("damage_type", "")),
-                }
-            )
+        if not parsed:
+            continue
+        aname = str(action.name or "").strip()
+        stem = _base_name_stem(aname)
+        if stem.casefold() in covered_names or aname.casefold() in covered_names:
+            continue
+        is_natural_or_spell = any(m in aname for m in _NATURAL_OR_SPELL_ATTACK_MARKERS)
+        act_defn = None if is_natural_or_spell else lookup_item_rules(stem)
+        act_rules = str((act_defn or {}).get("name") or "").strip().casefold()
+        is_manufactured_weapon = (not is_natural_or_spell) and (
+            bool(act_defn and act_defn.get("type") == "weapon")
+            or any(kw in stem for kw in _MANUFACTURED_WEAPON_KEYWORDS)
+        )
+        if act_rules and act_rules in covered_rules:
+            continue
+        # 若该单位已由权威物品栏追踪随身装备（如风味替换成『紫杉长弓』或已被缴械清空武器），不再展示已被替换/卸除的模板制式武器按钮；天生攻击/法术攻击始终保留
+        if has_tracked_inventory and is_manufactured_weapon:
+            continue
+        attacks.append(
+            {
+                "name": action.name,
+                "name_display": library.localize_game_terms(action.name),
+                **parsed,
+                "damage_type_display": library.localize_game_terms(parsed.get("damage_type", "")),
+            }
+        )
     return attacks
 
 
@@ -1276,14 +1324,14 @@ def action_options_payload(state: GameState):
                 }
             )
 
-            if combatant.monster_template_id and not hide_details:
-                monster = _load_monster_template_for_state(state, combatant.monster_template_id)
+            if not hide_details:
+                monster = _load_monster_template_for_state(state, combatant.monster_template_id) if combatant.monster_template_id else None
                 if monster:
                     actors[-1]["challenge_rating"] = monster.challenge_rating
                     actors[-1]["traits"] = [t.model_dump(mode="json") for t in monster.traits]
                     actors[-1]["action_entries"] = [a.model_dump(mode="json") for a in monster.actions]
-                    actors[-1]["attacks"] = _derive_monster_attack_options(monster)
                     actors[-1]["features"] = _derive_monster_feature_options(monster)
+                actors[-1]["attacks"] = _derive_monster_attack_options(monster, actor=inv_source)
 
     for actor in actors:
         actor["status_entries"] = combat_status_entries(state, actor["ref"])
@@ -1332,14 +1380,14 @@ def action_options_payload(state: GameState):
                 "skills": [] if hide_details else list(value.skills),
                 "saves": [] if hide_details else list(value.saving_throws),
             }
-            if value.monster_template_id and not hide_details:
-                monster = _load_monster_template_for_state(state, value.monster_template_id)
+            if not hide_details:
+                monster = _load_monster_template_for_state(state, value.monster_template_id) if value.monster_template_id else None
                 if monster:
                     entry["challenge_rating"] = monster.challenge_rating
                     entry["traits"] = [t.model_dump(mode="json") for t in monster.traits]
                     entry["action_entries"] = [a.model_dump(mode="json") for a in monster.actions]
-                    entry["attacks"] = _derive_monster_attack_options(monster)
                     entry["features"] = _derive_monster_feature_options(monster)
+                entry["attacks"] = _derive_monster_attack_options(monster, actor=value)
             actors.append(entry)
     in_flight = _get_in_flight_turn_snapshot(state.game_id) if state.game_id else None
     if in_flight is not None and state.state_version != in_flight.base_state_version:

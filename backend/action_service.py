@@ -161,11 +161,22 @@ class GameActionService:
             resolved_attack_name = str(profile["attack_name"])
             modifier_source = "character_sheet"
         else:
-            if attack_bonus is None or not str(damage_expression or "").strip():
-                raise ValueError("Non-character attacks require attack_bonus and damage_expression")
-            attack_bonus = int(attack_bonus)
-            resolved_attack_name = str(attack_name or "")
-            modifier_source = "explicit_non_character"
+            from actor_gear import resolve_non_character_attack_profile
+
+            cmb_attacker = logic.get_combatant(attacker_ref)
+            nc_prof = resolve_non_character_attack_profile(
+                logic,
+                cmb_attacker,
+                attack_name=attack_name,
+                attack_bonus=attack_bonus,
+                damage_expression=damage_expression,
+                damage_type=damage_type,
+            )
+            attack_bonus = int(nc_prof["attack_bonus"])
+            damage_expression = str(nc_prof["damage_expression"])
+            damage_type = str(nc_prof["damage_type"])
+            resolved_attack_name = str(nc_prof["attack_name"])
+            modifier_source = str(nc_prof["source"])
 
         result = logic.resolve_attack(
             attacker_ref,

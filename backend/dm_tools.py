@@ -55,14 +55,21 @@ class AdjustCurrencyArgs(BaseModel):
 
 
 class AddInventoryItemArgs(BaseModel):
-    character_ref: str = Field(description="接收物品的正式队员、同行盟友或场景 NPC/怪物的名称或 ID。")
+    character_ref: str = Field(description="目标正式队员、同行盟友或场景 NPC/怪物的名称或 ID。")
     item_name: str
-    quantity: int = Field(default=1, ge=1)
+    quantity: int = Field(
+        default=1,
+        description="物品增减数量：正数为添加/获得，负数为移除/丢弃/缴械（不可为 0；钱币支出请用 adjust_currency）。",
+    )
     item_type: str = Field(default="gear")
     is_equipped: bool = Field(default=False, description="是否处于装备状态。")
     transfer_from_ref: str = Field(
         default="",
         description="可选：当在角色、同行盟友、NPC 或战败敌人之间交接/搜刮该物品时，填写转出方名称或 ID，系统将原子扣减转出方对应库存。",
+    )
+    replaces_item: str = Field(
+        default="",
+        description="可选：将目标身上原有的某件模板默认装备替换为更具人设/剧情风味的变体（如 replaces_item='长弓', item_name='紫杉长弓'），自动移除旧条目并继承原攻击加值与伤害骰。",
     )
     notes: str = Field(default="")
     source: str = Field(default="")
@@ -179,7 +186,18 @@ class RegisterSceneActorArgs(BaseModel):
     condition_immunities: Optional[List[str]] = None
     items: Optional[List[Union[Dict[str, Any], str]]] = Field(
         default=None,
-        description="可选：该 NPC 除模板默认装备外额外携带的物品或钱币列表（如 ['地窖铁钥匙', '治疗药水', '12 金币']；敌对/中立单位背包仅 DM 可见）。",
+        description=(
+            "可选：以模板默认装备为基线进行个性化微调或追加携带物（如 ['紫杉长弓', '地窖铁钥匙', '治疗药水', '12 银币']；"
+            "传入同类风味武器/护甲如 '紫杉长弓' 会自动替换模板通用 '长弓' 并继承命中/伤害，也可写 '-短弓' 直接剔除某件默认装备；敌对/中立单位背包仅 DM 可见）。"
+        ),
+    )
+    remove_items: Optional[List[str]] = Field(
+        default=None,
+        description="可选：从模板默认装备中移除当前情境下不该携带的条目（如室内便装巡逻时传 ['长弓', '盾牌']）。",
+    )
+    replace_template_items: bool = Field(
+        default=False,
+        description="设为 True 时清空模板默认装备，完全按 items 列表自定义（适合被缴械俘虏、沐浴/便装人物或特殊变体；items 为空时即赤手空拳）。",
     )
 
 
@@ -219,6 +237,14 @@ class StartEncounterArgs(BaseModel):
         default=None,
         description="当 clear_previous_scene_actors=True 时，当前新场景中在场但不作为敌方参战的旁观/人质 NPC 名称或 ID 列表（如房内被绑的人质）。",
     )
+    enemy_items: Optional[Dict[str, List[Union[Dict[str, Any], str]]]] = Field(
+        default=None,
+        description=(
+            "可选：按参战敌人名称对模板默认装备作个性化微调（键为 enemy_names 中的名称，值为物品/钱币列表；"
+            "如 {'地精头目': ['锯齿弯刀', '牢房铜钥匙', '15 银币'], '地精暗哨': ['-盾牌', '火把'], '被俘恶棍': []}；"
+            "风味武器自动替换对应制式武器并继承命中/伤害，'-物品名' 剔除默认项，空列表 [] 表示赤手空拳/已缴械）。"
+        ),
+    )
 
 
 class AddEnemyArgs(BaseModel):
@@ -230,7 +256,15 @@ class AddEnemyArgs(BaseModel):
     auto_roll_initiative: bool = Field(default=True)
     items: Optional[List[Union[Dict[str, Any], str]]] = Field(
         default=None,
-        description="可选：该单位携带的额外物品、药水、钥匙或钱币列表（敌对/中立单位背包对玩家隐藏，搜刮时可用 transfer_from_ref 转移）。",
+        description="可选：在模板默认装备基础上调整或追加的物品、风味武器、钥匙或钱币（风味武器自动替换对应模板制式武器；敌对/中立背包对玩家隐藏）。",
+    )
+    remove_items: Optional[List[str]] = Field(
+        default=None,
+        description="可选：从匹配的模板默认装备中剔除的装备名称列表。",
+    )
+    replace_template_items: bool = Field(
+        default=False,
+        description="设为 True 时不套用模板默认装备，完全由 items 指定（items 为空则无随身物品）。",
     )
 
 
@@ -264,7 +298,15 @@ class SpawnMonsterFromTemplateArgs(BaseModel):
     auto_roll_initiative: bool = Field(default=True)
     items: Optional[List[Union[Dict[str, Any], str]]] = Field(
         default=None,
-        description="可选：在模板默认装备之外额外携带的特定战利品、钥匙或钱币。",
+        description="可选：在模板默认装备基础上个性化微调或追加的风味武器、战利品、钥匙或钱币（同类风味武器如 '淬毒弯刀' 自动替换模板通用 '弯刀' 并继承命中/伤害）。",
+    )
+    remove_items: Optional[List[str]] = Field(
+        default=None,
+        description="可选：从模板默认装备中移除的条目列表（如 ['短弓', '盾牌']）。",
+    )
+    replace_template_items: bool = Field(
+        default=False,
+        description="设为 True 时清空模板默认装备，完全按 items 自定义该实例装备。",
     )
 
 
@@ -448,14 +490,21 @@ class RecruitCompanionArgs(BaseModel):
     initiative_bonus: Optional[int] = None
     saving_throws: Optional[Dict[str, int]] = None
     condition_immunities: Optional[List[str]] = None
-    items: Optional[List[Union[Dict[str, Any], str]]] = Field(
-        default=None,
-        description="可选：该 NPC 除模板默认装备外额外携带的物品或钱币列表（如 ['地窖铁钥匙', '治疗药水', '12 金币']；敌对/中立单位背包仅 DM 可见）。",
-    )
     combat_controller: Literal["dm", "player"] = Field(default="dm", description="战斗控制权，默认 'dm' 由主持人代管，玩家可在面板随时切换。")
     items: Optional[List[Union[Dict[str, Any], str]]] = Field(
         default=None,
-        description="可选：该同行盟友除模板默认装备外额外携带的物品、药水、信物或钱币（公开同行盟友的物品栏会展示在玩家侧边栏）。",
+        description=(
+            "可选：以模板默认装备为基线为该同行盟友定制随身装备、风味武器、行囊、药水或盘缠（如 ['紫杉长弓', '箭矢×20', '猎人行囊', '8 银币']；"
+            "风味武器自动替换对应模板制式武器并继承命中/伤害；公开同行盟友的物品栏会直接展示在玩家侧边栏）。"
+        ),
+    )
+    remove_items: Optional[List[str]] = Field(
+        default=None,
+        description="可选：从模板默认装备中移除不符合该同行盟友人设或当前处境的条目。",
+    )
+    replace_template_items: bool = Field(
+        default=False,
+        description="设为 True 时清空模板默认装备，完全按 items 为该同行盟友配置随身物品（如刚从牢房获救尚无武器的盟友）。",
     )
 
 
@@ -563,7 +612,11 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
     "remove_status": ToolSpec("remove_status", "移除目标身上的状态条件。", StatusArgs),
     "append_adventure_log": ToolSpec("append_adventure_log", "追加一条战役冒险日志。", AppendAdventureLogArgs),
     "adjust_currency": ToolSpec("adjust_currency", "增减角色金币或其他货币。", AdjustCurrencyArgs),
-    "add_inventory_item": ToolSpec("add_inventory_item", "向角色背包添加战利品、装备或证物。", AddInventoryItemArgs),
+    "add_inventory_item": ToolSpec(
+        "add_inventory_item",
+        "增减、交接或风味替换角色/同行盟友/NPC/怪物的背包物品（正数添加，负数移除/缴械，transfer_from_ref 原子搜刮/移交，replaces_item 替换原制式装备并继承数值）。",
+        AddInventoryItemArgs,
+    ),
     "record_world_entry": ToolSpec("record_world_entry", "记录或更新 DM 私有世界档案（NPC、势力、地点、秘密、线索、时钟、任务）。", WORLD_TOOLS["record_world_entry"]),
     "advance_world_clock": ToolSpec("advance_world_clock", "在对应剧情触发条件成立后推进私有时钟。", WORLD_TOOLS["advance_world_clock"]),
     "reveal_world_entry": ToolSpec("reveal_world_entry", "向玩家公开已查明的世界观察摘要。", WORLD_TOOLS["reveal_world_entry"]),

@@ -70,7 +70,8 @@ def creature_type(value):
 
 
 def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=10,
-                   saving_throws=None, condition_immunities=None, template=None, items=None):
+                   saving_throws=None, condition_immunities=None, template=None, items=None,
+                   remove_items=None, replace_template_items=False):
     from actor_gear import build_actor_inventory
 
     name, source = str(name or "").strip(), str(source or "").strip()
@@ -85,11 +86,19 @@ def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=
             raise ValueError("登记资料与目标已记录的生物类型冲突")
         if supplied_type and not existing.creature_type:
             existing.creature_type = supplied_type
-        if items or (not existing.inventory and template):
+        if items or remove_items or replace_template_items or (not existing.inventory and template):
+            eff_tmpl = template
+            if eff_tmpl is None and existing.monster_template_id:
+                eff_tmpl = logic.state.monster_templates.get(existing.monster_template_id)
+                if eff_tmpl is None:
+                    from storage import MonsterStorage
+                    eff_tmpl = MonsterStorage().load_monster(existing.monster_template_id)
             existing.inventory = build_actor_inventory(
-                template=template,
+                template=eff_tmpl,
                 explicit_items=items,
-                existing_inventory=existing.inventory or None,
+                remove_items=remove_items,
+                replace_template_items=bool(replace_template_items),
+                existing_inventory=(existing.inventory or None) if not replace_template_items else None,
             )
         return existing, True
     normalized_saves = _normalize_ability_map(saving_throws)
@@ -112,7 +121,12 @@ def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=
         raise ValueError("场景人物的属性、生命或护甲数据无效")
     if not creature_type(creature):
         raise ValueError("场景人物需要明确生物类型")
-    initial_inv = build_actor_inventory(template=template, explicit_items=items)
+    initial_inv = build_actor_inventory(
+        template=template,
+        explicit_items=items,
+        remove_items=remove_items,
+        replace_template_items=bool(replace_template_items),
+    )
     actor = Combatant(combatant_id=random_id("npc"), name=name, side="neutral", stats=stats,
                       creature_type=creature_type(creature), hp_max=hp_max, hp_current=hp_max, ac=ac,
                       initiative_bonus=init_bonus, skills=normalized_skills,
@@ -126,7 +140,8 @@ def register_actor(logic, name, creature, ability_scores, source, hp_max=10, ac=
 def upsert_companion_actor(logic, name, *, template=None, role="", source="剧情同行",
                            creature="", ability_scores=None, hp_max=10, ac=10,
                            initiative_bonus=None, saving_throws=None, condition_immunities=None,
-                           conceal_stats=False, items=None):
+                           conceal_stats=False, items=None, remove_items=None,
+                           replace_template_items=False):
     from actor_gear import build_actor_inventory
 
     name = str(name or "").strip()
@@ -154,11 +169,19 @@ def upsert_companion_actor(logic, name, *, template=None, role="", source="剧�
             actor.skills = dict(template.skills or {})
             actor.saving_throws = dict(template.saving_throws or {})
             actor.condition_immunities = list(template.condition_immunities or [])
-        if items or not actor.inventory or template_changed:
+        if items or remove_items or replace_template_items or not actor.inventory or template_changed:
+            eff_tmpl = template
+            if eff_tmpl is None and actor.monster_template_id:
+                eff_tmpl = logic.state.monster_templates.get(actor.monster_template_id)
+                if eff_tmpl is None:
+                    from storage import MonsterStorage
+                    eff_tmpl = MonsterStorage().load_monster(actor.monster_template_id)
             actor.inventory = build_actor_inventory(
-                template=template,
+                template=eff_tmpl,
                 explicit_items=items,
-                existing_inventory=actor.inventory if (actor.inventory and not template_changed) else None,
+                remove_items=remove_items,
+                replace_template_items=bool(replace_template_items),
+                existing_inventory=actor.inventory if (actor.inventory and not template_changed and not replace_template_items) else None,
             )
         actor.side = "ally"
         actor.is_companion = True
@@ -187,6 +210,8 @@ def upsert_companion_actor(logic, name, *, template=None, role="", source="剧�
         condition_immunities=condition_immunities,
         template=template,
         items=items,
+        remove_items=remove_items,
+        replace_template_items=replace_template_items,
     )
     if initiative_bonus is not None and not template:
         actor.initiative_bonus = int(initiative_bonus)

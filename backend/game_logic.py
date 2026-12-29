@@ -1138,6 +1138,8 @@ class GameLogic:
         hp_override: Optional[int] = None,
         side: str = "enemy",
         items: Optional[List[Any]] = None,
+        remove_items: Optional[List[str]] = None,
+        replace_template_items: bool = False,
     ) -> Combatant:
         from actor_gear import build_actor_inventory
 
@@ -1159,7 +1161,12 @@ class GameLogic:
             stats=monster.stats.model_copy(deep=True),
             skills=dict(monster.skills),
             saving_throws=dict(monster.saving_throws),
-            inventory=build_actor_inventory(template=monster, explicit_items=items),
+            inventory=build_actor_inventory(
+                template=monster,
+                explicit_items=items,
+                remove_items=remove_items,
+                replace_template_items=replace_template_items,
+            ),
         )
 
     # HP and status mutations keep character and encounter mirrors in sync.
@@ -1518,6 +1525,7 @@ class GameLogic:
         spell_name: str = "",
         spell_level: Optional[int] = None,
         transfer_from_ref: str = "",
+        replaces_item: str = "",
     ) -> Optional[Dict[str, Any]]:
         owner, owner_kind = self._resolve_inventory_owner(character_ref)
         if not owner:
@@ -1527,11 +1535,45 @@ class GameLogic:
         normalized_name = item_name.strip()
         if not normalized_name:
             return None
+        if type(quantity) is bool or int(quantity) == 0:
+            raise ValueError("物品增减数量必须为非零整数（正数为添加，负数为移除）。")
+
+        from money import denomination, adjust, COINS
+        coin = denomination(normalized_name)
+        if coin or item_type == 'currency':
+            if not coin:
+                raise ValueError("普通钱币需明确铜币、银币、银金币、金币或铂金币；收藏品请按普通物品记录。")
+            if type(quantity) is not int or quantity <= 0:
+                raise ValueError("获得钱币的数量须为正整数；支出请使用adjust_currency。")
+
+        clean_transfer = str(transfer_from_ref or "").strip()
+        if int(quantity) < 0:
+            if clean_transfer:
+                raise ValueError("移除物品（负数 quantity）不能与 transfer_from_ref 同时使用。")
+            remove_count = abs(int(quantity))
+            found_item = self.find_inventory_item(owner, normalized_name, require_positive_quantity=True)
+            if not found_item or int(found_item.quantity or 0) < remove_count:
+                avail = int(found_item.quantity or 0) if found_item else 0
+                raise ValueError(f"{owner.name} 身上没有足够的「{normalized_name}」可移除（需 {remove_count}，现有 {avail}）")
+            removed_snapshot = found_item.model_copy(deep=True)
+            found_item.quantity -= remove_count
+            remaining_qty = max(0, int(found_item.quantity or 0))
+            if found_item.quantity <= 0:
+                owner.inventory = [e for e in owner.inventory if int(e.quantity or 0) > 0]
+            patch = self._sync_and_patch_actor_inventory(owner, owner_kind)
+            return {
+                "character": owner,
+                "owner_id": owner_id,
+                "owner_kind": owner_kind,
+                "item": removed_snapshot,
+                "removed_quantity": remove_count,
+                "remaining_quantity": remaining_qty,
+                "patch": patch,
+            }
 
         transfer_patch: Dict[str, Any] = {}
         donor_obj: Optional[Any] = None
         donor_kind = ""
-        clean_transfer = str(transfer_from_ref or "").strip()
         if clean_transfer:
             donor_obj, donor_kind = self._resolve_inventory_owner(clean_transfer)
             if not donor_obj:
@@ -1582,17 +1624,33 @@ class GameLogic:
                 if not source:
                     source = donor_obj.name
 
-        from money import denomination, adjust, COINS
-        coin = denomination(normalized_name)
         if coin or item_type == 'currency':
-            if not coin:
-                raise ValueError("普通钱币需明确铜币、银币、银金币、金币或铂金币；收藏品请按普通物品记录。")
-            if type(quantity) is not int or quantity <= 0:
-                raise ValueError("获得钱币的数量须为正整数；支出请使用adjust_currency。")
             adjust(owner, quantity, coin)
             item = next(i for i in owner.inventory if i.name == COINS[coin][0])
             patch = self._merge_patches(transfer_patch, self._sync_and_patch_actor_inventory(owner, owner_kind))
             return {'character': owner, 'owner_id': owner_id, 'owner_kind': owner_kind, 'item': item, 'patch': patch}
+
+        replaced_old_item: Optional[InventoryItem] = None
+        clean_replaces = str(replaces_item or "").strip()
+        if clean_replaces:
+            replaced_old_item = self.find_inventory_item(owner, clean_replaces, require_positive_quantity=True)
+            if replaced_old_item is not None:
+                if item_type in {"", "misc", "gear"} and replaced_old_item.type:
+                    item_type = replaced_old_item.type
+                if not rules_name and replaced_old_item.rules_name:
+                    rules_name = replaced_old_item.rules_name
+                if attack_bonus is None and replaced_old_item.attack_bonus is not None and owner_kind != "character":
+                    attack_bonus = replaced_old_item.attack_bonus
+                if not damage_expression and replaced_old_item.damage_expression and owner_kind != "character":
+                    damage_expression = replaced_old_item.damage_expression
+                if not damage_type and replaced_old_item.damage_type:
+                    damage_type = replaced_old_item.damage_type
+                if not armor_class_bonus and replaced_old_item.armor_class_bonus:
+                    armor_class_bonus = replaced_old_item.armor_class_bonus
+                if not properties and replaced_old_item.properties:
+                    properties = list(replaced_old_item.properties)
+                if not is_equipped and replaced_old_item.is_equipped and owner_kind != "character":
+                    is_equipped = True
 
         normalized_source = self.resolve_display_label(source) if source else ""
         from item_effects import lookup_item_rules
@@ -1676,15 +1734,29 @@ class GameLogic:
             if expression and not re.fullmatch(r"(?:[1-9]\d*d[1-9]\d*(?:[+-]\d+)?|\d+)", expression):
                 raise ValueError("物品骰式需为ndy、ndy+z或固定数值")
         item = RuleCatalog().enrich_inventory_item(owner, item, strict=True)
+        if owner_kind == "combatant" and getattr(owner, "monster_template_id", None):
+            from actor_gear import _enrich_single_actor_item, _index_actions
+            from storage import MonsterStorage
+
+            mid = str(owner.monster_template_id or "").strip()
+            tmpl = self.state.monster_templates.get(mid) or (MonsterStorage().load_monster(mid) if mid else None)
+            if tmpl is not None:
+                item = _enrich_single_actor_item(item, _index_actions(tmpl.actions))
+
+        if replaced_old_item is not None and replaced_old_item is not previous:
+            owner.inventory = [entry for entry in owner.inventory if entry is not replaced_old_item]
         if previous is not None:
-            old_rules = RuleCatalog().enrich_inventory_item(owner, previous)
-            # 同名不同环级/效果不能升级整叠库存；用不同名称区分后再拾取。
-            for field in ("rules_name", "damage_expression", "damage_type", "healing_expression",
-                          "effect_description", "spell_name", "spell_level"):
-                old_value, new_value = getattr(old_rules, field), getattr(item, field)
-                if old_value not in (None, "") and new_value != old_value:
-                    raise ValueError("同名物品的规则效果不同，请用不同名称区分后再添加")
-            owner.inventory[owner.inventory.index(previous)] = item
+            if replaced_old_item is previous:
+                owner.inventory[owner.inventory.index(previous)] = item
+            else:
+                old_rules = RuleCatalog().enrich_inventory_item(owner, previous)
+                # 同名不同环级/效果不能升级整叠库存；用不同名称区分后再拾取。
+                for field in ("rules_name", "damage_expression", "damage_type", "healing_expression",
+                              "effect_description", "spell_name", "spell_level"):
+                    old_value, new_value = getattr(old_rules, field), getattr(item, field)
+                    if old_value not in (None, "") and new_value != old_value:
+                        raise ValueError("同名物品的规则效果不同，请用不同名称区分后再添加")
+                owner.inventory[owner.inventory.index(previous)] = item
         else:
             owner.inventory.append(item)
 
@@ -1694,6 +1766,7 @@ class GameLogic:
             "owner_id": owner_id,
             "owner_kind": owner_kind,
             "transferred_from": donor_obj.name if donor_obj is not None else "",
+            "replaced_item": replaced_old_item.name if replaced_old_item is not None else "",
             "item": item,
             "patch": patch,
         }
@@ -2192,6 +2265,26 @@ class GameLogic:
             }
         return {"chapter": record, "patch": self._route_actor_patch(patch)}
 
+    @staticmethod
+    def _lookup_enemy_custom_gear(
+        enemy_items: Optional[Dict[str, List[Any]]],
+        clean_name: str,
+    ) -> tuple[bool, Optional[List[Any]]]:
+        if not isinstance(enemy_items, dict) or not enemy_items:
+            return False, None
+        if clean_name in enemy_items:
+            return True, list(enemy_items[clean_name] or [])
+        low_target = clean_name.casefold()
+        for raw_key, val in enemy_items.items():
+            if str(raw_key or "").strip().casefold() == low_target:
+                return True, list(val or [])
+        stripped_base = re.sub(r"\s*(?:[#第]?\d+|[A-Za-z]|[甲乙丙丁])$", "", clean_name).strip().casefold()
+        if stripped_base and stripped_base != low_target:
+            for raw_key, val in enemy_items.items():
+                if str(raw_key or "").strip().casefold() == stripped_base:
+                    return True, list(val or [])
+        return False, None
+
     # Encounter lifecycle.
     def start_encounter(
         self,
@@ -2202,6 +2295,7 @@ class GameLogic:
         surprise_reason: str = "",
         clear_previous_scene_actors: bool = False,
         keep_actor_refs: Optional[List[str]] = None,
+        enemy_items: Optional[Dict[str, List[Any]]] = None,
     ) -> EncounterState:
         # Starting combat again while an encounter is already active corrupts turn order and enemy HP.
         if self.state.encounter and self.state.encounter.active:
@@ -2256,21 +2350,29 @@ class GameLogic:
             clean_name = name.strip()
             if not clean_name or clean_name.casefold() in existing_ally_names:
                 continue
+            has_custom_gear, custom_gear_list = self._lookup_enemy_custom_gear(enemy_items, clean_name)
+            replace_all_gear = bool(has_custom_gear and custom_gear_list == [])
             existing = next((value for key, value in self.state.scene_actors.items()
                              if key == clean_name or value.name == clean_name), None)
             if existing:
+                from actor_gear import build_actor_inventory
+                from storage import MonsterStorage
+
                 combatant = self.state.scene_actors.pop(existing.combatant_id)
                 combatant.side = "enemy"
                 combatant.initiative = None
-                if not combatant.inventory and combatant.monster_template_id:
-                    from actor_gear import build_actor_inventory
-                    from storage import MonsterStorage
-
+                tmpl = None
+                if combatant.monster_template_id:
                     tmpl = self.state.monster_templates.get(combatant.monster_template_id) or MonsterStorage().load_monster(
                         combatant.monster_template_id
                     )
-                    if tmpl:
-                        combatant.inventory = build_actor_inventory(template=tmpl)
+                if has_custom_gear or (not combatant.inventory and tmpl):
+                    combatant.inventory = build_actor_inventory(
+                        template=tmpl,
+                        explicit_items=custom_gear_list if has_custom_gear else None,
+                        replace_template_items=replace_all_gear,
+                        existing_inventory=(combatant.inventory or None) if not replace_all_gear else None,
+                    )
             else:
                 from actor_gear import build_actor_inventory
                 from storage import MonsterStorage
@@ -2288,7 +2390,16 @@ class GameLogic:
                     hp_max=enemy_hp,
                     ac=enemy_ac,
                     initiative_bonus=0,
-                    inventory=build_actor_inventory(template=matched_tmpl) if matched_tmpl else [],
+                    monster_template_id=matched_tmpl.monster_id if matched_tmpl else None,
+                    inventory=(
+                        build_actor_inventory(
+                            template=matched_tmpl,
+                            explicit_items=custom_gear_list if has_custom_gear else None,
+                            replace_template_items=replace_all_gear,
+                        )
+                        if (matched_tmpl or has_custom_gear)
+                        else []
+                    ),
                 )
             encounter.combatants[combatant.combatant_id] = combatant
 
@@ -2312,6 +2423,8 @@ class GameLogic:
         initiative_bonus: int = 0,
         side: str = "enemy",
         items: Optional[List[Any]] = None,
+        remove_items: Optional[List[str]] = None,
+        replace_template_items: bool = False,
     ) -> Combatant:
         from actor_gear import build_actor_inventory
         from storage import MonsterStorage
@@ -2329,7 +2442,13 @@ class GameLogic:
             hp_max=hp_max,
             ac=ac,
             initiative_bonus=initiative_bonus,
-            inventory=build_actor_inventory(template=matched_tmpl, explicit_items=items),
+            monster_template_id=matched_tmpl.monster_id if matched_tmpl else None,
+            inventory=build_actor_inventory(
+                template=matched_tmpl,
+                explicit_items=items,
+                remove_items=remove_items,
+                replace_template_items=replace_template_items,
+            ),
         )
         encounter.combatants[combatant.combatant_id] = combatant
         encounter.initiative_order.append(combatant.combatant_id)
@@ -2344,6 +2463,8 @@ class GameLogic:
         hp_override: Optional[int] = None,
         side: str = "enemy",
         items: Optional[List[Any]] = None,
+        remove_items: Optional[List[str]] = None,
+        replace_template_items: bool = False,
     ) -> List[Combatant]:
         encounter = self._ensure_encounter()
         spawned: List[Combatant] = []
@@ -2358,6 +2479,8 @@ class GameLogic:
                 hp_override=hp_override,
                 side=side,
                 items=items,
+                remove_items=remove_items,
+                replace_template_items=replace_template_items,
             )
             encounter.combatants[combatant.combatant_id] = combatant
             encounter.initiative_order.append(combatant.combatant_id)
@@ -3083,13 +3206,17 @@ class GameLogic:
             lines.append(f"Active Character: {active.name} ({active_gender}{active_class} Lv.{active.level})")
 
         if self.state.monster_templates:
+            from actor_gear import format_template_gear_brief
+
             lines.append("Game-scoped monster templates:")
             for monster in list(self.state.monster_templates.values())[:8]:
+                gear_brief = format_template_gear_brief(monster)
+                gear_part = f" | 默认装备(可微调): {gear_brief}" if gear_brief else ""
                 lines.append(
                     (
                         f"- {monster.name} [{monster.monster_id}] | "
                         f"{monster.creature_type} | CR {monster.challenge_rating} | "
-                        f"HP {monster.hp_max} | AC {monster.ac}"
+                        f"HP {monster.hp_max} | AC {monster.ac}{gear_part}"
                     )
                 )
 

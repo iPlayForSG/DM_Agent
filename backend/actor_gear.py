@@ -110,6 +110,42 @@ _EQUIPPABLE_GEAR_KEYWORDS: Tuple[str, ...] = (
     "宝珠",
 )
 
+_NON_WEAPON_ACCESSORY_SUFFIXES: Tuple[str, ...] = (
+    "箭",
+    "矢",
+    "弹",
+    "箭袋",
+    "弩矢盒",
+    "剑鞘",
+    "刀鞘",
+    "弓弦",
+    "枪套",
+    "药水",
+    "药剂",
+    "卷轴",
+    "图纸",
+    "残片",
+    "碎片",
+)
+
+_BASE_KEYWORD_RULE_ALIASES: Dict[str, str] = {
+    "圆盾": "盾牌",
+    "细剑": "刺剑",
+    "阔剑": "长剑",
+    "短矛": "矛",
+    "长矛": "矛",
+    "长棍": "长杖",
+    "晨星锤": "钉头锤",
+}
+
+_SORTED_BASE_GEAR_KEYWORDS: Tuple[str, ...] = tuple(
+    sorted(
+        dict.fromkeys([*_ARMOR_OR_SHIELD_KEYWORDS, *_MANUFACTURED_WEAPON_KEYWORDS]),
+        key=len,
+        reverse=True,
+    )
+)
+
 _CN_DAMAGE_TYPE_MAP: Dict[str, str] = {
     "钝击": "bludgeoning",
     "穿刺": "piercing",
@@ -157,6 +193,24 @@ def parse_action_attack_profile(text: str) -> Dict[str, Any]:
     return out
 
 
+def _base_name_stem(name: str) -> str:
+    return re.split(r"\s*[\(（]", str(name or "").strip(), maxsplit=1)[0].strip()
+
+
+def _infer_base_item_definition(name: str) -> Optional[Dict[str, Any]]:
+    """从带风味前缀的武器/护甲名称（如『紫杉长弓』『锈蚀弯刀』『黑铁圆盾』）推断基础 D&D 2024 装备规则定义。"""
+    stem = _base_name_stem(name)
+    if not stem or stem.endswith(_NON_WEAPON_ACCESSORY_SUFFIXES):
+        return None
+    for kw in _SORTED_BASE_GEAR_KEYWORDS:
+        if stem.endswith(kw):
+            lookup_kw = _BASE_KEYWORD_RULE_ALIASES.get(kw, kw)
+            defn = lookup_item_rules(lookup_kw) or lookup_item_rules(kw)
+            if defn:
+                return defn
+    return None
+
+
 def _index_actions(actions: Optional[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
     mapping: Dict[str, Dict[str, Any]] = {}
     for entry in actions or []:
@@ -167,12 +221,16 @@ def _index_actions(actions: Optional[Sequence[Any]]) -> Dict[str, Dict[str, Any]
             adesc = str(entry.get("description") or "")
         else:
             continue
-        clean_name = re.split(r"\s*[\(（]", aname.strip(), maxsplit=1)[0].strip()
+        clean_name = _base_name_stem(aname)
         if not clean_name:
             continue
         prof = parse_action_attack_profile(adesc)
         if prof:
             mapping[clean_name.casefold()] = prof
+            act_defn = lookup_item_rules(clean_name) or _infer_base_item_definition(clean_name)
+            canon_rules = str((act_defn or {}).get("name") or "").strip().casefold()
+            if canon_rules:
+                mapping.setdefault(f"rules:{canon_rules}", prof)
     return mapping
 
 
@@ -181,15 +239,19 @@ def _infer_item_category(name: str, definition: Optional[Dict[str, Any]]) -> Tup
         dtype = str(definition.get("type") or "gear")
         is_eq = dtype in {"weapon", "armor", "shield"} or bool(definition.get("auto_equip"))
         return dtype, is_eq
-    if any(k in name for k in _ARMOR_OR_SHIELD_KEYWORDS):
-        return "armor", True
-    if any(k in name for k in _MANUFACTURED_WEAPON_KEYWORDS):
-        return "weapon", True
+    stem = _base_name_stem(name)
     if any(k in name for k in ("药水", "药剂")):
         return "potion", False
     if "卷轴" in name:
         return "scroll", False
-    if any(k in name for k in _EQUIPPABLE_GEAR_KEYWORDS):
+    if not stem.endswith(_NON_WEAPON_ACCESSORY_SUFFIXES):
+        if any(stem.endswith(k) for k in ("盾牌", "圆盾")):
+            return "shield", True
+        if any(stem.endswith(k) or k in stem for k in _ARMOR_OR_SHIELD_KEYWORDS):
+            return "armor", True
+        if any(stem.endswith(k) for k in _MANUFACTURED_WEAPON_KEYWORDS):
+            return "weapon", True
+    if any(k in stem for k in _EQUIPPABLE_GEAR_KEYWORDS):
         return "gear", True
     return "gear", False
 
@@ -254,7 +316,7 @@ def _enrich_single_actor_item(
     item: InventoryItem,
     action_map: Dict[str, Dict[str, Any]],
 ) -> InventoryItem:
-    defn = lookup_item_rules(item.rules_name or item.name)
+    defn = lookup_item_rules(item.rules_name or item.name) or _infer_base_item_definition(item.name)
     inferred_type, auto_equip = _infer_item_category(item.name, defn)
     if item.type in {"", "misc", "gear"} and inferred_type != "gear":
         item.type = inferred_type
@@ -277,12 +339,19 @@ def _enrich_single_actor_item(
         if not item.notes and defn.get("notes"):
             item.notes = str(defn["notes"])
 
-    # 将怪物模板动作中的精确攻击加值与伤害表达式回填至对应武器条目
+    # 将怪物模板动作中的精确攻击加值与伤害表达式回填至对应武器（含风味变体武器，如『紫杉长弓』自动继承『长弓』动作数值）
+    stem = _base_name_stem(item.name)
     name_key = item.name.strip().casefold()
-    matched_prof = action_map.get(name_key)
-    if matched_prof is None:
+    stem_key = stem.casefold()
+    is_accessory = stem.endswith(_NON_WEAPON_ACCESSORY_SUFFIXES)
+    matched_prof = action_map.get(name_key) or action_map.get(stem_key)
+    if matched_prof is None and item.rules_name and not is_accessory:
+        matched_prof = action_map.get(f"rules:{item.rules_name.strip().casefold()}")
+    if matched_prof is None and not is_accessory:
         for act_key, prof in action_map.items():
-            if len(act_key) >= 2 and (act_key in name_key or name_key in act_key):
+            if act_key.startswith("rules:"):
+                continue
+            if len(act_key) >= 2 and (stem_key.endswith(act_key) or act_key in stem_key or stem_key in act_key):
                 matched_prof = prof
                 break
     if matched_prof:
@@ -382,21 +451,223 @@ def derive_default_inventory_for_template(template: Optional[MonsterTemplate]) -
     return normalize_inventory_list(inferred, actions=template.actions)
 
 
+def format_template_gear_brief(template: Optional[MonsterTemplate]) -> str:
+    """将模板默认装备格式化为紧凑中文摘要（如『皮甲、长弓、短剑』），供 DM 查阅与按剧情微调。"""
+    default_items = derive_default_inventory_for_template(template)
+    if not default_items:
+        return ""
+    parts: List[str] = []
+    for itm in default_items:
+        qty = int(itm.quantity or 0)
+        if qty <= 0:
+            continue
+        suffix = f"×{qty}" if (qty > 1 or itm.type == "currency") else ""
+        parts.append(f"{itm.name}{suffix}")
+    return "、".join(parts)
+
+
+def _item_matches_removal(item: InventoryItem, target_token: str) -> bool:
+    tok = str(target_token or "").strip()
+    if not tok:
+        return False
+    tok_low = tok.casefold()
+    item_name_low = str(item.name or "").strip().casefold()
+    item_stem_low = _base_name_stem(item.name).casefold()
+    item_rules_low = str(item.rules_name or "").strip().casefold()
+    if tok_low in {item_name_low, item_stem_low} or (item_rules_low and tok_low == item_rules_low):
+        return True
+    coin_key = denomination(tok)
+    if coin_key and denomination(item.name) == coin_key:
+        return True
+    target_defn = lookup_item_rules(tok) or _infer_base_item_definition(tok)
+    canon_target = str((target_defn or {}).get("name") or "").strip().casefold()
+    if canon_target and item_rules_low and canon_target == item_rules_low:
+        return True
+    return False
+
+
+def _split_explicit_and_removals(
+    explicit_items: Optional[Iterable[Any]],
+    remove_items: Optional[Iterable[str]],
+) -> Tuple[List[Any], List[str]]:
+    removals: List[str] = [str(r).strip() for r in (remove_items or []) if str(r or "").strip()]
+    kept: List[Any] = []
+    for entry in explicit_items or []:
+        if isinstance(entry, dict):
+            rem_name = str(entry.get("remove") or "").strip()
+            if rem_name:
+                removals.append(rem_name)
+                continue
+            qty_raw = entry.get("quantity")
+            if qty_raw is not None and int(qty_raw) <= 0:
+                neg_name = str(entry.get("name") or "").strip()
+                if neg_name:
+                    removals.append(neg_name)
+                continue
+            kept.append(entry)
+            continue
+        if isinstance(entry, str):
+            segments = [seg.strip() for seg in re.split(r"[，,、；;]+", entry) if seg.strip()]
+            for seg in segments:
+                if (seg.startswith("-") or seg.startswith("－")) and len(seg) > 1 and not seg[1:].strip().isdigit():
+                    removals.append(seg[1:].strip())
+                else:
+                    kept.append(seg)
+            continue
+        kept.append(entry)
+    return kept, removals
+
+
+def _is_shield_item(item: InventoryItem) -> bool:
+    if item.type == "shield":
+        return True
+    if str(item.rules_name or "").strip().casefold() == "shield":
+        return True
+    return _base_name_stem(item.name).endswith(("盾牌", "圆盾"))
+
+
+def _explicit_item_supersedes_stock(stock_item: InventoryItem, explicit_item: InventoryItem) -> bool:
+    """判断 DM 显式传入的定制装备是否应自动替换模板默认制式装备（如『紫杉长弓』自动替换模板『长弓』，『镶钉皮甲』替换模板『皮甲』）。"""
+    if stock_item.type not in {"weapon", "armor", "shield"} and not _is_shield_item(stock_item):
+        return False
+    s_name = str(stock_item.name or "").strip().casefold()
+    e_name = str(explicit_item.name or "").strip().casefold()
+    if s_name and s_name == e_name:
+        return True
+    s_rules = str(stock_item.rules_name or "").strip().casefold()
+    e_rules = str(explicit_item.rules_name or "").strip().casefold()
+    if s_rules and e_rules and s_rules == e_rules:
+        return True
+    # 护甲槽唯一：传入定制护甲时自动替换模板制式护甲（区分盾牌与身体护甲）
+    if _is_shield_item(stock_item) and _is_shield_item(explicit_item):
+        return True
+    if (
+        stock_item.type == "armor"
+        and explicit_item.type == "armor"
+        and not _is_shield_item(stock_item)
+        and not _is_shield_item(explicit_item)
+    ):
+        return True
+    return False
+
+
 def build_actor_inventory(
     *,
     template: Optional[MonsterTemplate] = None,
     explicit_items: Optional[Iterable[Any]] = None,
+    remove_items: Optional[Iterable[str]] = None,
+    replace_template_items: bool = False,
     existing_inventory: Optional[Sequence[InventoryItem]] = None,
 ) -> List[InventoryItem]:
-    """为新生成或升级的同行盟友、NPC 或怪物组装初始物品栏。"""
-    base: List[Any] = (
-        [i.model_copy(deep=True) for i in existing_inventory]
-        if existing_inventory
-        else derive_default_inventory_for_template(template)
-    )
-    if explicit_items:
-        base.extend(explicit_items)
-    return normalize_inventory_list(base, actions=template.actions if template else None)
+    """为新生成或升级的同行盟友、NPC 或怪物组装物品栏，支持以模板为基线进行增删、风味升级或整套替换。"""
+    actions = template.actions if template else None
+    kept_explicit, effective_removals = _split_explicit_and_removals(explicit_items, remove_items)
+
+    if replace_template_items:
+        base_items: List[InventoryItem] = []
+    elif existing_inventory is not None:
+        base_items = [i.model_copy(deep=True) for i in existing_inventory]
+    else:
+        base_items = derive_default_inventory_for_template(template)
+
+    if effective_removals and base_items:
+        base_items = [
+            itm for itm in base_items if not any(_item_matches_removal(itm, rem) for rem in effective_removals)
+        ]
+
+    explicit_parsed = normalize_inventory_list(kept_explicit, actions=actions)
+    if explicit_parsed and base_items and not replace_template_items:
+        stock_defaults = derive_default_inventory_for_template(template) if template else []
+        stock_names = {g.name.strip().casefold() for g in stock_defaults if g.name}
+        filtered_base: List[InventoryItem] = []
+        for b_itm in base_items:
+            is_stock_entry = (existing_inventory is None) or (b_itm.name.strip().casefold() in stock_names)
+            if is_stock_entry and any(_explicit_item_supersedes_stock(b_itm, exp) for exp in explicit_parsed):
+                continue
+            filtered_base.append(b_itm)
+        base_items = filtered_base
+
+    return normalize_inventory_list([*base_items, *explicit_parsed], actions=actions)
+
+
+def resolve_non_character_attack_profile(
+    logic: Any,
+    combatant: Any,
+    *,
+    attack_name: str = "",
+    attack_bonus: Optional[int] = None,
+    damage_expression: str = "",
+    damage_type: str = "",
+) -> Dict[str, Any]:
+    """为同行盟友、NPC 或怪物解析攻击加值与伤害骰：优先使用显式参数，缺失时自动从其定制物品栏武器或模板动作回填。"""
+    clean_name = str(attack_name or "").strip()
+    clean_dmg = str(damage_expression or "").strip()
+    clean_type = str(damage_type or "").strip()
+    if attack_bonus is not None and clean_dmg:
+        return {
+            "attack_bonus": int(attack_bonus),
+            "damage_expression": clean_dmg,
+            "damage_type": clean_type,
+            "attack_name": clean_name,
+            "source": "explicit_non_character",
+        }
+
+    matched_item: Optional[InventoryItem] = None
+    inv: List[InventoryItem] = list(getattr(combatant, "inventory", None) or []) if combatant is not None else []
+    weapons = [
+        itm
+        for itm in inv
+        if int(itm.quantity or 0) > 0
+        and itm.type == "weapon"
+        and itm.attack_bonus is not None
+        and str(itm.damage_expression or "").strip()
+    ]
+    if clean_name and combatant is not None and hasattr(logic, "find_inventory_item"):
+        found = logic.find_inventory_item(combatant, clean_name, require_positive_quantity=True)
+        if found and found.attack_bonus is not None and str(found.damage_expression or "").strip():
+            matched_item = found
+    if matched_item is None and clean_name:
+        low_q = clean_name.casefold()
+        q_defn = lookup_item_rules(clean_name) or _infer_base_item_definition(clean_name)
+        q_rules = str((q_defn or {}).get("name") or "").strip().casefold()
+        for wpn in weapons:
+            w_low = wpn.name.strip().casefold()
+            w_rules = str(wpn.rules_name or "").strip().casefold()
+            if low_q in w_low or w_low in low_q or (q_rules and q_rules == w_rules):
+                matched_item = wpn
+                break
+    if matched_item is None and not clean_name and weapons:
+        matched_item = next((w for w in weapons if w.is_equipped), weapons[0])
+
+    if matched_item is not None:
+        return {
+            "attack_bonus": int(attack_bonus if attack_bonus is not None else matched_item.attack_bonus),
+            "damage_expression": clean_dmg or str(matched_item.damage_expression).strip(),
+            "damage_type": clean_type or str(matched_item.damage_type or "").strip(),
+            "attack_name": clean_name or matched_item.name,
+            "source": "combatant_inventory",
+        }
+
+    mid = str(getattr(combatant, "monster_template_id", "") or "").strip() if combatant is not None else ""
+    if mid and clean_name:
+        tmpl = logic.state.monster_templates.get(mid) if getattr(logic, "state", None) else None
+        if tmpl is None:
+            from storage import MonsterStorage
+            tmpl = MonsterStorage().load_monster(mid)
+        if tmpl is not None:
+            act_map = _index_actions(tmpl.actions)
+            stem_q = _base_name_stem(clean_name).casefold()
+            prof = act_map.get(clean_name.casefold()) or act_map.get(stem_q)
+            if prof and (attack_bonus is not None or "attack_bonus" in prof) and (clean_dmg or prof.get("damage_expression")):
+                return {
+                    "attack_bonus": int(attack_bonus if attack_bonus is not None else prof["attack_bonus"]),
+                    "damage_expression": clean_dmg or str(prof["damage_expression"]),
+                    "damage_type": clean_type or str(prof.get("damage_type") or ""),
+                    "attack_name": clean_name,
+                    "source": "monster_template",
+                }
+
+    raise ValueError("Non-character attacks require attack_bonus and damage_expression")
 
 
 def qualitative_health_status(
