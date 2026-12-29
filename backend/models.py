@@ -171,8 +171,6 @@ class Character(BaseModel):
     darkvision_feet: int = 0
     damage_resistances: List[str] = Field(default_factory=list)
     damage_resistances_display: List[str] = Field(default_factory=list)
-    pending_species_choices: bool = False
-    missing_species_choice_prompts: List[str] = Field(default_factory=list)
     background_name: str = ""
     origin_feat: str = ""
     class_name: str = "Commoner"

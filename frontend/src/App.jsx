@@ -8,7 +8,6 @@ import DescriptionTooltip from "./DescriptionTooltip";
 import LevelBuildChoices from "./LevelBuildChoices";
 import CharacterSheetDetail, { SpellNames } from "./components/CharacterSheetDetail";
 import LevelUpModal from "./components/LevelUpModal";
-import SpeciesChoicesModal from "./components/SpeciesChoicesModal";
 import TokenUsageMeter, { TurnTokenBadge } from "./components/TokenUsageMeter";
 import {
   IconAdventurer,
@@ -246,7 +245,6 @@ export default function App() {
   const [retryingMessageIndex, setRetryingMessageIndex] = useState(null);
   const [deleteRequest, setDeleteRequest] = useState(null);
   const [levelUpCharacterId, setLevelUpCharacterId] = useState("");
-  const [speciesChoicesCharacterId, setSpeciesChoicesCharacterId] = useState("");
   const [levelUpNotice, setLevelUpNotice] = useState(null);
   const [gameDeleteMode, setGameDeleteMode] = useState(false);
   const [selectedGameDeleteIds, setSelectedGameDeleteIds] = useState([]);
@@ -2750,24 +2748,6 @@ export default function App() {
     }
   }
 
-  async function handleSpeciesChoicesSuccess(result) {
-    const gameId = activeGameId;
-    const lifecycleToken = gameLifecycleRef.current;
-    setSpeciesChoicesCharacterId("");
-    if (result?.summary) {
-      setLevelUpNotice({
-        summary: result.summary,
-        rollRecords: [],
-      });
-    }
-    if (gameId && result?.game_state) {
-      await syncGame(gameId, result.game_state, {
-        lifecycleToken,
-        actionOptions: result.action_options,
-      });
-    }
-  }
-
   async function toggleCombatControl(characterId, controller) {
     const gameId = activeGameId;
     const lifecycleToken = gameLifecycleRef.current;
@@ -3077,17 +3057,6 @@ export default function App() {
             stateVersion={gameState.state_version || ""}
             onClose={() => setLevelUpCharacterId("")}
             onSuccess={handleLevelUpSuccess}
-          />
-        )}
-
-        {speciesChoicesCharacterId && gameState?.characters?.[speciesChoicesCharacterId] && (
-          <SpeciesChoicesModal
-            key={`sp-${speciesChoicesCharacterId}`}
-            gameId={activeGameId}
-            character={gameState.characters[speciesChoicesCharacterId]}
-            stateVersion={gameState.state_version || ""}
-            onClose={() => setSpeciesChoicesCharacterId("")}
-            onSuccess={handleSpeciesChoicesSuccess}
           />
         )}
 
@@ -4305,6 +4274,7 @@ export default function App() {
                       error={levelProfileError}
                       formatSkill={localizeSkill}
                       formatStat={localizeStat}
+                      extraProficientSkills={Array.from(fixedOriginSkills)}
                     />
                   )}
 
@@ -6626,11 +6596,6 @@ export default function App() {
                                 setLevelUpCharacterId(charId);
                               }}
                               levelUpDisabled={isGameMutationBusy || localActionsLocked}
-                              onOpenSpeciesChoices={(charId) => {
-                                setError("");
-                                setSpeciesChoicesCharacterId(charId);
-                              }}
-                              speciesChoicesDisabled={isGameMutationBusy || localActionsLocked}
                               statusReady={statusProjectionCurrent}
                             />
                           ))}

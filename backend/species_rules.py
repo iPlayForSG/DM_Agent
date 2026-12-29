@@ -519,7 +519,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
     free_spell_resources: Dict[str, Dict[str, Any]] = {}
     species_resources: Dict[str, Dict[str, Any]] = {}
     traits: List[Dict[str, Any]] = []
-    missing_prompts: List[str] = []
 
     default_class_cast_ab = normalize_spell_ability(character.spells.ability, "")
 
@@ -528,12 +527,8 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
         chosen_skill = normalize_skill_key(str(choices.get("skill") or ""))
         if chosen_feat:
             extra_origin_feat = chosen_feat
-        else:
-            missing_prompts.append("请选择人类【博才多艺】额外起源专长")
         if chosen_skill in ALL_18_SKILLS:
             granted_skills.append(chosen_skill)
-        else:
-            missing_prompts.append("请选择人类【技艺天赋】额外技能熟练")
 
         if chosen_feat == "Skilled":
             for raw_sk in (choices.get("skilled_skills") or [])[:3]:
@@ -578,7 +573,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                 "name_display": "适应力（机敏）",
                 "source_label": src_label,
                 "description": "每当你完成一次长休时，你自动获得英雄激励（若本人已有英雄激励，按 2024 规则可转交给尚无激励的同伴）。",
-                "pending_choice": False,
             }
         )
         skill_zh = SKILL_ZH.get(chosen_skill, "")
@@ -586,14 +580,13 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
             {
                 "id": "Skillful",
                 "name": "Skillful",
-                "name_display": f"技艺天赋（{skill_zh}）" if skill_zh else "技艺天赋（待补选）",
+                "name_display": f"技艺天赋（{skill_zh}）" if skill_zh else "技艺天赋",
                 "source_label": src_label,
                 "description": (
                     f"人类天生具备广泛的学习能力，已通过该特质获得【{skill_zh}】技能熟练。"
                     if skill_zh
-                    else "获得一项自选技能的熟练（点击角色卡上的“补全种族特性”即可选定）。"
+                    else "人类天生具备广泛的学习能力，额外获得一项自选技能的熟练。"
                 ),
-                "pending_choice": not bool(skill_zh),
             }
         )
         feat_zh = ORIGIN_FEAT_ZH.get(chosen_feat, chosen_feat) if chosen_feat else ""
@@ -601,14 +594,13 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
             {
                 "id": "Versatile",
                 "name": "Versatile",
-                "name_display": f"博才多艺（{feat_zh}）" if feat_zh else "博才多艺（待补选）",
+                "name_display": f"博才多艺（{feat_zh}）" if feat_zh else "博才多艺",
                 "source_label": src_label,
                 "description": (
-                    f"人类额外获得一项自选起源专长：当前已选【{feat_zh}】。"
+                    f"人类额外获得一项自选起源专长：【{feat_zh}】。"
                     if feat_zh
-                    else "除出身背景赠送的起源专长外，额外获得一项自选起源专长（点击“补全种族特性”即可选定）。"
+                    else "除出身背景赠送的起源专长外，人类额外获得一项自选起源专长。"
                 ),
-                "pending_choice": not bool(feat_zh),
             }
         )
 
@@ -652,13 +644,9 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "display_name": f"{s5}（{lin['name_display']}血系）",
                     "description": f"精灵血系【{lin['name_display']}】常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
                 }
-        else:
-            missing_prompts.append("请选择【精灵血系】（高等精灵 / 木精灵 / 卓尔）")
 
         if keen_sk in ELF_KEEN_SENSES_SKILLS:
             granted_skills.append(keen_sk)
-        else:
-            missing_prompts.append("请选择精灵【敏锐感官】技能熟练（洞悉 / 察觉 / 求生）")
 
         traits.extend(
             [
@@ -668,19 +656,17 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "name_display": f"黑暗视觉（{darkvision}尺）",
                     "source_label": src_label,
                     "description": f"在 {darkvision} 尺范围内将微光视作明亮光照，将黑暗视作微光光照（黑暗中分辨灰阶明暗）。",
-                    "pending_choice": False,
                 },
                 {
                     "id": "Elven Lineage",
                     "name": "Elven Lineage",
-                    "name_display": f"精灵血系（{lin['name_display']}）" if lin else "精灵血系（待补选）",
+                    "name_display": f"精灵血系（{lin['name_display']}）" if lin else "精灵血系",
                     "source_label": src_label,
                     "description": (
                         f"{lin['description']}（血系施法属性：{SPELL_ABILITY_ZH[cast_ab]}）"
                         if lin
-                        else "选择高等精灵、木精灵或卓尔血系，解锁专属戏法、移速/120尺黑暗视觉及 3/5 级血系法术。"
+                        else "承袭高等精灵、木精灵或卓尔血系，获得专属戏法、移速/120尺黑暗视觉及 3/5 级血系法术。"
                     ),
-                    "pending_choice": not bool(lin),
                 },
                 {
                     "id": "Fey Ancestry",
@@ -688,19 +674,17 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "name_display": "妖精血统",
                     "source_label": src_label,
                     "description": "你为避免或结束魅惑状态所进行的豁免检定自动具有优势。",
-                    "pending_choice": False,
                 },
                 {
                     "id": "Keen Senses",
                     "name": "Keen Senses",
-                    "name_display": f"敏锐感官（{SKILL_ZH[keen_sk]}）" if keen_sk in ELF_KEEN_SENSES_SKILLS else "敏锐感官（待补选）",
+                    "name_display": f"敏锐感官（{SKILL_ZH[keen_sk]}）" if keen_sk in ELF_KEEN_SENSES_SKILLS else "敏锐感官",
                     "source_label": src_label,
                     "description": (
                         f"天生拥有敏锐感官，已获得【{SKILL_ZH[keen_sk]}】技能熟练。"
                         if keen_sk in ELF_KEEN_SENSES_SKILLS
-                        else "从洞悉、察觉或求生中选择一项获得技能熟练。"
+                        else "天生拥有敏锐感官，获得洞悉、察觉或求生之一的技能熟练。"
                     ),
-                    "pending_choice": keen_sk not in ELF_KEEN_SENSES_SKILLS,
                 },
                 {
                     "id": "Trance",
@@ -708,7 +692,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "name_display": "出神",
                     "source_label": src_label,
                     "description": "你无需睡眠，魔法也无法使你陷入睡眠；通过保持意识清醒的出神冥想，仅需 4 小时即可完成一次长休。",
-                    "pending_choice": False,
                 },
             ]
         )
@@ -884,8 +867,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
         if anc:
             subspecies_display = anc["name_display"]
             resistances = [anc["damage_type"]]
-        else:
-            missing_prompts.append("请选择龙裔【龙族血统】（决定吐息元素与伤害抗性）")
         species_resources["Breath Weapon"] = {
             "current_value": pb,
             "max_value": pb,
@@ -908,10 +889,9 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                 {
                     "id": "Draconic Ancestry",
                     "name": "Draconic Ancestry",
-                    "name_display": f"龙族血统（{anc['name_display']}）" if anc else "龙族血统（待补选）",
+                    "name_display": f"龙族血统（{anc['name_display']}）" if anc else "龙族血统",
                     "source_label": src_label,
-                    "description": anc["description"] if anc else "选择一种巨龙先祖血脉，决定你的吐息武器与伤害抗性元素类型。",
-                    "pending_choice": not bool(anc),
+                    "description": anc["description"] if anc else "源自特定巨龙先祖的血脉传承，决定吐息武器与伤害抗性的元素类型。",
                 },
                 {
                     "id": "Breath Weapon",
@@ -981,8 +961,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "display_name": f"{s1}（森林侏儒）",
                     "description": f"森林侏儒常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每长休可不消耗法术位免费施展 {uses} 次，亦可用法术位施展。",
                 }
-        else:
-            missing_prompts.append("请选择【侏儒血系】（森林侏儒 / 岩石侏儒）")
         traits.extend(
             [
                 {
@@ -991,7 +969,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "name_display": "黑暗视觉（60尺）",
                     "source_label": src_label,
                     "description": "拥有 60 尺黑暗视觉。",
-                    "pending_choice": False,
                 },
                 {
                     "id": "Gnomish Cunning",
@@ -999,19 +976,17 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "name_display": "侏儒狡黠",
                     "source_label": src_label,
                     "description": "你进行的所有智力、感知与魅力豁免检定自动具有优势。",
-                    "pending_choice": False,
                 },
                 {
                     "id": "Gnomish Lineage",
                     "name": "Gnomish Lineage",
-                    "name_display": f"侏儒血系（{lin['name_display']}）" if lin else "侏儒血系（待补选）",
+                    "name_display": f"侏儒血系（{lin['name_display']}）" if lin else "侏儒血系",
                     "source_label": src_label,
                     "description": (
                         f"{lin['description']}（血系施法属性：{SPELL_ABILITY_ZH[cast_ab]}）"
                         if lin
-                        else "选择森林侏儒或岩石侏儒血系，解锁专属戏法、动物交谈或发条装置能力。"
+                        else "森林侏儒或岩石侏儒血系，赋予专属戏法、动物交谈或发条装置能力。"
                     ),
-                    "pending_choice": not bool(lin),
                 },
             ]
         )
@@ -1022,8 +997,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
         ga = GIANT_ANCESTRIES.get(ga_key)
         if ga:
             subspecies_display = ga["name_display"].split("·")[0].strip()
-        else:
-            missing_prompts.append("请选择歌利亚【巨人先祖恩惠】")
         species_resources["Giant Ancestry"] = {
             "current_value": pb,
             "max_value": pb,
@@ -1046,10 +1019,9 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                 {
                     "id": "Giant Ancestry",
                     "name": "Giant Ancestry",
-                    "name_display": f"巨人先祖（{ga['name_display']}）" if ga else "巨人先祖（待补选）",
+                    "name_display": f"巨人先祖（{ga['name_display']}）" if ga else "巨人先祖",
                     "source_label": src_label,
-                    "description": ga["description"] if ga else "从云、火、霜、山丘、石或风暴巨人中选择一项先祖超自然恩惠。",
-                    "pending_choice": not bool(ga),
+                    "description": ga["description"] if ga else "承袭远古巨人恩赐，赋予每长休可使用熟练加值次的超自然战技。",
                 },
                 {
                     "id": "Powerful Build",
@@ -1163,8 +1135,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "display_name": f"{s5}（{leg['name_display']}）",
                     "description": f"提夫林【{leg['name_display']}】常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
                 }
-        else:
-            missing_prompts.append("请选择提夫林【邪魔遗赠】（炼狱 / 深渊 / 幽冥）")
         traits.extend(
             [
                 {
@@ -1173,19 +1143,17 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "name_display": "黑暗视觉（60尺）",
                     "source_label": src_label,
                     "description": "拥有 60 尺黑暗视觉。",
-                    "pending_choice": False,
                 },
                 {
                     "id": "Fiendish Legacy",
                     "name": "Fiendish Legacy",
-                    "name_display": f"邪魔遗赠（{leg['name_display']}）" if leg else "邪魔遗赠（待补选）",
+                    "name_display": f"邪魔遗赠（{leg['name_display']}）" if leg else "邪魔遗赠",
                     "source_label": src_label,
                     "description": (
                         f"{leg['description']}（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）"
                         if leg
-                        else "选择炼狱、深渊或幽冥遗赠，获得元素/能量抗性及 1/3/5 级邪魔血脉法术。"
+                        else "承袭炼狱、深渊或幽冥遗赠，获得元素/能量抗性及 1/3/5 级邪魔血脉法术。"
                     ),
-                    "pending_choice": not bool(leg),
                 },
                 {
                     "id": "Otherworldly Presence",
@@ -1193,7 +1161,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "name_display": "异界风姿",
                     "source_label": src_label,
                     "description": f"天生习得《奇术》戏法（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）。",
-                    "pending_choice": False,
                 },
             ]
         )
@@ -1240,8 +1207,6 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
         "free_spell_resources": free_spell_resources,
         "species_resources": species_resources,
         "species_traits": traits,
-        "pending_species_choices": bool(missing_prompts),
-        "missing_choice_prompts": missing_prompts,
     }
 
 
@@ -1327,8 +1292,6 @@ def apply_species_to_character(
     character.damage_resistances = list(profile["damage_resistances"])
     character.damage_resistances_display = list(profile["damage_resistances_display"])
     character.species_traits = deepcopy(profile["species_traits"])
-    character.pending_species_choices = bool(profile["pending_species_choices"])
-    character.missing_species_choice_prompts = list(profile["missing_choice_prompts"])
 
     # 同步人类额外起源专长至 character.feats（替换旧补选专长且不与背景 origin_feat 重复）
     if previous_extra_origin_feat and previous_extra_origin_feat != profile["extra_origin_feat"]:

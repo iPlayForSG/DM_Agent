@@ -996,8 +996,6 @@ export function CharacterStatusCard({
   controlDisabled,
   onOpenLevelUp,
   levelUpDisabled = false,
-  onOpenSpeciesChoices,
-  speciesChoicesDisabled = false,
   statusReady = true,
 }) {
   const [isOpen, setIsOpen] = useState(primary);
@@ -1040,27 +1038,13 @@ export function CharacterStatusCard({
   const subspeciesLabel = actor?.subspecies_display || character?.subspecies_display || "";
   const speciesBannerLabel = subspeciesLabel ? `${speciesLabel}（${subspeciesLabel}）` : speciesLabel;
   const speciesTooltipInfo = getSpeciesTooltip(rawSpecies);
-  const rawSpeciesTraits =
-    (actor?.species_traits?.length ? actor.species_traits : character?.species_traits) || [];
   const speciesTraits =
-    rawSpeciesTraits.length > 0
-      ? rawSpeciesTraits
-      : (speciesTooltipInfo.description ? [] : []);
+    (actor?.species_traits?.length ? actor.species_traits : character?.species_traits) || [];
   const darkvisionFeet = Number(actor?.darkvision_feet ?? character?.darkvision_feet ?? 0);
   const damageResistancesDisplay =
     actor?.damage_resistances_display?.length
       ? actor.damage_resistances_display
       : character?.damage_resistances_display || [];
-  const pendingSpeciesChoices = Boolean(
-    actor?.pending_species_choices ?? character?.pending_species_choices,
-  );
-  const missingSpeciesPrompts =
-    actor?.missing_species_choice_prompts?.length
-      ? actor.missing_species_choice_prompts
-      : character?.missing_species_choice_prompts || [];
-  const hasConfigurableSpeciesChoices = ["Human", "Elf", "Dragonborn", "Gnome", "Goliath", "Tiefling"].includes(
-    String(rawSpecies || ""),
-  );
   const rankBySkillKey = {};
   for (const [rawKey, rank] of Object.entries(character?.skill_proficiencies || {})) {
     const resolved = resolveSkillKey(rawKey);
@@ -1092,21 +1076,6 @@ export function CharacterStatusCard({
           </span>
         </span>
         <span className="party-card-summary-actions">
-          {!isOpen && onOpenSpeciesChoices && pendingSpeciesChoices && (
-            <button
-              type="button"
-              className="party-level-up-badge party-species-badge"
-              disabled={speciesChoicesDisabled}
-              title={missingSpeciesPrompts[0] || `补全 ${character.name} 的种族起源特性`}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onOpenSpeciesChoices(character.character_id);
-              }}
-            >
-              <IconSpark size={11} /> 补全种族
-            </button>
-          )}
           {!isOpen && onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
             <button
               type="button"
@@ -1145,26 +1114,6 @@ export function CharacterStatusCard({
         </span>
       </summary>
       <div className="party-card-body">
-        {onOpenSpeciesChoices && pendingSpeciesChoices && (
-          <div className="party-level-up-strip party-species-strip">
-            <div className="party-level-up-copy-block">
-              <span className="party-level-up-copy">
-                待补选{speciesLabel || "种族"}起源特性
-              </span>
-              {missingSpeciesPrompts[0] && (
-                <small className="party-level-up-reason">{missingSpeciesPrompts[0]}</small>
-              )}
-            </div>
-            <button
-              type="button"
-              className="btn-secondary party-level-up-btn"
-              disabled={speciesChoicesDisabled}
-              onClick={() => onOpenSpeciesChoices(character.character_id)}
-            >
-              补全特性
-            </button>
-          </div>
-        )}
         {onOpenLevelUp && canLevelUpLevel && pendingLevelUps > 0 && (
           <div className="party-level-up-strip has-token">
             <div className="party-level-up-copy-block">
@@ -1367,30 +1316,14 @@ export function CharacterStatusCard({
           </details>
         )}
         {speciesTraits.length > 0 && (
-          <details className="sheet-section" open={pendingSpeciesChoices}>
-            <summary className="species-traits-summary">
-              <span>
-                种族特性 ·{" "}
-                <DescriptionTooltip
-                  label={speciesBannerLabel || speciesLabel}
-                  metadata={speciesTooltipInfo.metadata}
-                  description={speciesTooltipInfo.description}
-                />
-              </span>
-              {onOpenSpeciesChoices && hasConfigurableSpeciesChoices && (
-                <button
-                  type="button"
-                  className="btn-text species-adjust-inline-btn"
-                  disabled={speciesChoicesDisabled}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    onOpenSpeciesChoices(character.character_id);
-                  }}
-                >
-                  {pendingSpeciesChoices ? "补选" : "调整"}
-                </button>
-              )}
+          <details className="sheet-section">
+            <summary>
+              种族特性 ·{" "}
+              <DescriptionTooltip
+                label={speciesBannerLabel || speciesLabel}
+                metadata={speciesTooltipInfo.metadata}
+                description={speciesTooltipInfo.description}
+              />
             </summary>
             <div className="timeline-content">
               {speciesTraits.map((trait, idx) => {

@@ -225,54 +225,89 @@ class Species2024TraitsTests(unittest.TestCase):
         self.assertTrue(can_res["ok"])
         self.assertEqual(can_res["free_cast_resource"], "Species Spell: 炼狱叱喝")
 
-    def test_in_game_species_choices_backfill_api(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(storage_module, "GAME_DIR", str(Path(tmp) / "games")), patch.object(
-                storage_module, "REWIND_DIR", str(Path(tmp) / "rewind")
-            ):
-                temp_storage = GameStorage()
-                hero = Character(
-                    character_id="char-backfill",
-                    name="沐诗雨",
-                    gender="女",
-                    species="Elf",
-                    background_name="Acolyte",
-                    origin_feat="Magic Initiate (Cleric)",
-                    class_name="Paladin",
-                    level=2,
-                    stats=Stats(strength=16, dexterity=10, constitution=14, intelligence=10, wisdom=12, charisma=14),
-                    skill_proficiencies={"Insight": 1, "Religion": 1, "Athletics": 1, "Medicine": 1},
-                )
-                state = GameState(
-                    game_id="backfill-test",
-                    active_character_id=hero.character_id,
-                    characters={hero.character_id: hero},
-                )
-                temp_storage.save_game("backfill-test", state)
+    def test_builder_creation_options_preview_includes_species_traits_hp_and_spells(self):
+        client = TestClient(main.app)
 
-                with patch.object(main, "game_storage", temp_storage):
-                    client = TestClient(main.app)
-                    opts_resp = client.get(f"/api/v1/games/backfill-test/characters/{hero.character_id}/species-options")
-                    self.assertEqual(opts_resp.status_code, 200, opts_resp.text)
-                    opts = opts_resp.json()
-                    self.assertTrue(opts["pending_species_choices"])
+        # Dwarf Cleric preview: Dwarven Toughness (+1 HP per level) + Tremorsense + Poison resistance
+        dwarf_resp = client.post(
+            "/api/v1/rules/character-creation-options",
+            json={
+                "class_name": "Cleric",
+                "species": "Dwarf",
+                "origin_feat": "Magic Initiate (Cleric)",
+                "species_choices": {},
+                "level": 2,
+                "stats": {
+                    "strength": 10,
+                    "dexterity": 12,
+                    "constitution": 14,
+                    "intelligence": 10,
+                    "wisdom": 15,
+                    "charisma": 10,
+                },
+            },
+        )
+        self.assertEqual(dwarf_resp.status_code, 200, dwarf_resp.text)
+        dwarf_profile = dwarf_resp.json()
+        # Level 2 Cleric (d8, CON +2): L1 = 8+2=10, L2 = 5+2=7 => 17 + 2 (Dwarven Toughness) = 19
+        self.assertEqual(dwarf_profile["hp_max"], 19)
+        self.assertEqual(dwarf_profile["species_preview"]["species_display"], "矮人")
+        self.assertIn("poison", dwarf_profile["species_preview"]["damage_resistances"])
 
-                    commit_resp = client.post(
-                        f"/api/v1/games/backfill-test/characters/{hero.character_id}/species-choices",
-                        json={
-                            "species_choices": {
-                                "lineage": "high_elf",
-                                "keen_senses_skill": "Perception",
-                                "spellcasting_ability": "CHA",
-                            }
-                        },
-                    )
-                    self.assertEqual(commit_resp.status_code, 200, commit_resp.text)
-                    updated_char = commit_resp.json()["game_state"]["characters"][hero.character_id]
-                    self.assertFalse(updated_char["pending_species_choices"])
-                    self.assertEqual(updated_char["subspecies_display"], "高等精灵")
-                    self.assertIn("魔法伎俩", updated_char["spells"]["cantrips"])
-                    self.assertEqual(updated_char["skill_proficiencies"]["Perception"], 1)
+        # Human Bard preview with Versatile -> Tough (+2 HP/level) and Skillful -> Intimidation
+        human_resp = client.post(
+            "/api/v1/rules/character-creation-options",
+            json={
+                "class_name": "Bard",
+                "species": "Human",
+                "origin_feat": "Alert",
+                "species_choices": {"origin_feat": "Tough", "skill": "Intimidation"},
+                "level": 2,
+                "stats": {
+                    "strength": 8,
+                    "dexterity": 14,
+                    "constitution": 12,
+                    "intelligence": 10,
+                    "wisdom": 12,
+                    "charisma": 15,
+                },
+            },
+        )
+        self.assertEqual(human_resp.status_code, 200, human_resp.text)
+        human_profile = human_resp.json()
+        # Level 2 Bard (d8, CON +1): L1 = 8+1=9, L2 = 5+1=6 => 15 + 4 (Tough 2*2) = 19
+        self.assertEqual(human_profile["hp_max"], 19)
+        self.assertIn("Intimidation", human_profile["species_preview"]["granted_skills"])
+        self.assertEqual(human_profile["species_preview"]["extra_origin_feat"], "Tough")
+
+        # High Elf Paladin preview: forced cantrip Prestidigitation (魔法伎俩)
+        elf_resp = client.post(
+            "/api/v1/rules/character-creation-options",
+            json={
+                "class_name": "Paladin",
+                "species": "Elf",
+                "origin_feat": "Magic Initiate (Cleric)",
+                "species_choices": {
+                    "lineage": "high_elf",
+                    "keen_senses_skill": "Perception",
+                    "spellcasting_ability": "CHA",
+                },
+                "level": 1,
+                "stats": {
+                    "strength": 15,
+                    "dexterity": 10,
+                    "constitution": 14,
+                    "intelligence": 10,
+                    "wisdom": 12,
+                    "charisma": 14,
+                },
+            },
+        )
+        self.assertEqual(elf_resp.status_code, 200, elf_resp.text)
+        elf_profile = elf_resp.json()
+        self.assertEqual(elf_profile["species_preview"]["subspecies_display"], "高等精灵")
+        self.assertIn("魔法伎俩", elf_profile["forced_cantrips"])
+        self.assertIn("Perception", elf_profile["species_preview"]["granted_skills"])
 
 
 if __name__ == "__main__":

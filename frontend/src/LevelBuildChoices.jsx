@@ -1,4 +1,5 @@
 import DescriptionTooltip from "./DescriptionTooltip";
+import { ChoiceButton } from "./components/ShopCarousel";
 import { formatSigned, localizeSpellVariant, localizeSubclassName } from "./dndLabels";
 import {
   computeSkillModifier,
@@ -9,15 +10,31 @@ import {
 
 const ABILITIES = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"];
 
-export default function LevelBuildChoices({ profile, draft, setDraft, loading, error, formatSkill, formatStat }) {
+export default function LevelBuildChoices({
+  profile,
+  draft,
+  setDraft,
+  loading,
+  error,
+  formatSkill,
+  formatStat,
+  extraProficientSkills = [],
+}) {
   if (!profile) return <p className="info-text" role="status">{error || "正在加载所选等级的规则…"}</p>;
   const selectedExpertise = draft.expertise_skills || [];
-  const expertiseOptions = Object.entries(draft.skill_proficiencies || {}).filter(
-    ([skill, rank]) =>
-      Number(rank) > 0 &&
-      (draft.class_name !== "Wizard" ||
-        ["Arcana", "History", "Investigation", "Medicine", "Nature", "Religion"].includes(skill)),
-  );
+  const proficientSet = new Set([
+    ...Object.entries(draft.skill_proficiencies || {})
+      .filter(([, rank]) => Number(rank) > 0)
+      .map(([skill]) => skill),
+    ...extraProficientSkills,
+  ]);
+  const expertiseOptions = Array.from(proficientSet)
+    .filter(
+      (skill) =>
+        draft.class_name !== "Wizard" ||
+        ["Arcana", "History", "Investigation", "Medicine", "Nature", "Religion"].includes(skill),
+    )
+    .map((skill) => [skill, 1]);
   const profTooltip = getTermTooltip("熟练加值", `熟练加值 +${profile.proficiency_bonus}`);
   const expertiseTerm = getTermTooltip("专精", "技能专精");
 
@@ -169,10 +186,9 @@ export default function LevelBuildChoices({ profile, draft, setDraft, loading, e
               );
               const skillTooltip = getSkillTooltip(skill, { rank, modifier: mod });
               return (
-                <button
-                  type="button"
-                  className={`class-card skill-choice-card ${isSelected ? "selected" : ""}`}
-                  aria-pressed={isSelected}
+                <ChoiceButton
+                  className="skill-choice-card"
+                  selected={isSelected}
                   key={skill}
                   disabled={!isSelected && selectedExpertise.length >= profile.expertise_count}
                   onClick={() =>
@@ -184,16 +200,18 @@ export default function LevelBuildChoices({ profile, draft, setDraft, loading, e
                     }))
                   }
                 >
-                  <DescriptionTooltip
-                    insideButton
-                    label={formatSkill(skill)}
-                    metadata={skillTooltip.metadata}
-                    description={skillTooltip.description}
-                  />
+                  <strong>
+                    <DescriptionTooltip
+                      insideButton
+                      label={formatSkill(skill)}
+                      metadata={skillTooltip.metadata}
+                      description={skillTooltip.description}
+                    />
+                  </strong>
                   <span className="choice-note">
                     {isSelected ? `专精 · ${formatSigned(mod)}` : `熟练 · ${formatSigned(mod)}`}
                   </span>
-                </button>
+                </ChoiceButton>
               );
             })}
           </div>

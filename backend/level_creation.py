@@ -533,6 +533,7 @@ def options(rules, character):
         "stats": scores, "hp_max": hp, "hit_die": hit_die, "proficiency_bonus": 2 + (level - 1) // 4,
         "max_spell_level": max_spell_level, "expertise_count": expertise_count,
         "forced_spells": list(dict.fromkeys(forced_spells)), "forced_cantrips": list(dict.fromkeys(forced_cantrips)),
+        "species_preview": sp_profile,
         "spell_variants": spell_variants, "bonus_spell_count": bonus_spell_count, "bonus_spell_options": [spell_summary(spell) for spell in bonus_spell_options.values()],
         "arcanum_levels": arcanum_levels, "features": features, "metrics": metrics,
         "spells": [spell_summary(spell) for spell in spell_lookup.values()],
@@ -597,8 +598,9 @@ def validate(rules, character):
         errors.append("所选法术不属于当前职业法术列表或超出可用环级")
     if len(set(character.expertise_skills)) != profile["expertise_count"] or len(set(character.expertise_skills)) != len(character.expertise_skills):
         errors.append(f"当前等级需要选择{profile['expertise_count']}项不同技能专精")
+    sp_granted_skills = set((profile.get("species_preview") or {}).get("granted_skills") or [])
     for skill in character.expertise_skills:
-        if not character.skill_proficiencies.get(skill): errors.append("只能为已熟练的技能选择专精")
+        if not character.skill_proficiencies.get(skill) and skill not in sp_granted_skills: errors.append("只能为已熟练的技能选择专精")
         if character.class_name == "Wizard" and skill not in {"Arcana", "History", "Investigation", "Medicine", "Nature", "Religion"}:
             errors.append("学者专精必须选择学者特性允许的知识技能")
     return errors

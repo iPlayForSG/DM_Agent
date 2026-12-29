@@ -7151,28 +7151,6 @@ button[class^="btn-"] {
   opacity: 0.75;
 }
 
-.party-species-strip {
-  background: var(--accent-brass-soft);
-  border-color: var(--border-brass);
-}
-
-.party-species-badge {
-  border-color: var(--border-brass);
-}
-
-.species-traits-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.species-adjust-inline-btn {
-  padding: 1px 6px;
-  font-size: 0.74rem;
-  color: var(--accent-brass-strong);
-}
-
 .species-subchoice-box {
   margin-top: 12px;
   padding: 12px 14px;

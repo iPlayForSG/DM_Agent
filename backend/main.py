@@ -995,8 +995,6 @@ def _add_display_fields(value):
                 "darkvision_feet": sp_prof["darkvision_feet"],
                 "damage_resistances": sp_prof["damage_resistances"],
                 "damage_resistances_display": sp_prof["damage_resistances_display"],
-                "pending_species_choices": sp_prof["pending_species_choices"],
-                "missing_species_choice_prompts": sp_prof["missing_choice_prompts"],
                 "resources": merged_res,
             }
         except Exception:
@@ -1264,8 +1262,6 @@ def action_options_payload(state: GameState):
                 "darkvision_feet": sp_prof["darkvision_feet"],
                 "damage_resistances": sp_prof["damage_resistances"],
                 "damage_resistances_display": sp_prof["damage_resistances_display"],
-                "pending_species_choices": sp_prof["pending_species_choices"],
-                "missing_species_choice_prompts": sp_prof["missing_choice_prompts"],
                 "is_primary": character.character_id == state.get_primary_character_id(),
                 "combat_controller": "player" if state.is_player_controlled(character.character_id) else "dm",
                 "side": "party",
@@ -1970,151 +1966,6 @@ async def commit_character_level_up(
         "level_up": result,
         "roll_records": [record.model_dump(mode="json") for record in settled_rolls],
         "game_state": state,
-        "action_options": action_options_payload(state),
-    }
-
-
-class SpeciesChoicesRequest(BaseModel):
-    species_choices: Dict[str, Any] = Field(default_factory=dict)
-    state_version: Optional[int] = None
-
-
-def _build_species_options_payload(character: Character) -> Dict[str, Any]:
-    from species_rules import (
-        ALL_18_SKILLS,
-        ORIGIN_FEAT_ZH,
-        REPEATABLE_ORIGIN_FEATS,
-        SKILL_ZH,
-        canonical_species_name,
-        compute_species_profile,
-        species_builder_option_schemas,
-    )
-
-    sp = canonical_species_name(character.species or character.race)
-    schema = species_builder_option_schemas().get(sp, {"requires_choices": False, "fields": []})
-    bg_feat_low = str(character.origin_feat or "").strip().casefold()
-    origin_feats = [
-        {
-            "id": f["name"],
-            "name": f["name"],
-            "name_display": ORIGIN_FEAT_ZH.get(f["name"], library.localize_game_terms(f["name"])),
-            "already_from_background": f["name"].casefold() == bg_feat_low and f["name"].casefold() not in REPEATABLE_ORIGIN_FEATS,
-        }
-        for f in (rule_catalog.data.get("origin_feats") or [])
-    ]
-    existing_proficient = [
-        sk for sk, rk in (character.skill_proficiencies or {}).items() if int(rk or 0) > 0
-    ]
-    all_skills = [
-        {
-            "id": sk,
-            "name": sk,
-            "name_display": SKILL_ZH.get(sk, library.localize_game_terms(sk)),
-            "already_proficient": sk in existing_proficient,
-        }
-        for sk in ALL_18_SKILLS
-    ]
-    sp_prof = compute_species_profile(character, library=library)
-    return {
-        "character_id": character.character_id,
-        "character_name": character.name,
-        "species": sp,
-        "species_display": sp_prof["species_display"],
-        "subspecies_display": sp_prof["subspecies_display"],
-        "background_origin_feat": character.origin_feat,
-        "background_origin_feat_display": ORIGIN_FEAT_ZH.get(
-            character.origin_feat, library.localize_game_terms(character.origin_feat)
-        )
-        if character.origin_feat
-        else "",
-        "current_choices": dict(character.species_choices or {}),
-        "choice_schema": schema,
-        "origin_feats": origin_feats,
-        "skills": all_skills,
-        "existing_proficient_skills": existing_proficient,
-        "species_traits": sp_prof["species_traits"],
-        "pending_species_choices": sp_prof["pending_species_choices"],
-        "missing_choice_prompts": sp_prof["missing_choice_prompts"],
-    }
-
-
-@app.get("/api/v1/games/{game_id}/characters/{character_id}/species-options")
-async def get_game_character_species_options(game_id: str, character_id: str):
-    state = _load_game_or_404(game_id)
-    character = state.characters.get(character_id)
-    if not character:
-        raise HTTPException(status_code=404, detail="角色不存在。")
-    return _build_species_options_payload(character)
-
-
-@app.post("/api/v1/games/{game_id}/characters/{character_id}/species-choices")
-async def commit_game_character_species_choices(
-    game_id: str,
-    character_id: str,
-    req: SpeciesChoicesRequest,
-):
-    from species_rules import apply_species_to_character, compute_species_profile, validate_species_choices
-
-    state = _load_mutable_game_or_404(game_id)
-    character = state.characters.get(character_id)
-    if not character:
-        raise HTTPException(status_code=404, detail="角色不存在。")
-    if req.state_version and req.state_version != state.state_version:
-        raise HTTPException(status_code=409, detail="游戏状态已变化，请刷新后重试。")
-
-    valid_origin_feats = [f["name"] for f in (rule_catalog.data.get("origin_feats") or [])]
-    errors = validate_species_choices(
-        character,
-        req.species_choices,
-        require_complete=True,
-        valid_origin_feats=valid_origin_feats,
-    )
-    if errors:
-        raise HTTPException(status_code=400, detail=errors[0])
-
-    prev_profile = compute_species_profile(character, library=library)
-    prev_extra_feat = prev_profile["extra_origin_feat"]
-    prev_skills = set(prev_profile["granted_skills"])
-    for old_sk in prev_skills:
-        if old_sk in character.skill_proficiencies and old_sk not in (character.expertise_skills or []):
-            bg = rule_catalog.get_background(character.background_name) or {}
-            if old_sk not in (bg.get("skill_proficiencies") or []):
-                character.skill_proficiencies.pop(old_sk, None)
-
-    character.species_choices = dict(req.species_choices or {})
-    new_profile = apply_species_to_character(
-        character,
-        library=library,
-        preserve_spent_resources=True,
-        previous_extra_origin_feat=prev_extra_feat,
-    )
-    GameLogic(state)._sync_combatant_from_character(character)
-
-    sub_note = f"（{new_profile['subspecies_display']}）" if new_profile["subspecies_display"] else ""
-    summary = f"{character.name} 确认了 {new_profile['species_display']}{sub_note} 种族起源特性"
-    GameLogic(state).append_adventure_log(summary)
-    game_storage.save_game(game_id, state)
-
-    # 若大厅独立角色卡存在同 ID 档案，一并同步种族选项
-    try:
-        roster_char = character_storage.load_character(character.character_id)
-        if roster_char is not None:
-            roster_prev = compute_species_profile(roster_char, library=library)
-            roster_char.species_choices = dict(req.species_choices or {})
-            apply_species_to_character(
-                roster_char,
-                library=library,
-                preserve_spent_resources=True,
-                previous_extra_origin_feat=roster_prev["extra_origin_feat"],
-            )
-            character_storage.save_character(roster_char)
-    except Exception:
-        pass
-
-    return {
-        "status": "species_choices_updated",
-        "summary": summary,
-        "game_state": _add_display_fields(state.model_dump(mode="json")),
         "action_options": action_options_payload(state),
     }
 
