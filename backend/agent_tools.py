@@ -419,15 +419,24 @@ class AgentToolService:
         )
 
     def adjust_currency(self, state: GameState, character_ref: str, amount: int, denomination: str = "gp", reason: str = "") -> AgentToolExecution:
+        logic = GameLogic(state)
+        owner, owner_kind = logic._resolve_inventory_owner(character_ref)
         try:
-            result = GameLogic(state).adjust_currency(character_ref, amount, denomination, reason)
+            result = logic.adjust_currency(character_ref, amount, denomination, reason)
         except ValueError as exc:
             return self._error(str(exc))
+        is_hidden_actor = bool(
+            owner_kind == "combatant"
+            and (not getattr(owner, "is_companion", False) or getattr(owner, "conceal_companion_stats", False))
+        )
         summary = f"{result['character_name']}：{result['coin_name']} {amount:+d} | {reason}"
         if result['change_made']:
             summary += '（已按等值钱币找零）'
+        payload = {k: v for k, v in result.items() if k != 'patch'}
+        if is_hidden_actor:
+            payload["visibility"] = "hidden"
         return self._success(tool_name='currency.adjust', summary=summary,
-            payload={k:v for k,v in result.items() if k != 'patch'}, state_patch=result['patch'], event_type='currency_adjusted')
+            payload=payload, state_patch=result['patch'], event_type='currency_adjusted')
 
     def add_inventory_item(
         self,
@@ -439,6 +448,7 @@ class AgentToolService:
         notes: str = "",
         source: str = "",
         tags: Optional[List[str]] = None,
+        is_equipped: bool = False,
         rules_name: str = "",
         damage_expression: str = "",
         damage_type: str = "",
@@ -447,6 +457,7 @@ class AgentToolService:
         properties: Optional[list[str]] = None,
         spell_name: str = "",
         spell_level: Optional[int] = None,
+        transfer_from_ref: str = "",
     ) -> AgentToolExecution:
         logic = GameLogic(state)
         try:
@@ -458,15 +469,24 @@ class AgentToolService:
                 notes=notes,
                 source=source,
                 tags=tags,
+                is_equipped=is_equipped,
                 rules_name=rules_name, damage_expression=damage_expression, damage_type=damage_type,
                 healing_expression=healing_expression, effect_description=effect_description,
                 properties=properties, spell_name=spell_name, spell_level=spell_level,
+                transfer_from_ref=transfer_from_ref,
             )
         except ValueError as exc:
             return self._error(str(exc))
         if not result:
-            return self._error(f"Character not found: {character_ref}")
+            return self._error(f"Character or actor not found: {character_ref}")
 
+        owner = result["character"]
+        owner_id = str(result.get("owner_id") or getattr(owner, "character_id", "") or getattr(owner, "combatant_id", ""))
+        owner_kind = str(result.get("owner_kind") or "character")
+        is_hidden_actor = bool(
+            owner_kind == "combatant"
+            and (not getattr(owner, "is_companion", False) or getattr(owner, "conceal_companion_stats", False))
+        )
         item = result["item"]
         unpacked_items = result.get("unpacked_items")
         if unpacked_items:
@@ -479,8 +499,8 @@ class AgentToolService:
                 for sub in unpacked_items
             )
             payload = {
-                "character_id": result["character"].character_id,
-                "character_name": result["character"].name,
+                "character_id": owner_id,
+                "character_name": owner.name,
                 "item_name": pack_name,
                 "item_name_display": pack_display,
                 "quantity": quantity,
@@ -492,17 +512,20 @@ class AgentToolService:
                 "source": source,
                 "tags": list(tags or []),
                 "item": item.model_dump(mode="json"),
+                **({"visibility": "hidden"} if is_hidden_actor else {}),
             }
             return self._success(
                 tool_name="character.add_inventory_item",
-                summary=f"{result['character'].name} 获得并拆开 {quantity} x {pack_display}（{unpacked_preview}）",
+                summary=f"{owner.name} 获得并拆开 {quantity} x {pack_display}（{unpacked_preview}）",
                 payload=payload,
                 event_type="inventory_item_added",
                 state_patch=result["patch"],
             )
+        transferred_from = str(result.get("transferred_from") or "")
+        transfer_note = f"（自 {transferred_from} 移交/搜获）" if transferred_from else ""
         payload = {
-            "character_id": result["character"].character_id,
-            "character_name": result["character"].name,
+            "character_id": owner_id,
+            "character_name": owner.name,
             "item_name": item.name,
             "item_name_display": self.library.localize_game_terms(item.name),
             "quantity": quantity,
@@ -512,10 +535,12 @@ class AgentToolService:
             "source": item.source,
             "tags": list(item.tags),
             "item": item.model_dump(mode="json"),
+            **({"transferred_from": transferred_from} if transferred_from else {}),
+            **({"visibility": "hidden"} if is_hidden_actor else {}),
         }
         return self._success(
             tool_name="character.add_inventory_item",
-            summary=f"{result['character'].name} 获得 {quantity} x {self.library.localize_game_terms(item.name)}",
+            summary=f"{owner.name} 获得 {quantity} x {self.library.localize_game_terms(item.name)}{transfer_note}",
             payload=payload,
             event_type="inventory_item_added",
             state_patch=result["patch"],
@@ -845,7 +870,8 @@ class AgentToolService:
     def register_scene_actor(self, state: GameState, name: str, source: str = "scene", creature_type: str = "",
                              ability_scores: Optional[Dict[str, int]] = None, template_ref: str = "",
                              hp_max: int = 10, ac: int = 10, saving_throws: Optional[Dict[str, int]] = None,
-                             condition_immunities: Optional[List[str]] = None) -> AgentToolExecution:
+                             condition_immunities: Optional[List[str]] = None,
+                             items: Optional[List[Any]] = None) -> AgentToolExecution:
         from adventure_service import ensure_selected_module_templates
         from scene_actors import register_actor
 
@@ -871,7 +897,7 @@ class AgentToolService:
         work = state.model_copy(deep=True)
         try:
             actor, reused = register_actor(GameLogic(work), name, creature_type, ability_scores, source,
-                hp_max, ac, saving_throws, condition_immunities, template)
+                hp_max, ac, saving_throws, condition_immunities, template, items=items)
         except ValueError as exc:
             return self._error(str(exc))
         state.scene_actors, state.encounter = work.scene_actors, work.encounter
@@ -959,6 +985,7 @@ class AgentToolService:
         condition_immunities: Optional[List[str]] = None,
         combat_controller: str = "dm",
         conceal_stats: bool = False,
+        items: Optional[List[Any]] = None,
     ) -> AgentToolExecution:
         from adventure_service import ensure_selected_module_templates
         from scene_actors import upsert_companion_actor
@@ -1000,6 +1027,7 @@ class AgentToolService:
                 saving_throws=saving_throws,
                 condition_immunities=condition_immunities,
                 conceal_stats=conceal_stats,
+                items=items,
             )
         except ValueError as exc:
             return self._error(str(exc))
@@ -1248,6 +1276,7 @@ class AgentToolService:
         initiative_bonus: int = 0,
         side: str = "enemy",
         auto_roll_initiative: bool = True,
+        items: Optional[List[Any]] = None,
     ) -> AgentToolExecution:
         logic = GameLogic(state)
         combatant = logic.add_enemy(
@@ -1256,6 +1285,7 @@ class AgentToolService:
             ac=ac,
             initiative_bonus=initiative_bonus,
             side=side,
+            items=items,
         )
         if auto_roll_initiative and combatant.initiative is None:
             logic.roll_initiative(combatant.combatant_id)
@@ -1294,6 +1324,7 @@ class AgentToolService:
         actions: Optional[List[Any]] = None,
         reactions: Optional[List[Any]] = None,
         bonus_actions: Optional[List[Any]] = None,
+        gear: Optional[List[Any]] = None,
     ) -> AgentToolExecution:
         if isinstance(speed, str):
             speed_match = re.search(r"\d+", speed)
@@ -1315,6 +1346,7 @@ class AgentToolService:
             actions=self._normalize_text_entries(actions),
             reactions=self._normalize_text_entries(reactions),
             bonus_actions=self._normalize_text_entries(bonus_actions),
+            gear=list(gear or []),
             source="game-authored",
         )
         state.monster_templates[monster.monster_id] = monster
@@ -1343,6 +1375,7 @@ class AgentToolService:
         hp_override: int = 0,
         side: str = "enemy",
         auto_roll_initiative: bool = True,
+        items: Optional[List[Any]] = None,
     ) -> AgentToolExecution:
         logic = GameLogic(state)
         monster = self._load_monster_template(state, monster_ref)
@@ -1355,6 +1388,7 @@ class AgentToolService:
             custom_name=custom_name,
             hp_override=hp_override or None,
             side=side,
+            items=items,
         )
         if auto_roll_initiative:
             for combatant in spawned:
@@ -1995,7 +2029,7 @@ class AgentToolService:
     ) -> AgentToolExecution:
         from item_effects import item_action_cost
         logic = GameLogic(state)
-        user_preview = logic.get_character(user_ref)
+        user_preview, _ = logic._resolve_inventory_owner(user_ref)
         item_preview = logic.find_inventory_item(user_preview, item_name, require_positive_quantity=True)
         action_cost = item_action_cost(item_preview, item_name)
         try:
@@ -2009,10 +2043,16 @@ class AgentToolService:
             return self._error(str(exc))
 
         user = result["character"]
+        user_id = str(result.get("user_id") or getattr(user, "character_id", "") or getattr(user, "combatant_id", ""))
+        user_kind = str(result.get("user_kind") or "character")
+        is_hidden_actor = bool(
+            user_kind == "combatant"
+            and (not getattr(user, "is_companion", False) or getattr(user, "conceal_companion_stats", False))
+        )
         item = result["item"]
         action_cost = item_action_cost(item, item.name)
         payload = {
-            "user_id": user.character_id,
+            "user_id": user_id,
             "user_name": user.name,
             "item_name": item.name,
             "item_name_display": self.library.localize_game_terms(item.name),
@@ -2022,11 +2062,14 @@ class AgentToolService:
             "reason": reason,
         }
         in_combat = bool(state.encounter and state.encounter.active)
-        item_cost_note = (
-            f"（{self._action_cost_display(action_cost)}，余 {item.quantity}）"
-            if in_combat
-            else ""
-        )
+        if in_combat:
+            item_cost_note = (
+                f"（{self._action_cost_display(action_cost)}）"
+                if is_hidden_actor
+                else f"（{self._action_cost_display(action_cost)}，余 {item.quantity}）"
+            )
+        else:
+            item_cost_note = ""
         summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}{item_cost_note}"
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"

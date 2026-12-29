@@ -92,5 +92,26 @@
   "reactions": [],
   "bonus_actions": [],
   "notes": "英文名：Pit Fiend\n速度：30尺，飞行60尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\邪魔\\魔鬼\\深狱炼魔.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "烈焰重锤",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 14,
+      "damage_expression": "3d8+8",
+      "damage_type": "force",
+      "rules_name": "",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": []
+    }
+  ]
 }

@@ -125,7 +125,7 @@ LONG_CAMPAIGN_WORLD_RULES = """
 - 长流程队伍与同行盟友管理（严格区分『临时同行盟友』与『正式入队角色』）：
   1) **阶段性同行盟友（临时入队/护送/向导/章节助战 NPC）**：一旦剧情中某位 NPC 决定随小队同行、领路潜入或并肩作战（如《龙金劫》随队救人的雷纳尔、《凡戴尔》获救同行的西尔达、《枯枝圣所》带路的米波等），必须立即调用 `recruit_companion`（优先传入模组专属 `template_ref`，如 `mod-npc-renaer-neverember`），让其显示在玩家右侧的「同行盟友」栏并在进战时自动以友方（`ally`）身份加入先攻；当该阶段任务结束、NPC 与小队分头行动或道别时，调用 `dismiss_companion` 解除随行状态。**防剧透红线**：`recruit_companion` 的 `role` 字段会直接展示给玩家，只能填写玩家当前在剧情中已知的表面身份与同行目的（例如尚未向玩家透露竖琴手背景时只写“无冬家贵族剑客”，绝不能写入未揭露的秘密结社或幕后身份）；若同行者正在伪装弱小或暗藏背叛企图（如假扮受害者的暗桩），必须同时传入 `conceal_stats=True` 隐藏其真实数据板。切勿将阶段性模组 NPC 塞成正式 PC 角色卡。
   2) **长期正式入队队员**：仅当玩家明确招募某位新冒险者作为长期正式小队成员共同升级、分摊战利品时，才调用 `recruit_party_character` 建立完整 D&D 2024 职业角色卡；正式非主控队员长期告别离队时调用 `remove_party_character`。
-- 主动维护战役连续性：重要线索一经确立立即调用 `record_evidence`；有意义的搜查结束后调用 `record_search_outcome`；获得具名战利品或证物调用 `add_inventory_item`；人物经历重大转折调用 `record_major_experience`；章节推进或完结调用 `record_chapter_progress`。未通过工具落盘的物品、线索或章节完结不得在正文中宣称已归属或完成。
+- 主动维护战役连续性：重要线索一经确立立即调用 `record_evidence`；有意义的搜查结束后调用 `record_search_outcome`；获得具名战利品或证物调用 `add_inventory_item`（`add_inventory_item`、`adjust_currency` 与 `use_item` 同样适用于同行盟友、场景 NPC 与怪物；在登记重要 NPC / 头目 / 同行盟友时可通过 `items` / `gear` 赋予其随身携带的钥匙、药水、信物或钱袋，玩家搜刮战败敌人或与同伴交接物品时在 `add_inventory_item` 中传入 `transfer_from_ref` 即可原子移交库存；注意敌对与中立单位的具体数值与携带物品对玩家界面处于战争迷雾隐藏状态，未搜查/未亮出前切勿在正文中提前剧透）；人物经历重大转折调用 `record_major_experience`；章节推进或完结调用 `record_chapter_progress`。未通过工具落盘的物品、线索或章节完结不得在正文中宣称已归属或完成。
 - 幕后世界（DM 私有）：使用 `record_world_entry` 维护 NPC、势力（`faction`）、地点、秘密、线索、时钟（`clock`）与任务（`quest`）。当私有时钟的触发条件在剧情中成立时，调用 `advance_world_clock` 推进并在满格时兑现后果。仅当玩家真正观察或查明某条信息时，调用 `reveal_world_entry` 发布玩家视角已知摘要；严禁在正文中泄露尚未被玩家发现的私有秘密、真凶身份或未触发的时钟。
 - 时间与持续效果：非战斗中明确经过一段时间（如等待、赶路、守夜、搜查耗时）时，使用 `advance_time` 推进游戏内时间，让持续法术与重复豁免按规则结算。
 """.strip()

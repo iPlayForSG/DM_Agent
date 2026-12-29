@@ -70,5 +70,30 @@
     }
   ],
   "notes": "英文名：Vampire Familiar\n速度：30尺，攀爬30尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\多类型\\吸血鬼\\血仆.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "匕首",
+      "quantity": 10,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 5,
+      "damage_expression": "1d4+3",
+      "damage_type": "piercing",
+      "rules_name": "Dagger",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": [
+        "Finesse",
+        "Light",
+        "Thrown"
+      ]
+    }
+  ]
 }

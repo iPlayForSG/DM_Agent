@@ -83,5 +83,26 @@
     }
   ],
   "notes": "英文名：Marid\n速度：30尺，飞行60尺，游泳90尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\元素\\巨灵\\水巨灵.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "水鞭之击",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 10,
+      "damage_expression": "2d8+6",
+      "damage_type": "slashing",
+      "rules_name": "",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": []
+    }
+  ]
 }

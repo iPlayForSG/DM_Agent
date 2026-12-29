@@ -7118,3 +7118,35 @@ button[class^="btn-"] {
   background: linear-gradient(90deg, var(--accent-sage, #5a7d5a), var(--accent-brass, #b0843f));
   transition: width 0.25s ease;
 }
+
+.combatant-health-pill {
+  flex: 0 0 auto;
+  font-family: var(--utility-font);
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--ink-muted);
+  border: 1px solid var(--border-soft);
+}
+
+.combatant-health-pill.band-wounded {
+  color: var(--accent-brass-strong);
+  background: var(--accent-brass-soft);
+  border-color: var(--border-brass);
+}
+
+.combatant-health-pill.band-bloodied,
+.combatant-health-pill.band-critical {
+  color: var(--accent-crimson);
+  background: var(--accent-crimson-soft);
+  border-color: rgba(168, 52, 45, 0.35);
+}
+
+.combatant-health-pill.band-dead,
+.combatant-health-pill.band-unconscious,
+.combatant-health-pill.band-captured,
+.combatant-health-pill.band-defeated {
+  opacity: 0.75;
+}

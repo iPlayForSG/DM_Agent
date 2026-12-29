@@ -174,6 +174,86 @@ def _compute_public_context_window_stats(raw_comp: dict, raw_state: Optional[dic
     }
 
 
+def _is_publicly_visible_ally_dict(actor: dict, raw_scene_ref: Optional[dict] = None) -> bool:
+    if not isinstance(actor, dict):
+        return False
+    if actor.get("linked_character_id"):
+        return True
+    ref = raw_scene_ref if isinstance(raw_scene_ref, dict) else {}
+    is_comp = bool(actor.get("is_companion") or ref.get("is_companion"))
+    concealed = bool(actor.get("conceal_companion_stats") or ref.get("conceal_companion_stats"))
+    return bool(is_comp and not concealed)
+
+
+def _mask_non_ally_actor_dict(
+    actor: dict,
+    *,
+    raw_actor: Optional[dict] = None,
+    mapping: Optional[dict[str, str]] = None,
+    raw_scene_ref: Optional[dict] = None,
+) -> None:
+    if not isinstance(actor, dict):
+        return
+    if _is_publicly_visible_ally_dict(actor, raw_scene_ref):
+        if mapping is not None:
+            for inv in actor.get("inventory") or []:
+                if isinstance(inv, dict) and "source" in inv:
+                    inv["source"] = _sanitize_ref_label(inv.get("source"), mapping)
+        return
+
+    src = raw_actor if isinstance(raw_actor, dict) else actor
+    if src.get("hp_current") is None and actor.get("health_status"):
+        band = str(actor.get("health_band") or "unknown")
+        label = str(actor.get("health_status") or "实力未明")
+    else:
+        from actor_gear import qualitative_health_status
+
+        band, label = qualitative_health_status(
+            src.get("hp_current"),
+            src.get("hp_max"),
+            str(actor.get("defeat_state") or src.get("defeat_state") or "active"),
+        )
+
+    actor["health_band"] = band
+    actor["health_status"] = label
+    actor["hp_current"] = None
+    actor["hp_max"] = None
+    actor["temp_hp"] = 0
+    actor["ac"] = None
+    actor["initiative_bonus"] = None
+    actor["monster_template_id"] = None
+    actor["stats"] = None
+    actor["skills"] = {}
+    actor["saving_throws"] = {}
+    actor["inventory"] = []
+
+
+def _sanitize_actor_containers(public: dict, raw_state: dict, mapping: Optional[dict[str, str]] = None) -> None:
+    raw_scene_actors = raw_state.get("scene_actors") if isinstance(raw_state.get("scene_actors"), dict) else {}
+    scene_actors = public.get("scene_actors")
+    if isinstance(scene_actors, dict):
+        for aid, actor in scene_actors.items():
+            if isinstance(actor, dict):
+                _mask_non_ally_actor_dict(
+                    actor,
+                    raw_actor=raw_scene_actors.get(aid) if isinstance(raw_scene_actors.get(aid), dict) else actor,
+                    mapping=mapping,
+                )
+
+    pub_enc = public.get("encounter")
+    raw_enc = raw_state.get("encounter") if isinstance(raw_state.get("encounter"), dict) else {}
+    raw_combatants = raw_enc.get("combatants") if isinstance(raw_enc.get("combatants"), dict) else {}
+    if isinstance(pub_enc, dict) and isinstance(pub_enc.get("combatants"), dict):
+        for cid, cmb in pub_enc["combatants"].items():
+            if isinstance(cmb, dict):
+                _mask_non_ally_actor_dict(
+                    cmb,
+                    raw_actor=raw_combatants.get(cid) if isinstance(raw_combatants.get(cid), dict) else cmb,
+                    mapping=mapping,
+                    raw_scene_ref=raw_scene_actors.get(cid) if isinstance(raw_scene_actors.get(cid), dict) else None,
+                )
+
+
 def _sanitize_public_game_state(public: dict, raw_state: dict) -> None:
     raw_campaign = raw_state.get("campaign")
     pub_campaign = public.get("campaign")
@@ -202,19 +282,7 @@ def _sanitize_public_game_state(public: dict, raw_state: dict) -> None:
                 for inv in char.get("inventory") or []:
                     if isinstance(inv, dict) and "source" in inv:
                         inv["source"] = _sanitize_ref_label(inv.get("source"), mapping)
-    scene_actors = public.get("scene_actors")
-    if isinstance(scene_actors, dict):
-        for actor in scene_actors.values():
-            if isinstance(actor, dict) and actor.get("conceal_companion_stats"):
-                actor["hp_current"] = None
-                actor["hp_max"] = None
-                actor["temp_hp"] = 0
-                actor["ac"] = None
-                actor["initiative_bonus"] = None
-                actor["monster_template_id"] = None
-                actor["stats"] = None
-                actor["skills"] = {}
-                actor["saving_throws"] = {}
+    _sanitize_actor_containers(public, raw_state, mapping=mapping)
 
 from fastapi.responses import JSONResponse
 from models import RollRecord
@@ -294,6 +362,8 @@ def player_payload(value: Any) -> Any:
                         "markers": _build_public_compaction_markers(child),
                     }
                     continue
+                if key in {"combatant_statblocks", "template_summary"}:
+                    continue
                 if key == "world" and field == "state_delta":
                     # 私有增量可能只覆盖一个 NPC；玩家以同一响应中的完整见闻刷新，避免误清其余见闻。
                     continue
@@ -302,10 +372,18 @@ def player_payload(value: Any) -> Any:
                         {name: discovery[name] for name in ("id", "title", "summary")}
                         for entry in child["entries"].values() if (discovery := entry.get("discovery"))
                     ]
+                elif key == "actor" and isinstance(child, dict) and "combatant_id" in child:
+                    projected_actor = project(child, key)
+                    if isinstance(projected_actor, dict):
+                        actor_copy = dict(projected_actor)
+                        _mask_non_ally_actor_dict(actor_copy, raw_actor=child)
+                        public[key] = actor_copy
                 elif (result := project(child, key)) is not omitted:
                     public[key] = result
             if field == "game_state" or ("game_id" in item and "campaign" in item):
                 _sanitize_public_game_state(public, item)
+            elif field == "state_delta":
+                _sanitize_actor_containers(public, item)
             return public
         if isinstance(item, list):
             return [result for child in item if (result := project(child)) is not omitted]

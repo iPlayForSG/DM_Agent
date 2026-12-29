@@ -214,6 +214,116 @@ class CompanionAndModuleTemplateTests(unittest.TestCase):
         self.assertIsNone(pub_comp["ac"])
         self.assertIsNone(pub_comp["monster_template_id"])
         self.assertIsNone(pub_comp["stats"])
+        self.assertEqual(pub_comp["inventory"], [])
+
+    def test_actor_and_monster_inventories_support_tools_and_fog_of_war_projection(self) -> None:
+        from inventory_narration import inventory_annotations
+        from main import action_options_payload
+        from models import PlayerGameSnapshot
+        from player_projection import player_payload
+
+        state = self._build_waterdeep_state()
+
+        # 1. 同行盟友自动继承模板权威装备（如斥候：皮甲、长弓、短剑）并支持追加随身物品
+        ally_res = self.service.recruit_companion(
+            state,
+            name="梅拉·苔风",
+            template_ref="mon-mm25-scout",
+            role="熟悉东郊地势的猎人向导",
+            items=["治疗药水", "8 金币"],
+        )
+        self.assertTrue(ally_res.ok, ally_res.error)
+        ally_id = ally_res.payload["actor_id"]
+        ally_inv_names = [it.name for it in state.scene_actors[ally_id].inventory]
+        self.assertIn("皮甲", ally_inv_names)
+        self.assertIn("长弓", ally_inv_names)
+        self.assertIn("短剑", ally_inv_names)
+        self.assertIn("治疗药水", ally_inv_names)
+        self.assertIn("金币", ally_inv_names)
+
+        # 2. 中立 NPC 与参战敌方怪物同样具备完整后台物品栏（含密匙、药水、默认武器护甲）
+        npc_res = self.service.register_scene_actor(
+            state,
+            name="酒窖守门人",
+            source="酒窖前厅",
+            template_ref="mon-mm25-bandit",
+            items=["酒窖黄铜钥匙", "15 银币"],
+        )
+        self.assertTrue(npc_res.ok, npc_res.error)
+        npc_id = npc_res.payload["actor"]["combatant_id"]
+        self.assertIn("酒窖黄铜钥匙", [it.name for it in state.scene_actors[npc_id].inventory])
+
+        spawn_res = self.service.spawn_monster_from_template(
+            state,
+            monster_ref="mon-mm25-goblin-warrior",
+            quantity=1,
+            custom_name="地精头领",
+            items=["暗门铁钥匙", "治疗药水"],
+        )
+        self.assertTrue(spawn_res.ok, spawn_res.error)
+        gob_id = spawn_res.payload["combatant_ids"][0]
+        gob = state.encounter.combatants[gob_id]
+        self.assertIn("弯刀", [it.name for it in gob.inventory])
+        self.assertIn("暗门铁钥匙", [it.name for it in gob.inventory])
+        # 打到半血以验证 D&D 2024 Bloodied（浴血）定性伤势
+        gob.hp_current = 4
+
+        # 3. 迷雾隐藏校验：玩家双通投影与 action-options 仅暴露同行盟友具体数值与物品，彻底隐去敌对/中立单位具体数值与物品
+        pass1 = player_payload(state.model_dump(mode="json"))
+        snapshot = PlayerGameSnapshot.model_validate(pass1)
+        pass2 = player_payload(snapshot.model_dump(mode="json"))
+
+        pub_ally = pass2["scene_actors"][ally_id]
+        self.assertEqual(pub_ally["hp_max"], 16)
+        self.assertEqual(pub_ally["ac"], 13)
+        self.assertIn("长弓", [it["name"] for it in pub_ally["inventory"]])
+
+        pub_npc = pass2["scene_actors"][npc_id]
+        self.assertIsNone(pub_npc["hp_max"])
+        self.assertIsNone(pub_npc["ac"])
+        self.assertIsNone(pub_npc["stats"])
+        self.assertEqual(pub_npc["inventory"], [])
+        self.assertEqual(pub_npc["health_status"], "完好")
+
+        pub_gob = pass2["encounter"]["combatants"][gob_id]
+        self.assertIsNone(pub_gob["hp_current"])
+        self.assertIsNone(pub_gob["hp_max"])
+        self.assertIsNone(pub_gob["ac"])
+        self.assertEqual(pub_gob["inventory"], [])
+        self.assertEqual(pub_gob["health_band"], "bloodied")
+        self.assertEqual(pub_gob["health_status"], "浴血")
+
+        opts = action_options_payload(state)
+        actor_by_ref = {a["ref"]: a for a in opts["actors"]}
+        self.assertGreater(len(actor_by_ref[ally_id]["items"]), 0)
+        self.assertEqual(actor_by_ref[npc_id]["items"], [])
+        self.assertIsNone(actor_by_ref[npc_id]["hp_max"])
+        self.assertEqual(actor_by_ref[gob_id]["items"], [])
+        self.assertIsNone(actor_by_ref[gob_id]["ac"])
+
+        # 4. 战后搜刮/交接（transfer_from_ref）与叙事物品标记防泄漏校验
+        state.encounter.active = False
+        before_loot = state.model_copy(deep=True)
+        # 给隐藏 NPC 塞入秘密道具绝不能在玩家正文产生 **物品｜...** 剧透标记
+        secret_add = self.service.add_inventory_item(state, character_ref=npc_id, item_name="密信", quantity=1)
+        self.assertTrue(secret_add.ok, secret_add.error)
+        self.assertEqual(inventory_annotations(before_loot, state), [])
+
+        # 主角从地精头领身上搜出暗门铁钥匙：原子扣减地精库存并计入主角背包，生成主角公开拾取标记
+        before_transfer = state.model_copy(deep=True)
+        loot_res = self.service.add_inventory_item(
+            state,
+            character_ref="char-hero",
+            item_name="暗门铁钥匙",
+            quantity=1,
+            transfer_from_ref=gob_id,
+        )
+        self.assertTrue(loot_res.ok, loot_res.error)
+        self.assertNotIn("暗门铁钥匙", [it.name for it in state.encounter.combatants[gob_id].inventory])
+        self.assertIn("暗门铁钥匙", [it.name for it in state.characters["char-hero"].inventory])
+        annots = [marker for _, marker in inventory_annotations(before_transfer, state)]
+        self.assertTrue(any("沐瑞安：暗门铁钥匙 +1" in m for m in annots))
+        self.assertFalse(any("地精头领" in m for m in annots))
 
 
 if __name__ == "__main__":

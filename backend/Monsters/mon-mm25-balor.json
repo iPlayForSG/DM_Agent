@@ -83,5 +83,26 @@
     }
   ],
   "notes": "英文名：Balor\n速度：40尺，飞行80尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\邪魔\\恶魔\\炎魔.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "火舌长鞭",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 14,
+      "damage_expression": "3d6+8",
+      "damage_type": "force",
+      "rules_name": "",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": []
+    }
+  ]
 }

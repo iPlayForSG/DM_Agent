@@ -75,5 +75,26 @@
   "reactions": [],
   "bonus_actions": [],
   "notes": "英文名：Dao\n速度：30尺，掘穴30尺，飞行30尺（悬浮）\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\元素\\巨灵\\土巨灵.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "大地重锤",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 10,
+      "damage_expression": "4d6+6",
+      "damage_type": "bludgeoning",
+      "rules_name": "",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": []
+    }
+  ]
 }

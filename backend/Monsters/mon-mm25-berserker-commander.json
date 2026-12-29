@@ -71,5 +71,50 @@
     }
   ],
   "notes": "英文名：Berserker Commander\n速度：40尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\类人\\狂战士\\狂战将.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "巨斧",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 7,
+      "damage_expression": "1d12+4",
+      "damage_type": "slashing",
+      "rules_name": "Greataxe",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": [
+        "Heavy",
+        "Two-Handed"
+      ]
+    },
+    {
+      "name": "标枪",
+      "quantity": 6,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 7,
+      "damage_expression": "4d6+4",
+      "damage_type": "piercing",
+      "rules_name": "Javelin",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": [
+        "Thrown"
+      ]
+    }
+  ]
 }

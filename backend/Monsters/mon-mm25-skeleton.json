@@ -60,5 +60,52 @@
   "reactions": [],
   "bonus_actions": [],
   "notes": "英文名：Skeleton\n速度：30尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\亡灵\\骷髅\\骷髅.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "短弓",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 5,
+      "damage_expression": "1d6+3",
+      "damage_type": "piercing",
+      "rules_name": "Shortbow",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": [
+        "Ammunition",
+        "Ranged",
+        "Two-Handed"
+      ]
+    },
+    {
+      "name": "短剑",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 5,
+      "damage_expression": "1d6+3",
+      "damage_type": "piercing",
+      "rules_name": "Shortsword",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": [
+        "Finesse",
+        "Light"
+      ]
+    }
+  ]
 }

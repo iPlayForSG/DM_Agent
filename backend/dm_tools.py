@@ -48,17 +48,22 @@ class AppendAdventureLogArgs(BaseModel):
 
 
 class AdjustCurrencyArgs(BaseModel):
-    character_ref: str
+    character_ref: str = Field(description="目标角色、同行盟友或场景 NPC/怪物的名称或 ID。")
     amount: int
     denomination: str = Field(default="gp", description="cp | sp | ep | gp | pp")
     reason: str = Field(default="")
 
 
 class AddInventoryItemArgs(BaseModel):
-    character_ref: str
+    character_ref: str = Field(description="接收物品的正式队员、同行盟友或场景 NPC/怪物的名称或 ID。")
     item_name: str
     quantity: int = Field(default=1, ge=1)
     item_type: str = Field(default="gear")
+    is_equipped: bool = Field(default=False, description="是否处于装备状态。")
+    transfer_from_ref: str = Field(
+        default="",
+        description="可选：当在角色、同行盟友、NPC 或战败敌人之间交接/搜刮该物品时，填写转出方名称或 ID，系统将原子扣减转出方对应库存。",
+    )
     notes: str = Field(default="")
     source: str = Field(default="")
     tags: Optional[List[str]] = None
@@ -172,6 +177,10 @@ class RegisterSceneActorArgs(BaseModel):
     ac: int = Field(default=10, ge=1)
     saving_throws: Optional[Dict[str, int]] = None
     condition_immunities: Optional[List[str]] = None
+    items: Optional[List[Union[Dict[str, Any], str]]] = Field(
+        default=None,
+        description="可选：该 NPC 除模板默认装备外额外携带的物品或钱币列表（如 ['地窖铁钥匙', '治疗药水', '12 金币']；敌对/中立单位背包仅 DM 可见）。",
+    )
 
 
 class CheckSpellSequenceArgs(BaseModel):
@@ -219,6 +228,10 @@ class AddEnemyArgs(BaseModel):
     initiative_bonus: int = Field(default=0)
     side: str = Field(default="enemy")
     auto_roll_initiative: bool = Field(default=True)
+    items: Optional[List[Union[Dict[str, Any], str]]] = Field(
+        default=None,
+        description="可选：该单位携带的额外物品、药水、钥匙或钱币列表（敌对/中立单位背包对玩家隐藏，搜刮时可用 transfer_from_ref 转移）。",
+    )
 
 
 class SaveMonsterTemplateArgs(BaseModel):
@@ -236,6 +249,10 @@ class SaveMonsterTemplateArgs(BaseModel):
     actions: Optional[List[Union[Dict[str, Any], str]]] = None
     reactions: Optional[List[Union[Dict[str, Any], str]]] = None
     bonus_actions: Optional[List[Union[Dict[str, Any], str]]] = None
+    gear: Optional[List[Union[Dict[str, Any], str]]] = Field(
+        default=None,
+        description="可选：该怪物模板默认携带的武器、护甲、消耗品或战利品（如 ['弯刀', '皮甲', '治疗药水']）。",
+    )
 
 
 class SpawnMonsterFromTemplateArgs(BaseModel):
@@ -245,6 +262,10 @@ class SpawnMonsterFromTemplateArgs(BaseModel):
     hp_override: Optional[int] = None
     side: str = Field(default="enemy")
     auto_roll_initiative: bool = Field(default=True)
+    items: Optional[List[Union[Dict[str, Any], str]]] = Field(
+        default=None,
+        description="可选：在模板默认装备之外额外携带的特定战利品、钥匙或钱币。",
+    )
 
 
 class AttackTargetArgs(BaseModel):
@@ -427,7 +448,15 @@ class RecruitCompanionArgs(BaseModel):
     initiative_bonus: Optional[int] = None
     saving_throws: Optional[Dict[str, int]] = None
     condition_immunities: Optional[List[str]] = None
+    items: Optional[List[Union[Dict[str, Any], str]]] = Field(
+        default=None,
+        description="可选：该 NPC 除模板默认装备外额外携带的物品或钱币列表（如 ['地窖铁钥匙', '治疗药水', '12 金币']；敌对/中立单位背包仅 DM 可见）。",
+    )
     combat_controller: Literal["dm", "player"] = Field(default="dm", description="战斗控制权，默认 'dm' 由主持人代管，玩家可在面板随时切换。")
+    items: Optional[List[Union[Dict[str, Any], str]]] = Field(
+        default=None,
+        description="可选：该同行盟友除模板默认装备外额外携带的物品、药水、信物或钱币（公开同行盟友的物品栏会展示在玩家侧边栏）。",
+    )
 
 
 class DismissCompanionArgs(BaseModel):

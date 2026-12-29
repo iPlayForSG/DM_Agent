@@ -554,12 +554,18 @@ function CompanionStatusCard({
   statusReady = true,
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(true);
   const actorRef = companion.ref || companion.combatant_id;
   const concealed = Boolean(companion.conceal_companion_stats);
   const stats = companion.stats || null;
   const traits = concealed ? [] : companion.traits || [];
   const actionEntries = concealed ? [] : companion.action_entries || [];
   const attacks = concealed ? [] : companion.attacks || [];
+  const inventory = concealed
+    ? []
+    : (companion.items?.length ? companion.items : companion.inventory || []).filter(
+        (item) => Number(item?.quantity ?? 1) > 0,
+      );
   const statuses = companion.status_effects || [];
   const defeatState = companion.defeat_state || "active";
   const controller = companion.combat_controller === "player" ? "player" : "dm";
@@ -727,6 +733,36 @@ function CompanionStatusCard({
                 ))}
           </section>
         )}
+
+        {!concealed && (
+          <details
+            className="sheet-section inventory-disclosure"
+            open={inventoryOpen}
+            onToggle={(event) => setInventoryOpen(event.currentTarget.open)}
+          >
+            <summary>
+              <h4>物品栏</h4>
+              <span>{inventory.length} 项</span>
+            </summary>
+            {inventory.length === 0 ? (
+              <p className="empty-text">暂无携带物品。</p>
+            ) : (
+              inventory.map((item, index) => (
+                <div key={`${actorRef}-item-${item.name}-${index}`} className="inventory-row">
+                  <DescriptionTooltip
+                    label={item.name_display || item.name}
+                    description={item.description_display || item.description || item.notes_display || item.notes}
+                    metadata={[item.type_display || localizeEquipmentType(item.type)]}
+                  />
+                  <small>
+                    {formatEquipmentLine(item) || item.type_display || localizeEquipmentType(item.type)}
+                    {item.effect_summary && <span className="item-effect-summary">{item.effect_summary}</span>}
+                  </small>
+                </div>
+              ))
+            )}
+          </details>
+        )}
       </div>
     </details>
   );
@@ -799,8 +835,11 @@ export function CombatantPanel({
                 : "等待先攻确定"}
           </p>
           {combatants.map((combatant, index) => {
+            const hasNumericHp = combatant.hp_max != null && combatant.hp_current != null;
             const hpPct =
-              combatant.hp_max > 0 ? Math.max(0, Math.min(100, (combatant.hp_current / combatant.hp_max) * 100)) : 0;
+              hasNumericHp && combatant.hp_max > 0
+                ? Math.max(0, Math.min(100, (combatant.hp_current / combatant.hp_max) * 100))
+                : 0;
             return (
               <div
                 key={combatant.combatant_id}
@@ -814,15 +853,24 @@ export function CombatantPanel({
                     <span className="combat-order-number">{index + 1}</span>
                     {combatant.name} · {localizeSide(combatant.side)}
                   </span>
-                  {nextActorId === combatant.combatant_id && (
+                  {nextActorId === combatant.combatant_id ? (
                     <span className="combatant-turn-badge" title="下一次对话从该行动者继续">
                       接下来行动
                     </span>
+                  ) : (
+                    !hasNumericHp &&
+                    combatant.health_status && (
+                      <span className={`combatant-health-pill band-${combatant.health_band || "unknown"}`}>
+                        {combatant.health_status}
+                      </span>
+                    )
                   )}
                 </div>
-                <div className="combatant-mini-hp" aria-hidden="true">
-                  <div className="combatant-mini-hp-fill" style={{ width: `${hpPct}%` }} />
-                </div>
+                {hasNumericHp && (
+                  <div className="combatant-mini-hp" aria-hidden="true">
+                    <div className="combatant-mini-hp-fill" style={{ width: `${hpPct}%` }} />
+                  </div>
+                )}
                 <div className="timeline-content">{formatCombatantStateLine(combatant)}</div>
                 <CombatStatusStrip
                   name={combatant.name}

@@ -91,5 +91,26 @@
   ],
   "bonus_actions": [],
   "notes": "英文名：Lich\n速度：30尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\亡灵\\巫妖.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "材料包",
+      "quantity": 1,
+      "is_equipped": false,
+      "type": "gear",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": null,
+      "damage_expression": "",
+      "damage_type": "",
+      "rules_name": "",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": []
+    }
+  ]
 }

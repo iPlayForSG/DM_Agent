@@ -67,5 +67,29 @@
     }
   ],
   "notes": "英文名：Werebear\n速度：30尺，40尺（仅熊形态），攀爬30尺（仅熊形态）\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\怪兽\\兽化人\\熊人.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "手斧",
+      "quantity": 4,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 7,
+      "damage_expression": "3d6+4",
+      "damage_type": "slashing",
+      "rules_name": "Handaxe",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": [
+        "Light",
+        "Thrown"
+      ]
+    }
+  ]
 }

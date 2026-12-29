@@ -93,7 +93,12 @@ def adjust(character, amount, coin):
     from models import InventoryItem
     inventory = [InventoryItem.model_validate(row) for row in join_inventory(other, coins)]
     character.inventory = inventory
+    serialized_inv = [i.model_dump(mode='json') for i in inventory]
+    if hasattr(character, 'character_id'):
+        patch = {'characters': {character.character_id: {'inventory': serialized_inv}}}
+    else:
+        patch = {'encounter': {'combatants': {character.combatant_id: {'inventory': serialized_inv}}}}
     return {'denomination': key, 'coin_name': COINS[key][0], 'amount': amount,
             'change_made': changed, 'before': before, 'after': coins,
             'balance_cp_before': before_value, 'balance_cp_after': after_value,
-            'patch': {'characters': {character.character_id: {'inventory': [i.model_dump(mode='json') for i in inventory]}}}}
+            'patch': patch}

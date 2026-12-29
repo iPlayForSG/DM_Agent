@@ -1222,6 +1222,8 @@ def action_options_payload(state: GameState):
         )
 
     if state.encounter:
+        from actor_gear import qualitative_health_status
+
         for combatant_id in state.encounter.initiative_order:
             combatant = state.encounter.combatants.get(combatant_id)
             if not combatant:
@@ -1232,7 +1234,10 @@ def action_options_payload(state: GameState):
             is_comp = bool(combatant.is_companion or (scene_companion and scene_companion.is_companion))
             comp_role = combatant.companion_role or (scene_companion.companion_role if scene_companion else "")
             concealed = bool(combatant.conceal_companion_stats or (scene_companion and scene_companion.conceal_companion_stats))
+            hide_details = (not is_comp) or concealed
+            h_band, h_label = qualitative_health_status(combatant.hp_current, combatant.hp_max, combatant.defeat_state)
             reaction_used = bool(state.encounter and state.encounter.reactions_used.get(combatant.combatant_id))
+            inv_source = combatant if combatant.inventory else (scene_companion if (scene_companion and scene_companion.inventory) else combatant)
             actors.append(
                 {
                     "ref": combatant.combatant_id,
@@ -1246,29 +1251,32 @@ def action_options_payload(state: GameState):
                     "is_current_actor": bool(current_combatant and current_combatant.combatant_id == combatant.combatant_id),
                     "can_act": combatant.hp_current > 0 and combatant.defeat_state == "active" and not GameLogic.is_incapacitated(combatant),
                     "reaction_available": not reaction_used,
-                    "hp_current": None if concealed else combatant.hp_current,
-                    "hp_max": None if concealed else combatant.hp_max,
-                    "temp_hp": 0 if concealed else combatant.temp_hp,
-                    "ac": None if concealed else combatant.ac,
-                    "initiative_bonus": None if concealed else combatant.initiative_bonus,
-                    "creature_type": "humanoid" if concealed else combatant.creature_type,
-                    "stats": None if concealed else combatant.stats.model_dump(mode="json"),
+                    "hp_current": None if hide_details else combatant.hp_current,
+                    "hp_max": None if hide_details else combatant.hp_max,
+                    "temp_hp": 0 if hide_details else combatant.temp_hp,
+                    "ac": None if hide_details else combatant.ac,
+                    "initiative_bonus": None if hide_details else combatant.initiative_bonus,
+                    "creature_type": ("humanoid" if is_comp else "") if hide_details else combatant.creature_type,
+                    "stats": None if hide_details else combatant.stats.model_dump(mode="json"),
                     "status_effects": list(combatant.status_effects),
                     "defeat_state": combatant.defeat_state,
                     "defeat_state_display": library.localize_game_terms(combatant.defeat_state.title()),
+                    "health_band": h_band,
+                    "health_status": h_label,
                     "initiative": combatant.initiative,
-                    "monster_template_id": None if concealed else combatant.monster_template_id,
+                    "monster_template_id": None if hide_details else combatant.monster_template_id,
                     "challenge_rating": "",
                     "traits": [],
                     "action_entries": [],
-                    "skills": [] if concealed else sorted(combatant.skills.keys()),
-                    "saves": [] if concealed else sorted(combatant.saving_throws.keys()),
+                    "items": [] if hide_details else _build_item_options(inv_source),
+                    "skills": [] if hide_details else sorted(combatant.skills.keys()),
+                    "saves": [] if hide_details else sorted(combatant.saving_throws.keys()),
                     "attacks": [],
                     "features": [],
                 }
             )
 
-            if combatant.monster_template_id and not concealed:
+            if combatant.monster_template_id and not hide_details:
                 monster = _load_monster_template_for_state(state, combatant.monster_template_id)
                 if monster:
                     actors[-1]["challenge_rating"] = monster.challenge_rating
@@ -1280,44 +1288,51 @@ def action_options_payload(state: GameState):
     for actor in actors:
         actor["status_entries"] = combat_status_entries(state, actor["ref"])
     known_refs = {entry["ref"] for entry in actors}
+    from actor_gear import qualitative_health_status as _scene_health_status
+
     for value in state.scene_actors.values():
         if value.combatant_id not in known_refs:
+            is_comp = bool(value.is_companion)
             concealed = bool(value.conceal_companion_stats)
+            hide_details = (not is_comp) or concealed
+            h_band, h_label = _scene_health_status(value.hp_current, value.hp_max, value.defeat_state)
             entry = {
                 "ref": value.combatant_id,
                 "name": value.name,
                 "type": "npc",
                 "side": value.side,
                 "scene_actor": True,
-                "is_companion": bool(value.is_companion),
+                "is_companion": is_comp,
                 "companion_role": value.companion_role,
                 "conceal_companion_stats": concealed,
-                "combat_controller": ("player" if state.is_player_controlled(value.combatant_id) else "dm") if value.is_companion else "dm",
+                "combat_controller": ("player" if state.is_player_controlled(value.combatant_id) else "dm") if is_comp else "dm",
                 "is_current_actor": False,
                 "can_act": value.hp_current > 0 and value.defeat_state == "active" and not GameLogic.is_incapacitated(value),
-                "hp_current": None if concealed else value.hp_current,
-                "hp_max": None if concealed else value.hp_max,
-                "temp_hp": 0 if concealed else value.temp_hp,
-                "ac": None if concealed else value.ac,
-                "initiative_bonus": None if concealed else value.initiative_bonus,
-                "creature_type": "humanoid" if concealed else value.creature_type,
-                "stats": None if concealed else value.stats.model_dump(mode="json"),
+                "hp_current": None if hide_details else value.hp_current,
+                "hp_max": None if hide_details else value.hp_max,
+                "temp_hp": 0 if hide_details else value.temp_hp,
+                "ac": None if hide_details else value.ac,
+                "initiative_bonus": None if hide_details else value.initiative_bonus,
+                "creature_type": ("humanoid" if is_comp else "") if hide_details else value.creature_type,
+                "stats": None if hide_details else value.stats.model_dump(mode="json"),
                 "status_effects": list(value.status_effects),
                 "defeat_state": value.defeat_state,
                 "defeat_state_display": library.localize_game_terms(value.defeat_state.title()),
-                "monster_template_id": None if concealed else value.monster_template_id,
+                "health_band": h_band,
+                "health_status": h_label,
+                "monster_template_id": None if hide_details else value.monster_template_id,
                 "challenge_rating": "",
                 "traits": [],
                 "action_entries": [],
                 "status_entries": combat_status_entries(state, value.combatant_id),
                 "attacks": [],
-                "items": [],
+                "items": [] if hide_details else _build_item_options(value),
                 "features": [],
                 "spells": {"cantrips": [], "prepared": [], "slots": {}, "options": []},
-                "skills": [] if concealed else list(value.skills),
-                "saves": [] if concealed else list(value.saving_throws),
+                "skills": [] if hide_details else list(value.skills),
+                "saves": [] if hide_details else list(value.saving_throws),
             }
-            if value.monster_template_id and not concealed:
+            if value.monster_template_id and not hide_details:
                 monster = _load_monster_template_for_state(state, value.monster_template_id)
                 if monster:
                     entry["challenge_rating"] = monster.challenge_rating

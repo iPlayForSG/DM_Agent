@@ -476,12 +476,13 @@ class RuleCatalog:
             return dexterity_mod
         return strength_mod
 
-    def enrich_inventory_item(self, character: Character, item: InventoryItem, *, strict: bool = False) -> InventoryItem:
+    def enrich_inventory_item(self, character: Any, item: InventoryItem, *, strict: bool = False) -> InventoryItem:
         enriched, definition = enrich_effect_fields(item, library=self.library, strict=strict)
         if enriched.type == "weapon" and definition.get("damage_die"):
-            enriched.damage_expression = self._format_damage_expression(
-                definition["damage_die"], self._weapon_ability_modifier(character, definition),
-            )
+            if isinstance(character, Character) or not item.damage_expression:
+                enriched.damage_expression = self._format_damage_expression(
+                    definition["damage_die"], self._weapon_ability_modifier(character, definition),
+                )
         # 拾取和读取不自动装备护甲，不改变金币、数量、属性或当前动作。
         return enriched
 

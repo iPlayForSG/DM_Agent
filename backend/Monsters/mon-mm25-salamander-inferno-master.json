@@ -74,5 +74,26 @@
     }
   ],
   "notes": "英文名：Salamander Inferno Master\n速度：40尺，攀爬40尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\元素\\火蜥蜴\\火蜥蜴炎狱之主.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "烈焰三叉戟",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 12,
+      "damage_expression": "2d8+7",
+      "damage_type": "piercing",
+      "rules_name": "",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": []
+    }
+  ]
 }

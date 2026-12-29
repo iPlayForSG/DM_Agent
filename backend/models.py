@@ -384,6 +384,7 @@ class MonsterTemplate(BaseModel):
     actions: List[MonsterTextEntry] = Field(default_factory=list)
     reactions: List[MonsterTextEntry] = Field(default_factory=list)
     bonus_actions: List[MonsterTextEntry] = Field(default_factory=list)
+    gear: List[InventoryItem] = Field(default_factory=list)
     notes: str = ""
     source: str = "ai-authored"
 
@@ -398,6 +399,12 @@ class MonsterTemplate(BaseModel):
             data["creature_type"] = data["type"]
         if "hp" in data and "hp_max" not in data:
             data["hp_max"] = data["hp"]
+        if "gear" in data and isinstance(data["gear"], list):
+            raw_gear = data["gear"]
+            if any(not isinstance(g, InventoryItem) for g in raw_gear):
+                from actor_gear import normalize_inventory_list
+
+                data["gear"] = normalize_inventory_list(raw_gear, actions=data.get("actions"))
         data["monster_id"] = data.get("monster_id") or stable_id("mon", data.get("name", "monster"))
         return data
 
@@ -649,6 +656,7 @@ class Combatant(BaseModel):
     stats: Stats = Field(default_factory=Stats)
     skills: Dict[str, int] = Field(default_factory=dict)
     saving_throws: Dict[str, int] = Field(default_factory=dict)
+    inventory: List[InventoryItem] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -657,6 +665,12 @@ class Combatant(BaseModel):
             return value
 
         data = dict(value)
+        if "inventory" in data and isinstance(data["inventory"], list):
+            raw_inv = data["inventory"]
+            if any(not isinstance(i, InventoryItem) for i in raw_inv):
+                from actor_gear import normalize_inventory_list
+
+                data["inventory"] = normalize_inventory_list(raw_inv)
         identifier_seed = (
             data.get("linked_character_id")
             or data.get("monster_template_id")
@@ -948,11 +962,81 @@ class PlayerCompactionSnapshot(BaseModel):
     markers: List[PublicCompactionMarker] = Field(default_factory=list)
 
 
+class PlayerCombatantSnapshot(BaseModel):
+    """面向玩家的场景人物与参战单位投影模型：同行盟友保留完整数值与物品栏，敌对/中立单位隐去具体数值与背包并仅提供定性伤势。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    combatant_id: str = ""
+    name: str
+    side: str = "enemy"
+    creature_type: str = ""
+    condition_immunities: List[str] = Field(default_factory=list)
+    source: str = ""
+    linked_character_id: Optional[str] = None
+    monster_template_id: Optional[str] = None
+    is_companion: bool = False
+    companion_role: str = ""
+    conceal_companion_stats: bool = False
+    hp_current: Optional[int] = None
+    hp_max: Optional[int] = None
+    temp_hp: int = 0
+    temp_hp_source: str = ""
+    hit_die_size: Optional[int] = 8
+    hit_dice_remaining: Optional[int] = None
+    exhaustion_level: int = Field(default=0, ge=0, le=6)
+    death_save_successes: int = Field(default=0, ge=0, le=3)
+    death_save_failures: int = Field(default=0, ge=0, le=3)
+    is_stable: bool = False
+    ac: Optional[int] = None
+    initiative_bonus: Optional[int] = None
+    initiative: Optional[int] = None
+    status_effects: List[str] = Field(default_factory=list)
+    hiding: Optional[HidingState] = None
+    surprised_at_start: bool = False
+    surprise_reason: str = ""
+    initiative_roll_mode: str = "normal"
+    defeat_state: str = "active"
+    health_band: str = ""
+    health_status: str = ""
+    stats: Optional[Stats] = None
+    skills: Dict[str, int] = Field(default_factory=dict)
+    saving_throws: Dict[str, int] = Field(default_factory=dict)
+    inventory: List[InventoryItem] = Field(default_factory=list)
+
+
+class PlayerEncounterSnapshot(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    encounter_id: str = ""
+    active: bool = True
+    round_number: int = 1
+    current_combatant_id: Optional[str] = None
+    turn_order_started: bool = False
+    turn_action_key: str = ""
+    turn_action_used: bool = False
+    turn_action_tool: str = ""
+    turn_attacks_used: int = 0
+    turn_attacks_max: int = 0
+    turn_bonus_action_key: str = ""
+    turn_bonus_action_used: bool = False
+    turn_bonus_action_tool: str = ""
+    turn_reaction_key: str = ""
+    turn_reaction_used: bool = False
+    turn_reaction_tool: str = ""
+    reactions_used: Dict[str, bool] = Field(default_factory=dict)
+    auto_death_save_rounds: Dict[str, int] = Field(default_factory=dict)
+    initiative_order: List[str] = Field(default_factory=list)
+    combatants: Dict[str, PlayerCombatantSnapshot] = Field(default_factory=dict)
+
+
 class PlayerCampaignFlowSnapshot(CampaignFlowState):
     compaction: PlayerCompactionSnapshot = Field(default_factory=PlayerCompactionSnapshot)
 
 
 class PlayerGameSnapshot(GameSnapshotFields):
+    scene_actors: Dict[str, PlayerCombatantSnapshot] = Field(default_factory=dict)
+    encounter: Optional[PlayerEncounterSnapshot] = None
     campaign: PlayerCampaignFlowSnapshot = Field(default_factory=PlayerCampaignFlowSnapshot)
     known_world: list[Discovery] = Field(default_factory=list)
     in_flight_turn: Optional[InFlightTurnSnapshot] = None

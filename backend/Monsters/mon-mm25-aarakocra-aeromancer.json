@@ -65,5 +65,26 @@
   ],
   "bonus_actions": [],
   "notes": "英文名：Aarakocra Aeromancer\n速度：20尺，飞行50尺\n来源文件：Documents\\DND5e 2024\\核心规则\\怪物图鉴2025\\元素\\鸟羽人\\鸟羽人风舞术士.md\n由本地 DND5e 2024 怪物图鉴条目抽取生成。",
-  "source": "MM25"
+  "source": "MM25",
+  "gear": [
+    {
+      "name": "风之法杖",
+      "quantity": 1,
+      "is_equipped": true,
+      "type": "weapon",
+      "notes": "",
+      "source": "",
+      "tags": [],
+      "attack_bonus": 5,
+      "damage_expression": "1d8+3",
+      "damage_type": "bludgeoning",
+      "rules_name": "",
+      "healing_expression": "",
+      "effect_description": "",
+      "spell_name": "",
+      "spell_level": null,
+      "armor_class_bonus": 0,
+      "properties": []
+    }
+  ]
 }

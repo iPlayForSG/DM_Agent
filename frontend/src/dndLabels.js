@@ -908,8 +908,17 @@ export const formatMonsterSummary = (monster) =>
   `${localizeCreatureType(monster.creature_type)} · 挑战等级 ${monster.challenge_rating}`;
 export const formatMonsterPreviewLine = (monster) =>
   `${localizeCreatureType(monster.creature_type)} · 挑战等级 ${monster.challenge_rating} · 护甲 ${monster.ac} · 生命 ${monster.hp_max}`;
-export const formatCombatantStateLine = (combatant) =>
-  `生命 ${combatant.hp_current}/${combatant.hp_max} · 护甲 ${combatant.ac} · 先攻 ${combatant.initiative ?? "?"}`;
+export const formatCombatantStateLine = (combatant) => {
+  if (combatant?.hp_max == null || combatant?.hp_current == null) {
+    const statusText =
+      combatant?.health_status ||
+      (combatant?.defeat_state && combatant.defeat_state !== "active"
+        ? localizeDefeatState(combatant.defeat_state)
+        : "状态未明");
+    return `态势 ${statusText} · 先攻 ${combatant?.initiative ?? "?"}`;
+  }
+  return `生命 ${combatant.hp_current}/${combatant.hp_max} · 护甲 ${combatant.ac ?? "?"} · 先攻 ${combatant.initiative ?? "?"}`;
+};
 export const formatHpBarLabel = (current, max) => `${current}/${max} 生命`;
 export const formatSigned = (value) => `${Number(value || 0) >= 0 ? "+" : ""}${Number(value || 0)}`;
 export const formatAbilityModifier = (score) => formatSigned(Math.floor((Number(score || 10) - 10) / 2));
