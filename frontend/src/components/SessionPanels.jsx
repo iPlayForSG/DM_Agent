@@ -276,6 +276,11 @@ export function CampaignChroniclePanel({
   const compaction = campaign?.compaction || null;
   const activeRecap = compaction?.active_recap || null;
   const chapterArchives = compaction?.chapter_archives || [];
+  const contextTokens = Number(compaction?.context_tokens || 0);
+  const contextWindowTokens = Number(compaction?.context_window_tokens || 200000);
+  const autoCompactLimitTokens = Number(compaction?.auto_compact_token_limit || 160000);
+  const contextUsagePercent = Number(compaction?.context_usage_percent || 0);
+  const formatCompactK = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, "")}k` : String(n));
   const archivedChapterNumbers = new Set(chapterArchives.map((arc) => Number(arc?.chapter_number)));
   const unarchivedChapters = completedChapters.filter(
     (ch) => !archivedChapterNumbers.has(Number(ch?.chapter_number)),
@@ -342,9 +347,25 @@ export function CampaignChroniclePanel({
               </button>
             )}
           </div>
+          {contextTokens > 0 && (
+            <div className="chronicle-context-meter" title="单步活跃上下文窗口实时占用；达到自动压缩阈值或完结大章时才触发压缩，期间保持 100% 完整原文追加">
+              <div className="chronicle-context-meter-row">
+                <span>
+                  上下文窗口：<strong>{formatCompactK(contextTokens)}</strong> / {formatCompactK(contextWindowTokens)} Tokens（{contextUsagePercent.toFixed(1)}%）
+                </span>
+                <span>达 {formatCompactK(autoCompactLimitTokens)} 自动压缩</span>
+              </div>
+              <div className="chronicle-context-meter-track" aria-hidden="true">
+                <div
+                  className="chronicle-context-meter-fill"
+                  style={{ width: `${Math.min(100, Math.max(2, contextUsagePercent))}%` }}
+                />
+              </div>
+            </div>
+          )}
           <p className="chronicle-recap-body">
             {activeRecap?.public_recap ||
-              "长流程对话滑出近期窗口后会自动滚动压缩；也可随时点击“整编记忆”立即生成当前章节提要。"}
+              "当前章节对话保持完整原文追加；当上下文窗口达到自动压缩水位或完结大章时自动整编，也可随时点击“整编记忆”手动压缩。"}
           </p>
           {compactNotice && (
             <div className="chronicle-compact-notice" role="status">

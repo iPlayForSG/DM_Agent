@@ -552,6 +552,10 @@ class CampaignCompactionState(BaseModel):
 
     window_number: int = 0
     chapter_start_visible_index: int = 0
+    last_context_tokens: int = 0
+    last_context_turn: int = 0
+    context_window_tokens: int = 200000
+    auto_compact_token_limit: int = 160000
     active_handoff: Optional[RollingHandoffCheckpoint] = None
     handoff_history: List[RollingHandoffCheckpoint] = Field(default_factory=list)
     chapter_archives: List[ArchivedChapterMemory] = Field(default_factory=list)
@@ -935,6 +939,10 @@ class PlayerCompactionSnapshot(BaseModel):
 
     window_number: int = 0
     chapter_start_visible_index: int = 0
+    context_tokens: int = 0
+    context_window_tokens: int = 200000
+    auto_compact_token_limit: int = 160000
+    context_usage_percent: float = 0.0
     active_recap: Optional[PublicRecapSnapshot] = None
     chapter_archives: List[PublicChapterArchiveSnapshot] = Field(default_factory=list)
     markers: List[PublicCompactionMarker] = Field(default_factory=list)

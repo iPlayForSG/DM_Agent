@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 _SESSION_POOL_LOCK = threading.Lock()
 _WARM_SESSIONS: dict[str, List["_WarmAntigravitySession"]] = {}
 _MAX_WARM_SESSIONS_PER_KEY = 2
-_MAX_REUSED_TURNS_PER_SESSION = 8
-_MAX_CROSS_TURN_STEPS_PER_SESSION = 28
+_MAX_REUSED_TURNS_PER_SESSION = 40
+_MAX_CROSS_TURN_STEPS_PER_SESSION = 120
 _MAX_INTRA_TURN_STEPS_PER_SESSION = 64
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")

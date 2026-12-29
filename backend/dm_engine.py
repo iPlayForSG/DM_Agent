@@ -29,11 +29,12 @@ from agent_tools import AgentToolExecution, AgentToolService, merge_patch
 from chronicle import compile_campaign_chronicle, compute_anchored_history_start, format_recalled_chapter_archives
 from combat_flow import after_tool as update_combat_flow, guidance as combat_guidance, handoff_ready, initial_flow, narrative_scope
 from context_compact import (
-    RECENT_VERBATIM_BUDGET_CHARS,
     CompactionQueue,
     apply_compaction_candidate,
+    effective_context_tokens,
     generate_compaction_candidate,
     render_anchored_recent_history,
+    resolve_context_window_policy,
 )
 from d20_bonuses import decision_context, graph_decision, replay_pending_rolls
 from dm_tools import BATCH_SAFE_TOOLS, PRE_CHECK_PREP_TOOLS, SIMULTANEOUS_CHECK_TOOLS, TOOL_SPECS, ToolCatalog
@@ -316,12 +317,17 @@ class DMEngine:
             model=bg_model,
             force_rolling=True,
             force_chapter=force_chapter,
+            provider=self.model_provider,
+            model_name=self.model_name,
         )
         if candidate is None:
             return None
         applied = apply_compaction_candidate(state, candidate)
         if applied is None:
             return None
+        policy = resolve_context_window_policy(self.model_provider, self.model_name)
+        state.campaign.compaction.context_window_tokens = policy.context_window_tokens
+        state.campaign.compaction.auto_compact_token_limit = policy.auto_compact_token_limit
         raw_usage = applied.get("token_usage")
         if isinstance(raw_usage, dict) and raw_usage:
             delta_usage = TokenUsageSummary.model_validate(raw_usage)
@@ -672,9 +678,7 @@ class DMEngine:
         allowed = self._allowed_tools_for_state(state)
         logic = GameLogic(state)
         state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
-        recent_history, anchored_cutoff = render_anchored_recent_history(
-            state, max_chars=RECENT_VERBATIM_BUDGET_CHARS
-        )
+        recent_history, anchored_cutoff = render_anchored_recent_history(state)
         chronicle = compile_campaign_chronicle(
             state,
             max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
@@ -727,13 +731,15 @@ class DMEngine:
             for m in (base_state.chat_history or [])
             if m.kind != "tool_result"
         ]
-        # 仅依据真实可见对话链计算前缀指纹，检测玩家回档/重写；后台滚动检查点不应打断已承载完整原对话的跨回合热会话。
-        curr_sig = hashlib.sha256(
+        # 仅在发生真实上下文窗口水位压缩、大章归档、手动整编或玩家回档重写时才轮换云端 ACP 会话，确保云端会话在压缩后真正释放已折叠的旧上下文。
+        comp_win = int(state.campaign.compaction.window_number or 0)
+        curr_sig = f"w{comp_win}:" + hashlib.sha256(
             json.dumps(visible, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).hexdigest()[:16]
         has_prev_pair = len(visible) >= 2 and visible[-2][0] == "user" and visible[-1][0] == "assistant"
         prev_sig = (
-            hashlib.sha256(
+            f"w{comp_win}:"
+            + hashlib.sha256(
                 json.dumps(visible[:-2], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ).hexdigest()[:16]
             if has_prev_pair
@@ -743,7 +749,7 @@ class DMEngine:
         allowed = self._allowed_tools_for_state(state)
         logic = GameLogic(state)
         state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
-        _, anchored_cutoff = render_anchored_recent_history(state, max_chars=RECENT_VERBATIM_BUDGET_CHARS)
+        _, anchored_cutoff = render_anchored_recent_history(state)
         chronicle = compile_campaign_chronicle(
             state,
             max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
@@ -2241,6 +2247,17 @@ class DMEngine:
         final_state.token_usage = cumulative_usage
         if turn_usage.llm_calls > 0:
             final_state.last_turn_token_usage = turn_usage
+
+        if status == "completed":
+            ctx_policy = resolve_context_window_policy(self.model_provider, self.model_name)
+            comp_obj = final_state.campaign.compaction
+            comp_obj.context_window_tokens = ctx_policy.context_window_tokens
+            comp_obj.auto_compact_token_limit = ctx_policy.auto_compact_token_limit
+            if usage_capture is not None and usage_capture.last_call_context_tokens > 0:
+                comp_obj.last_context_tokens = int(usage_capture.last_call_context_tokens)
+            else:
+                comp_obj.last_context_tokens = effective_context_tokens(final_state)
+            comp_obj.last_context_turn = int(final_state.turn_number or 0)
 
         if status in {"completed", "rules_feedback"} and final_state.chat_history and final_state.chat_history[-1].role == "assistant":
             if status == "completed":

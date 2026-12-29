@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from context_compact import (
     DM_SUMMARY_PREFIX,
+    compute_active_verbatim_cutoff,
     compute_budgeted_history_cutoff,
     recall_relevant_chapter_archives,
     reconcile_compaction_for_state,
@@ -126,7 +127,7 @@ def compile_campaign_chronicle(
         max(0, min(len(visible), int(anchored_cutoff)))
         if anchored_cutoff is not None
         else (
-            compute_budgeted_history_cutoff(visible)
+            compute_active_verbatim_cutoff(state, visible)
             if recent_chat_window == 12
             else max(0, len(visible) - max(0, int(recent_chat_window or 0)))
         )

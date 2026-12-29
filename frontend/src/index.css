@@ -7080,3 +7080,41 @@ button[class^="btn-"] {
   color: var(--accent-brass-strong);
   font-weight: 600;
 }
+
+.chronicle-context-meter {
+  margin: 6px 0 8px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--border-soft);
+}
+
+.chronicle-context-meter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--utility-font);
+  font-size: 0.73rem;
+  color: var(--ink-muted);
+  margin-bottom: 5px;
+}
+
+.chronicle-context-meter-row strong {
+  color: var(--ink-strong);
+}
+
+.chronicle-context-meter-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(138, 110, 75, 0.16);
+  overflow: hidden;
+}
+
+.chronicle-context-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-sage, #5a7d5a), var(--accent-brass, #b0843f));
+  transition: width 0.25s ease;
+}

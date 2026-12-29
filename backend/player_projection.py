@@ -1,6 +1,6 @@
 """将内部权威记录投影为玩家响应；不改变用于存档和 DM 推理的原始状态。"""
 
-from typing import Any
+from typing import Any, Optional
 import re
 
 _INTERNAL_ID_RE = re.compile(r"^(?:npc|cmb|char|enc|evi|srch|sec|clk|mon)-[0-9a-f]{6,}$", re.IGNORECASE)
@@ -152,6 +152,28 @@ def _build_public_compaction_markers(raw_comp: dict, raw_chat_history: Any = Non
     return [by_pos[k] for k in sorted(by_pos)]
 
 
+def _compute_public_context_window_stats(raw_comp: dict, raw_state: Optional[dict] = None) -> dict:
+    """计算面向前端展示的 Coding-Agent 风格上下文窗口实时占用（单步上下文 Tokens / 窗口上限 / 自动压缩水位线）。"""
+    win_tokens = max(16_000, int(raw_comp.get("context_window_tokens") or 200_000))
+    limit_tokens = max(8_000, int(raw_comp.get("auto_compact_token_limit") or int(win_tokens * 0.8)))
+    ctx_tokens = int(raw_comp.get("context_tokens") or raw_comp.get("last_context_tokens") or 0)
+    if ctx_tokens <= 0 and isinstance(raw_state, dict):
+        try:
+            from context_compact import effective_context_tokens
+            from models import GameState
+
+            ctx_tokens = effective_context_tokens(GameState.model_validate(raw_state))
+        except Exception:
+            ctx_tokens = 0
+    pct = round(min(100.0, max(0.0, ctx_tokens * 100.0 / win_tokens)), 1) if win_tokens > 0 else 0.0
+    return {
+        "context_tokens": max(0, ctx_tokens),
+        "context_window_tokens": win_tokens,
+        "auto_compact_token_limit": limit_tokens,
+        "context_usage_percent": pct,
+    }
+
+
 def _sanitize_public_game_state(public: dict, raw_state: dict) -> None:
     raw_campaign = raw_state.get("campaign")
     pub_campaign = public.get("campaign")
@@ -162,6 +184,7 @@ def _sanitize_public_game_state(public: dict, raw_state: dict) -> None:
             pub_comp["markers"] = _build_public_compaction_markers(
                 raw_comp, raw_state.get("chat_history")
             )
+            pub_comp.update(_compute_public_context_window_stats(raw_comp, raw_state))
 
     mapping = _build_state_display_map(raw_state)
     for ev in public.get("evidence_records") or []:
@@ -250,9 +273,11 @@ def player_payload(value: Any) -> Any:
                         for arc in (child.get("chapter_archives") or [])
                         if isinstance(arc, dict) and str(arc.get("public_summary") or arc.get("chapter_title") or "").strip()
                     ]
+                    ctx_stats = _compute_public_context_window_stats(child)
                     public["compaction"] = {
                         "window_number": int(child.get("window_number") or 0),
                         "chapter_start_visible_index": int(child.get("chapter_start_visible_index") or 0),
+                        **ctx_stats,
                         "active_recap": (
                             {
                                 "window_number": int(active_hd.get("window_number") or 0),

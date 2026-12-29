@@ -454,6 +454,8 @@ class TokenUsageCapture:
     def __init__(self, initial: Optional[TokenUsageSummary] = None) -> None:
         self.initial = finalize_usage_summary(initial or TokenUsageSummary())
         self.delta = TokenUsageSummary()
+        self.last_call_context_tokens: int = 0
+        self.peak_call_context_tokens: int = 0
 
     @property
     def summary(self) -> TokenUsageSummary:
@@ -461,6 +463,11 @@ class TokenUsageCapture:
 
     def record(self, call_usage: TokenUsageSummary, *, stage: str = "dm_model") -> TokenUsageSummary:
         self.delta = merge_token_usage(self.delta, call_usage)
+        if stage == "dm_model":
+            call_ctx = int(call_usage.input_tokens or 0) + int(call_usage.output_tokens or 0)
+            if call_ctx > 0:
+                self.last_call_context_tokens = call_ctx
+                self.peak_call_context_tokens = max(self.peak_call_context_tokens, call_ctx)
         turn_total = self.summary
         emit_turn_stream_event(
             "llm.usage",

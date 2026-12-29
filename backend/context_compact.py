@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import os
 import re
 from threading import Lock
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -30,24 +31,83 @@ from models import (
     RollingHandoffCheckpoint,
     random_id,
 )
-from token_usage import capture_token_usage, record_model_usage
+from token_usage import capture_token_usage, estimate_text_tokens, record_model_usage
 
 logger = logging.getLogger(__name__)
 
-# 近期原文倒序保留预算（按完整消息对齐，绝不半句腰斩）
-MIN_RECENT_MESSAGES = 4          # 至少保留最近 2 个完整问答回合
-MAX_RECENT_MESSAGES = 12         # 最多保留最近 6 个完整问答回合
-BLOCK_STEP_MESSAGES = 6          # 块锚定步长（3 个问答回合），保护跨回合 KV Cache 前缀稳定
+# Coding-Agent 风格上下文窗口预算与压缩后尾部保留参数
+MIN_RECENT_MESSAGES = 4                   # 压缩后至少保留最近 2 个完整问答回合原文
+MIN_COMPACTABLE_MESSAGES = 4              # 至少有 2 个完整回合可折叠时才执行自动滚动压缩
+MAX_POST_COMPACT_RETAIN_MESSAGES = 24     # 压缩后最多保留最近 12 个完整回合原文
+DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000   # 默认有效高注意力上下文窗口（200k）
+DEFAULT_AUTO_COMPACT_TOKEN_LIMIT = 160_000  # 默认达 80%（160k Tokens）自动触发滚动压缩
+DEFAULT_POST_COMPACT_RETAIN_TOKENS = 20_000 # 参照 Codex COMPACT_USER_MESSAGE_MAX_TOKENS=20_000，压缩后保留约 20k Tokens 近期原文
+ACTIVE_VERBATIM_SAFETY_CEILING_CHARS = 180_000  # 单轮原文硬安全阀（约 150k Tokens），常规状态下不做短窗截断
+
+# 兼容显式按字符预算裁剪的辅助调用（如 _prepare_context 单元测试）
+MAX_RECENT_MESSAGES = 12
+BLOCK_STEP_MESSAGES = 6
 RECENT_VERBATIM_BUDGET_CHARS = 18000
 HARD_RECENT_CEILING_CHARS = 18000
-SINGLE_MESSAGE_SAFE_CAP_CHARS = 8500
+SINGLE_MESSAGE_SAFE_CAP_CHARS = 24000
 
-# 触发阈值
-ROLLING_COMPACT_MIN_MESSAGES = 12      # 章内滑出近期窗口满 12 条消息（6 轮）触发滚动压缩
-ROLLING_COMPACT_MIN_CHARS = 15000      # 或滑出原文满 8 条消息（4 轮）且累计达 15000 字触发滚动压缩
-ROLLING_COMPACT_FLOOR_MESSAGES = 8     # 字数触发的最少消息条数下限，防止长文每 1~2 轮高频重压缩冲刷 KV Cache
-AUTO_ARCHIVE_SPAN_MESSAGES = 48        # 无显式完结章节的超长跑团满 48 条可见消息（24 轮）允许在里程碑处阶段归档
-MAX_HANDOFF_HISTORY = 12               # 保留最近 12 代滚动检查点供玩家回档秒级回退及对话流分隔标记展示
+AUTO_ARCHIVE_SPAN_MESSAGES = 48           # 无显式章节的超长自由跑团在临近窗口阈值且逢里程碑时允许阶段归档
+MAX_HANDOFF_HISTORY = 12                  # 保留最近 12 代滚动检查点供玩家回档秒级回退及对话流分隔标记展示
+
+
+@dataclass(frozen=True)
+class ContextWindowPolicy:
+    """按 Coding Agent 标准为不同模型家族解析上下文窗口与自动压缩水位线（~80%）。"""
+
+    context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
+    auto_compact_token_limit: int = DEFAULT_AUTO_COMPACT_TOKEN_LIMIT
+    retain_recent_tokens: int = DEFAULT_POST_COMPACT_RETAIN_TOKENS
+
+
+def resolve_context_window_policy(provider: str = "", model_name: str = "") -> ContextWindowPolicy:
+    prov = str(provider or "").strip().lower()
+    model = str(model_name or "").strip().lower()
+
+    if "32k" in model:
+        win, lim, retain = 32_768, 26_000, 5_000
+    elif "64k" in model:
+        win, lim, retain = 65_536, 52_000, 8_000
+    elif prov == "codex-cli" or any(k in model for k in ("gpt-5", "o3", "o4", "codex")):
+        # OpenAI Codex (272k context window, ~200k auto-compact sweet spot)
+        win, lim, retain = 272_000, 200_000, 24_000
+    elif prov in {"antigravity-cli", "gemini-cli", "claude-code"} or any(
+        k in model for k in ("gemini", "claude", "glm-4", "qwen-max", "minimax")
+    ):
+        # Gemini 200k 高速标准计费/注意力档 & Claude 200k 窗口：80% = 160k 自动压缩
+        win, lim, retain = 200_000, 160_000, 20_000
+    elif prov or model:
+        # DeepSeek / GPT-4o / 通用 128k OpenAI 兼容模型：80% = 102.4k 自动压缩
+        win, lim, retain = 128_000, 102_400, 16_000
+    else:
+        win, lim, retain = DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_AUTO_COMPACT_TOKEN_LIMIT, DEFAULT_POST_COMPACT_RETAIN_TOKENS
+
+    try:
+        env_win = int(os.getenv("DM_CONTEXT_WINDOW_TOKENS", "0") or 0)
+    except ValueError:
+        env_win = 0
+    try:
+        env_lim = int(os.getenv("DM_AUTO_COMPACT_TOKEN_LIMIT", "0") or 0)
+    except ValueError:
+        env_lim = 0
+
+    if env_win >= 16_000:
+        win = env_win
+        if env_lim <= 0:
+            lim = int(win * 0.8)
+    if env_lim >= 8_000:
+        lim = min(win, env_lim) if env_win >= 16_000 else env_lim
+        win = max(win, lim)
+    retain = min(retain, max(3_000, lim // 6))
+    return ContextWindowPolicy(
+        context_window_tokens=win,
+        auto_compact_token_limit=lim,
+        retain_recent_tokens=retain,
+    )
 
 DM_SUMMARY_PREFIX = (
     "【上一棒 DM 上下文检查点交接（CONTEXT CHECKPOINT HANDOFF）】"
@@ -158,27 +218,169 @@ def compute_budgeted_history_cutoff(
     return max(0, min(total - 1, anchored))
 
 
+def active_verbatim_start_index(
+    state: GameState,
+    visible: Optional[Sequence[Tuple[str, str]]] = None,
+) -> int:
+    """返回当前活跃上下文窗口的完整原文起点（上次压缩检查点或当前章起点）；未达窗口阈值前保持 100% 原文单调追加。"""
+    vis = list(visible) if visible is not None else visible_dialogue_messages(state)
+    total = len(vis)
+    comp = state.campaign.compaction
+    start = max(
+        0,
+        int(comp.chapter_start_visible_index or 0),
+        int(comp.active_handoff.covered_visible_count or 0) if comp.active_handoff else 0,
+    )
+    return min(total, start)
+
+
+def compute_active_verbatim_cutoff(
+    state: GameState,
+    visible: Optional[Sequence[Tuple[str, str]]] = None,
+    *,
+    safety_char_ceiling: int = ACTIVE_VERBATIM_SAFETY_CEILING_CHARS,
+) -> int:
+    """常规情况下返回 `active_verbatim_start_index`（零滑窗、100% 原文追加以最大化 KV Cache）；
+    仅当单章未压缩原文异常超过安全上限（默认 180,000 字）时才按整轮对齐推进起点。
+    """
+    vis = list(visible) if visible is not None else visible_dialogue_messages(state)
+    total = len(vis)
+    start = active_verbatim_start_index(state, vis)
+    if total - start <= MIN_RECENT_MESSAGES:
+        return start
+    ceiling = max(8_000, int(safety_char_ceiling or ACTIVE_VERBATIM_SAFETY_CEILING_CHARS))
+    leading_offset = 1 if (total > 1 and vis[0][0] == "assistant" and vis[1][0] == "user") else 0
+
+    def _chars_from(idx: int) -> int:
+        return sum(len(text) + 12 for _, text in vis[idx:])
+
+    cutoff = start
+    while (total - cutoff) > MIN_RECENT_MESSAGES and _chars_from(cutoff) > ceiling:
+        if cutoff == 0 and leading_offset == 1:
+            cutoff = 1
+        elif (cutoff - leading_offset) % 2 == 1:
+            cutoff += 1
+        else:
+            cutoff += 2
+    return min(total, cutoff)
+
+
+def compute_post_compact_retain_cutoff(
+    visible: Sequence[Tuple[str, str]],
+    *,
+    min_start: int = 0,
+    retain_tokens: int = DEFAULT_POST_COMPACT_RETAIN_TOKENS,
+    min_keep_messages: int = MIN_RECENT_MESSAGES,
+    max_keep_messages: int = MAX_POST_COMPACT_RETAIN_MESSAGES,
+) -> int:
+    """参照 Codex `compact.rs`：当触发上下文窗口压缩时，从最新对话向后倒推保留约 `retain_tokens`（默认 20k Tokens）
+    的完整近期回合原文，将更早部分折叠进检查点，使窗口水位立即回落且近期剧情衔接毫无断层。
+    """
+    total = len(visible)
+    floor_keep = max(2, int(min_keep_messages or MIN_RECENT_MESSAGES))
+    cap_keep = max(floor_keep, int(max_keep_messages or MAX_POST_COMPACT_RETAIN_MESSAGES))
+    if total <= floor_keep:
+        return max(0, min(total, int(min_start or 0)))
+
+    leading_offset = 1 if (total > 1 and visible[0][0] == "assistant" and visible[1][0] == "user") else 0
+    budget_tok = max(1_500, int(retain_tokens or DEFAULT_POST_COMPACT_RETAIN_TOKENS))
+
+    idx = total
+    kept_msgs = 0
+    used_tokens = 0
+    while idx > min_start and kept_msgs < cap_keep:
+        msg_tok = estimate_text_tokens(visible[idx - 1][1]) + 10
+        if kept_msgs >= floor_keep and (used_tokens + msg_tok) > budget_tok:
+            break
+        used_tokens += msg_tok
+        kept_msgs += 1
+        idx -= 1
+
+    # 对齐到 USER 消息回合起点，绝不把单个问答对劈成两半
+    if idx > min_start and idx < total and visible[idx][0] == "assistant":
+        if idx + 1 <= total - floor_keep and visible[idx + 1][0] == "user":
+            idx += 1
+        elif idx - 1 >= min_start and visible[idx - 1][0] == "user":
+            idx -= 1
+    elif idx > 0 and (idx - leading_offset) % 2 == 1 and idx - 1 >= min_start and visible[idx - 1][0] == "user":
+        idx -= 1
+
+    return max(int(min_start or 0), min(total - floor_keep, idx))
+
+
+def estimate_active_context_tokens(state: GameState) -> int:
+    """估算当前单步模型请求的实际上下文窗口占用（系统规约 + 工具 Schema + 编年史/世界档案 + 当前未压缩完整对话 + 权威状态）。"""
+    visible = visible_dialogue_messages(state)
+    comp = state.campaign.compaction
+    start = active_verbatim_start_index(state, visible)
+    dialogue_tokens = sum(estimate_text_tokens(text) + 10 for _, text in visible[start:])
+    handoff_tokens = (
+        estimate_text_tokens(comp.active_handoff.handoff_markdown)
+        if (comp.active_handoff and comp.active_handoff.handoff_markdown)
+        else 0
+    )
+    archive_tokens = sum(
+        estimate_text_tokens(arc.executive_digest) + 16
+        for arc in (comp.chapter_archives or [])[-8:]
+    )
+    world_tokens = min(
+        4_000,
+        sum(
+            estimate_text_tokens(getattr(entry.fact, "summary", "")) + 26
+            for entry in (state.world.entries or {}).values()
+        ),
+    )
+    state_tokens = 2_400 + len(state.characters or {}) * 450 + len(state.scene_actors or {}) * 120
+    static_charter_and_tools_tokens = 14_500
+    return static_charter_and_tools_tokens + dialogue_tokens + handoff_tokens + archive_tokens + world_tokens + state_tokens
+
+
+def effective_context_tokens(state: GameState) -> int:
+    """综合最近一轮服务端实测单步上下文 Token 与本地活跃窗口估算值，返回当前有效上下文窗口占用。"""
+    estimated = estimate_active_context_tokens(state)
+    comp = state.campaign.compaction
+    measured = int(comp.last_context_tokens or 0)
+    if measured > 0 and int(comp.last_context_turn or 0) == int(state.turn_number or 0):
+        return max(measured, estimated)
+    # 若旧存档尚未写入 last_context_tokens，可从最后一轮账单按调用步数折算单步上下文规模辅助校准
+    last_tu = state.last_turn_token_usage
+    if measured <= 0 and last_tu is not None and int(last_tu.llm_calls or 0) > 0 and int(last_tu.input_tokens or 0) > 0:
+        per_step_approx = int(last_tu.input_tokens) // max(1, int(last_tu.llm_calls))
+        if not comp.active_handoff or int(comp.active_handoff.covered_turn_number or 0) < int(state.turn_number or 0):
+            return max(per_step_approx, estimated)
+    return estimated
+
+
 def render_anchored_recent_history(
     state: GameState,
     *,
     cutoff_override: Optional[int] = None,
-    max_chars: int = RECENT_VERBATIM_BUDGET_CHARS,
+    max_chars: Optional[int] = None,
 ) -> Tuple[str, int]:
-    """按整条消息渲染近期可见对话，返回 `(rendered_text, cutoff_index)`。"""
+    """渲染当前活跃窗口内的完整可见对话，返回 `(rendered_text, cutoff_index)`。
+    - 常规实时主持（`max_chars=None`）：保持上次压缩点以来的全部对话 100% 原文单调追加（直到上下文窗口 Token 水位触发压缩）；
+    - 显式传入 `max_chars` 时：按给定字符预算执行整轮倒序锚定裁剪。
+    """
+    reconcile_compaction_for_state(state)
     visible = visible_dialogue_messages(state)
     if not visible:
         return "No previous visible conversation.", 0
-    budget = max(1200, int(max_chars or RECENT_VERBATIM_BUDGET_CHARS))
-    cutoff = (
-        max(0, min(len(visible), int(cutoff_override)))
-        if cutoff_override is not None
-        else compute_budgeted_history_cutoff(visible, char_budget=budget, hard_ceiling=budget)
-    )
+    if cutoff_override is not None:
+        cutoff = max(0, min(len(visible), int(cutoff_override)))
+        single_cap = SINGLE_MESSAGE_SAFE_CAP_CHARS
+    elif max_chars is not None:
+        budget = max(1200, int(max_chars))
+        active_start = active_verbatim_start_index(state, visible)
+        cutoff = max(active_start, compute_budgeted_history_cutoff(visible, char_budget=budget, hard_ceiling=budget))
+        single_cap = min(SINGLE_MESSAGE_SAFE_CAP_CHARS, max(800, budget - 24))
+    else:
+        cutoff = compute_active_verbatim_cutoff(state, visible)
+        single_cap = SINGLE_MESSAGE_SAFE_CAP_CHARS
+
     window = visible[cutoff:]
     if not window:
         return "No previous visible conversation.", cutoff
 
-    single_cap = min(SINGLE_MESSAGE_SAFE_CAP_CHARS, max(800, budget - 24))
     lines: List[str] = []
     for role, content in window:
         label = "USER" if role == "user" else "ASSISTANT"
@@ -288,6 +490,9 @@ def reconcile_compaction_for_state(state: GameState) -> bool:
                 active.triggered_prefix_sig = t_sig
                 changed = True
 
+    if changed:
+        comp.last_context_tokens = estimate_active_context_tokens(state)
+        comp.last_context_turn = int(state.turn_number or 0)
     return changed
 
 
@@ -666,20 +871,17 @@ def _detect_unarchived_completed_chapter(state: GameState) -> Optional[Tuple[int
     return None
 
 
-def _meets_rolling_compaction_threshold(evicted_count: int, evicted_chars: int) -> bool:
-    if evicted_count >= ROLLING_COMPACT_MIN_MESSAGES:
-        return True
-    if evicted_count >= ROLLING_COMPACT_FLOOR_MESSAGES and evicted_chars >= ROLLING_COMPACT_MIN_CHARS:
-        return True
-    return False
-
-
 def should_schedule_compaction(
     state: GameState,
     *,
     recent_milestone: bool = False,
+    provider: str = "",
+    model_name: str = "",
 ) -> Optional[str]:
-    """判断是否需要启动后台压缩：返回 `'chapter'`、`'rolling'` 或 `None`。"""
+    """按 Coding Agent 上下文窗口水位线判断是否需要启动后台压缩：返回 `'chapter'`、`'rolling'` 或 `None`。
+    1. 大章完结（`completed_chapters` 新增完结章）：封存不可变大章卷宗（`'chapter'`）；
+    2. 章内对话过多：仅当单步实际上下文窗口 Token 达到 `auto_compact_token_limit`（默认窗口的 ~80%，如 200k 窗口下的 160k Tokens）时才触发 `'rolling'`。
+    """
     if state.campaign.phase in {"character_creation", "adventure_selection", "setup"}:
         return None
     reconcile_compaction_for_state(state)
@@ -687,31 +889,50 @@ def should_schedule_compaction(
     if len(visible) <= MIN_RECENT_MESSAGES:
         return None
 
-    # 1. 大章完结归档最高优先级
+    # 1. 大章完结归档最高优先级（自然叙事分章边界）
     if _detect_unarchived_completed_chapter(state) is not None:
         return "chapter"
 
     comp = state.campaign.compaction
-    cutoff = compute_budgeted_history_cutoff(visible)
-    # 2. 无显式章节完结的超长线自由跑团：满 48 条可见消息（24 轮）且恰逢长休/升级里程碑时自动封存阶段大章
-    unarchived_span = cutoff - comp.chapter_start_visible_index
-    if recent_milestone and unarchived_span >= AUTO_ARCHIVE_SPAN_MESSAGES:
+    if provider or model_name:
+        policy = resolve_context_window_policy(provider, model_name)
+    elif int(comp.auto_compact_token_limit or 0) >= 8_000:
+        lim = int(comp.auto_compact_token_limit)
+        win = max(lim, int(comp.context_window_tokens or DEFAULT_CONTEXT_WINDOW_TOKENS))
+        policy = ContextWindowPolicy(
+            context_window_tokens=win,
+            auto_compact_token_limit=lim,
+            retain_recent_tokens=min(DEFAULT_POST_COMPACT_RETAIN_TOKENS, max(3_000, lim // 6)),
+        )
+    else:
+        policy = resolve_context_window_policy()
+
+    current_tokens = effective_context_tokens(state)
+
+    # 2. 无显式章节完结的超长线自由跑团：满 24 轮、恰逢长休/升级里程碑且上下文已达压缩水位的 75% 时封存阶段大章
+    unarchived_span = len(visible) - comp.chapter_start_visible_index
+    if (
+        recent_milestone
+        and unarchived_span >= AUTO_ARCHIVE_SPAN_MESSAGES
+        and current_tokens >= int(policy.auto_compact_token_limit * 0.75)
+    ):
         return "chapter"
 
-    # 3. 章内滚动交接压缩：滑出近期窗口且尚未吸收进 active_handoff 的消息达到阈值（默认满 6 轮 / 12 条，或满 4 轮且累计 >= 15000 字）
-    # 活跃战斗进行中暂缓普通章内滚动压缩，避免战斗中途刷新编年史前缀影响热会话 KV Cache
+    # 3. Coding-Agent 上下文窗口水位触发章内滚动压缩（活跃战斗中除非逼近硬窗口 92% 否则暂缓到战后）
     if state.encounter and state.encounter.active:
+        if current_tokens < int(policy.context_window_tokens * 0.92):
+            return None
+
+    if current_tokens < policy.auto_compact_token_limit:
         return None
 
-    covered = max(
-        comp.chapter_start_visible_index,
-        comp.active_handoff.covered_visible_count if comp.active_handoff else 0,
+    covered = active_verbatim_start_index(state, visible)
+    rolling_target = compute_post_compact_retain_cutoff(
+        visible,
+        min_start=covered,
+        retain_tokens=policy.retain_recent_tokens,
     )
-    evicted_count = cutoff - covered
-    if evicted_count <= 0:
-        return None
-    evicted_chars = sum(len(text) for _, text in visible[covered:cutoff])
-    if _meets_rolling_compaction_threshold(evicted_count, evicted_chars):
+    if (rolling_target - covered) >= MIN_COMPACTABLE_MESSAGES:
         return "rolling"
     return None
 
@@ -722,8 +943,11 @@ def generate_compaction_candidate(
     *,
     force_rolling: bool = False,
     force_chapter: bool = False,
+    auto_window_rolling: bool = False,
+    provider: str = "",
+    model_name: str = "",
 ) -> Optional[CompactionCandidate]:
-    """在工作副本上执行大章归档压缩与/或章内滚动交接压缩，产出带前缀签名的 `CompactionCandidate`。"""
+    """在工作副本上执行大章归档压缩与/或上下文窗口水位滚动交接压缩，产出带前缀签名的 `CompactionCandidate`。"""
     work = state.model_copy(deep=True)
     reconcile_compaction_for_state(work)
     visible = visible_dialogue_messages(work)
@@ -731,8 +955,20 @@ def generate_compaction_candidate(
     if total == 0:
         return None
 
-    cutoff = compute_budgeted_history_cutoff(visible)
     comp = work.campaign.compaction
+    if provider or model_name:
+        policy = resolve_context_window_policy(provider, model_name)
+    elif int(comp.auto_compact_token_limit or 0) >= 8_000:
+        lim = int(comp.auto_compact_token_limit)
+        win = max(lim, int(comp.context_window_tokens or DEFAULT_CONTEXT_WINDOW_TOKENS))
+        policy = ContextWindowPolicy(
+            context_window_tokens=win,
+            auto_compact_token_limit=lim,
+            retain_recent_tokens=min(DEFAULT_POST_COMPACT_RETAIN_TOKENS, max(3_000, lim // 6)),
+        )
+    else:
+        policy = resolve_context_window_policy()
+
     unarchived_chapter = _detect_unarchived_completed_chapter(work)
     do_chapter = bool(unarchived_chapter is not None or force_chapter)
 
@@ -753,8 +989,16 @@ def generate_compaction_candidate(
                 ch_title = work.campaign.current_chapter_title or f"阶段卷宗 {ch_num}"
                 ch_summary = work.campaign.current_chapter_summary or ""
 
-            # 大章完结时归档到当前章节完成点（保留最新 1~2 轮在近期窗口，同时将整章完整封存）
-            archive_end = max(comp.chapter_start_visible_index, cutoff if not unarchived_chapter else max(cutoff, total - 2))
+            # 大章完结时将整章归档到章节完成点（保留最新 1 轮在近期窗口衔接新章开场）
+            default_arc_cut = compute_post_compact_retain_cutoff(
+                visible,
+                min_start=comp.chapter_start_visible_index,
+                retain_tokens=min(8_000, policy.retain_recent_tokens),
+            )
+            archive_end = max(
+                comp.chapter_start_visible_index,
+                default_arc_cut if not unarchived_chapter else max(default_arc_cut, total - 2),
+            )
             if archive_end > comp.chapter_start_visible_index:
                 prev_hd = (
                     comp.active_handoff
@@ -829,16 +1073,26 @@ def generate_compaction_candidate(
             effective_prev_hd.covered_visible_count if effective_prev_hd else 0,
         )
 
-        # 计算滚动压缩终点：常规情况下压缩到 cutoff（滑出近期原文窗口的边界）；手动强制整编时若 cutoff <= covered 则至少推进到 total - MIN_RECENT_MESSAGES
-        rolling_target = cutoff
-        if force_rolling and rolling_target <= covered and total > MIN_RECENT_MESSAGES:
-            rolling_target = max(covered, total - MIN_RECENT_MESSAGES)
+        # 计算滚动压缩终点：按 Coding Agent 规范保留尾部约 retain_recent_tokens（20k Tokens）完整原文；手动点击“整编记忆”强制压缩时至少折叠至最新 2 轮之前
+        rolling_target = compute_post_compact_retain_cutoff(
+            visible,
+            min_start=covered,
+            retain_tokens=policy.retain_recent_tokens,
+        )
+        if force_rolling and (rolling_target - covered) < 2 and total > MIN_RECENT_MESSAGES:
+            manual_cut = max(covered, total - MIN_RECENT_MESSAGES)
+            if manual_cut < total and visible[manual_cut][0] == "assistant" and manual_cut + 1 <= total - 2:
+                manual_cut += 1
+            rolling_target = manual_cut
 
         evicted_count = rolling_target - covered
-        evicted_chars = sum(len(t) for _, t in visible[covered:rolling_target]) if evicted_count > 0 else 0
+        current_tokens = effective_context_tokens(work)
         do_rolling = evicted_count > 0 and (
             force_rolling
-            or _meets_rolling_compaction_threshold(evicted_count, evicted_chars)
+            or (
+                (auto_window_rolling or current_tokens >= policy.auto_compact_token_limit)
+                and evicted_count >= MIN_COMPACTABLE_MESSAGES
+            )
         )
 
         if do_rolling:
@@ -947,6 +1201,10 @@ def apply_compaction_candidate(state: GameState, candidate: CompactionCandidate)
     if not applied_any:
         return None
 
+    # 压缩生效后立即将上下文水位刷新为压缩后的活跃窗口估算值，防止旧水位在下一轮重复触发压缩
+    comp.last_context_tokens = estimate_active_context_tokens(state)
+    comp.last_context_turn = int(state.turn_number or 0)
+
     marker_after_count = 0
     marker_chapter_num = 0
     if candidate.new_rolling_handoff is not None and comp.active_handoff is not None:
@@ -978,16 +1236,28 @@ class PendingCompactionTask:
     candidate_id: str = field(default_factory=lambda: uuid4().hex)
 
 
-def _compaction_schedule_key(state: GameState, kind: str) -> Tuple[Any, ...]:
+def _compaction_schedule_key(
+    state: GameState,
+    kind: str,
+    *,
+    provider: str = "",
+    model_name: str = "",
+) -> Tuple[Any, ...]:
     visible = visible_dialogue_messages(state)
-    cutoff = compute_budgeted_history_cutoff(visible)
+    policy = resolve_context_window_policy(provider, model_name)
+    covered = active_verbatim_start_index(state, visible)
+    target = compute_post_compact_retain_cutoff(
+        visible,
+        min_start=covered,
+        retain_tokens=policy.retain_recent_tokens,
+    )
     unarchived = _detect_unarchived_completed_chapter(state)
     return (
         kind,
         unarchived[0] if unarchived else 0,
         state.campaign.compaction.chapter_start_visible_index,
-        cutoff,
-        visible_prefix_signature(visible, cutoff),
+        target,
+        visible_prefix_signature(visible, target),
     )
 
 
@@ -1013,15 +1283,26 @@ class CompactionQueue:
         recent_milestone: bool = False,
         force_rolling: bool = False,
         force_chapter: bool = False,
+        provider: str = "",
+        model_name: str = "",
     ) -> bool:
         trigger_kind = (
             "chapter"
             if force_chapter
-            else ("rolling" if force_rolling else should_schedule_compaction(state, recent_milestone=recent_milestone))
+            else (
+                "rolling"
+                if force_rolling
+                else should_schedule_compaction(
+                    state,
+                    recent_milestone=recent_milestone,
+                    provider=provider,
+                    model_name=model_name,
+                )
+            )
         )
         if not trigger_kind:
             return False
-        key = _compaction_schedule_key(state, trigger_kind)
+        key = _compaction_schedule_key(state, trigger_kind, provider=provider, model_name=model_name)
         with self._lock:
             existing = self._pending.get(state.game_id)
             if existing and existing.key == key and not existing.future.done():
@@ -1034,8 +1315,11 @@ class CompactionQueue:
                 return generate_compaction_candidate(
                     snapshot,
                     model=model,
-                    force_rolling=force_rolling or (trigger_kind == "rolling"),
+                    force_rolling=force_rolling,
                     force_chapter=force_chapter or (trigger_kind == "chapter"),
+                    auto_window_rolling=(trigger_kind == "rolling" and not force_rolling),
+                    provider=provider,
+                    model_name=model_name,
                 )
 
             future = self._executor.submit(_run)

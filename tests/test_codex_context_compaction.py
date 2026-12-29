@@ -22,10 +22,12 @@ from context_compact import (
     DM_SUMMARY_PREFIX,
     apply_compaction_candidate,
     compute_budgeted_history_cutoff,
+    effective_context_tokens,
     generate_compaction_candidate,
     reconcile_compaction_for_state,
     render_anchored_recent_history,
     render_uncompacted_bridge,
+    resolve_context_window_policy,
     should_schedule_compaction,
     visible_dialogue_messages,
 )
@@ -113,7 +115,14 @@ class CodexContextCompactionTests(unittest.TestCase):
             )
             state.chat_history.append(ChatMessage(role="assistant", content=long_dm))
 
-        recent_text, cutoff = render_anchored_recent_history(state)
+        # 常规实时主持（max_chars=None）采用 Coding-Agent 全窗口追加策略：10 轮（~1.5 万字）完整保留、零滑窗截断
+        full_recent_text, full_cutoff = render_anchored_recent_history(state)
+        self.assertEqual(full_cutoff, 0)
+        self.assertTrue(full_recent_text.startswith("USER: 第1轮玩家行动："))
+        self.assertIn("【第10轮收束】", full_recent_text)
+
+        # 显式传入预算上限（如 max_chars=7200）时，严格按整轮偶数边界切分且由过渡桥接无损覆盖
+        recent_text, cutoff = render_anchored_recent_history(state, max_chars=7200)
         visible = visible_dialogue_messages(state)
 
         self.assertGreater(cutoff, 0)
@@ -127,6 +136,17 @@ class CodexContextCompactionTests(unittest.TestCase):
         self.assertIn("第1轮玩家行动", bridge)
         last_evicted_turn = cutoff // 2
         self.assertIn(f"第{last_evicted_turn}轮收束", bridge)
+
+        # 验证不同模型家族的 Coding-Agent 上下文窗口水位线（~80%）
+        agy_policy = resolve_context_window_policy("antigravity-cli", "gemini-4-hydrogen")
+        self.assertEqual(agy_policy.context_window_tokens, 200_000)
+        self.assertEqual(agy_policy.auto_compact_token_limit, 160_000)
+        codex_policy = resolve_context_window_policy("codex-cli", "gpt-5.6-terra")
+        self.assertEqual(codex_policy.context_window_tokens, 272_000)
+        self.assertEqual(codex_policy.auto_compact_token_limit, 200_000)
+        ds_policy = resolve_context_window_policy("openai-compatible", "deepseek-chat")
+        self.assertEqual(ds_policy.context_window_tokens, 128_000)
+        self.assertEqual(ds_policy.auto_compact_token_limit, 102_400)
 
         # 短对话（8 -> 10 -> 12 条）保持块锚定起点 0，保护跨回合 KV Cache
         short_visible = [("user" if i % 2 == 0 else "assistant", f"短消息{i}") for i in range(8)]
@@ -154,30 +174,28 @@ class CodexContextCompactionTests(unittest.TestCase):
         state.campaign.current_chapter_number = 1
         state.campaign.current_chapter_title = "寻友记"
 
-        # 填入 7 轮（仅滑出 6 条消息 = 3 轮）：尚不足章内滚动压缩下限，避免每 1~2 轮高频重压缩冲刷 KV Cache
-        for turn_idx in range(1, 8):
+        # 填入 12 轮长对话（约 3~4 万字 / ~3.5 万 Tokens）：远低于 160k 上下文窗口压缩水位线，绝不提前在 2 万字处乱压缩
+        for turn_idx in range(1, 13):
             state.chat_history.append(ChatMessage(role="user", content=f"第{turn_idx}轮：追查烛巷里的黑羽鸦人。"))
             state.chat_history.append(
                 ChatMessage(
                     role="assistant",
-                    content=f"第{turn_idx}轮主持：鸦人哨兵退向阁楼，留下带眼魔纹章的铜扣。" + ("雨声淅沥。" * 60),
+                    content=f"第{turn_idx}轮主持：鸦人哨兵退向阁楼，留下带眼魔纹章的铜扣。" + ("雨声淅沥，瓦檐滴水。" * 240),
                 )
             )
-        state.turn_number = 7
-        self.assertIsNone(should_schedule_compaction(state))
+        state.turn_number = 12
+        self.assertLess(effective_context_tokens(state), 160_000)
+        self.assertIsNone(
+            should_schedule_compaction(state, provider="antigravity-cli", model_name="gemini-4-hydrogen")
+        )
 
-        # 继续推进至 10 轮（20 条可见消息，前 12 条 = 6 轮滑出近期窗口），触发章内滚动压缩
-        for turn_idx in range(8, 11):
-            state.chat_history.append(ChatMessage(role="user", content=f"第{turn_idx}轮：追查烛巷里的黑羽鸦人。"))
-            state.chat_history.append(
-                ChatMessage(
-                    role="assistant",
-                    content=f"第{turn_idx}轮主持：鸦人哨兵退向阁楼，留下带眼魔纹章的铜扣。" + ("雨声淅沥。" * 60),
-                )
-            )
-        state.turn_number = 10
-
-        self.assertEqual(should_schedule_compaction(state), "rolling")
+        # 当实测单步上下文窗口占用达到 160k 自动压缩水位线（例如 164,500 Tokens）时，才按 Coding Agent 规范触发滚动压缩，并保留尾部约 20k Tokens 近期原文
+        state.campaign.compaction.last_context_tokens = 164_500
+        state.campaign.compaction.last_context_turn = 12
+        self.assertEqual(
+            should_schedule_compaction(state, provider="antigravity-cli", model_name="gemini-4-hydrogen"),
+            "rolling",
+        )
 
         service = AgentToolService(DummyRAGEngine(), storage.MonsterStorage(), RuleCatalog())
         engine = DMEngine(DummyRAGEngine(), tool_service=service, enable_model=True, checkpoint_mode="memory")

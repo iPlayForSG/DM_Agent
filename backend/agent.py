@@ -413,6 +413,8 @@ class DMAgent:
             committed,
             model=bg_model,
             recent_milestone=recent_milestone,
+            provider=self.model_provider,
+            model_name=self.model_name,
         )
 
     def compact_game_context(self, state: GameState, *, archive_chapter: bool = False) -> Optional[Dict[str, Any]]:
