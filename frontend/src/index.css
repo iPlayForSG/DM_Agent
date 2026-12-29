@@ -7031,3 +7031,52 @@ button[class^="btn-"] {
   line-height: 1.5;
   margin-bottom: 8px;
 }
+
+/* ==========================================================================
+   剧情上下文压缩分隔横线（Inline Context Compaction Divider）
+   ========================================================================== */
+.chat-compaction-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 10px 0 4px;
+  padding: 2px 6px;
+  user-select: none;
+}
+
+.chat-compaction-divider-line {
+  flex: 1 1 auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--border-strong, rgba(138, 110, 75, 0.34)) 24%,
+    var(--border-strong, rgba(138, 110, 75, 0.34)) 76%,
+    transparent 100%
+  );
+}
+
+.chat-compaction-divider.is-chapter .chat-compaction-divider-line {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--border-brass, rgba(176, 132, 63, 0.52)) 20%,
+    var(--border-brass, rgba(176, 132, 63, 0.52)) 80%,
+    transparent 100%
+  );
+}
+
+.chat-compaction-divider-label {
+  flex: 0 0 auto;
+  font-family: var(--utility-font);
+  font-size: 0.74rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.chat-compaction-divider.is-chapter .chat-compaction-divider-label {
+  color: var(--accent-brass-strong);
+  font-weight: 600;
+}

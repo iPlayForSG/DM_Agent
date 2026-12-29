@@ -664,12 +664,18 @@ export const localizeSceneText = (text = "") =>
 export const mapMessages = (history = [], timeline = []) => {
   const assistantEvents = timeline.filter((event) => event?.type === "assistant_response");
   let assistantEventIndex = 0;
+  let visibleDialogueCount = 0;
   return history.reduce((items, m, chatIndex) => {
     if (m.kind === "tool_result") return items;
+    const isDialogue = m.role === "user" || m.role === "assistant";
+    if (isDialogue) {
+      visibleDialogueCount += 1;
+    }
     const assistantEvent = m.role === "assistant" ? assistantEvents[assistantEventIndex++] : null;
     items.push({
       index: items.length,
       chatIndex,
+      visibleDialogueCount: isDialogue ? visibleDialogueCount : null,
       role: m.role,
       sender: m.role === "assistant" ? "dm" : m.role === "user" ? "player" : "system",
       text: m.role === "system" ? localizeSceneText(m.content) : m.content,

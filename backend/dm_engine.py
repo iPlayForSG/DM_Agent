@@ -1153,6 +1153,7 @@ class DMEngine:
         world_prep_token_usage: Dict[str, Any] = {}
         compaction_task_id = ""
         compaction_token_usage: Dict[str, Any] = {}
+        compaction_marker: Optional[Dict[str, Any]] = None
 
         if graph_state.get("mode", "start") == "start" and self.compaction_queue is not None:
             peeked_comp = self.compaction_queue.peek_if_ready(state.game_id)
@@ -1169,6 +1170,14 @@ class DMEngine:
                             state_delta = merge_patch(state_delta, applied_comp["patch"])
                         if isinstance(applied_comp.get("token_usage"), dict):
                             compaction_token_usage = dict(applied_comp["token_usage"])
+                        after_vis = int(applied_comp.get("after_visible_count") or 0)
+                        if after_vis > 0:
+                            compaction_marker = {
+                                "kind": str(applied_comp.get("kind") or "rolling"),
+                                "window_number": int(applied_comp.get("window_number") or 0),
+                                "chapter_number": int(applied_comp.get("chapter_number") or 0),
+                                "after_visible_count": after_vis,
+                            }
 
         if graph_state.get("mode", "start") == "start" and state.campaign.preparation_enabled and self.world_prep is not None:
             peek_fn = getattr(self.world_prep, "peek_if_ready", None)
@@ -1205,11 +1214,18 @@ class DMEngine:
             combat_flow=flow,
             initial_state_dict=graph_state.get("initial_game_state"),
         )
+        prep_meta: Dict[str, Any] = {
+            "phase": phase,
+            "allowed_tools_count": len(allowed),
+            "rag_used": rag_meta.get("used", False),
+        }
+        if compaction_marker is not None:
+            prep_meta["compaction_marker"] = compaction_marker
         trace = NodeTrace(
             node_name="prepare_turn",
             status="completed",
             summary=f"阶段={phase}，可用工具 {len(allowed)} 个",
-            metadata={"phase": phase, "allowed_tools_count": len(allowed), "rag_used": rag_meta.get("used", False)},
+            metadata=prep_meta,
         ).model_dump(mode="json")
         emit_turn_stream_event("turn.node", {"node_name": "prepare_turn", "status": "completed", "metadata": trace["metadata"]})
         return {

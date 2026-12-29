@@ -47,7 +47,7 @@ ROLLING_COMPACT_MIN_MESSAGES = 12      # 章内滑出近期窗口满 12 条消�
 ROLLING_COMPACT_MIN_CHARS = 15000      # 或滑出原文满 8 条消息（4 轮）且累计达 15000 字触发滚动压缩
 ROLLING_COMPACT_FLOOR_MESSAGES = 8     # 字数触发的最少消息条数下限，防止长文每 1~2 轮高频重压缩冲刷 KV Cache
 AUTO_ARCHIVE_SPAN_MESSAGES = 48        # 无显式完结章节的超长跑团满 48 条可见消息（24 轮）允许在里程碑处阶段归档
-MAX_HANDOFF_HISTORY = 4                # 保留最近 4 代滚动检查点供玩家回档秒级回退
+MAX_HANDOFF_HISTORY = 12               # 保留最近 12 代滚动检查点供玩家回档秒级回退及对话流分隔标记展示
 
 DM_SUMMARY_PREFIX = (
     "【上一棒 DM 上下文检查点交接（CONTEXT CHECKPOINT HANDOFF）】"
@@ -193,6 +193,26 @@ def render_anchored_recent_history(
     return "\n".join(lines), cutoff
 
 
+def _reconcile_trigger_anchor(
+    visible: Sequence[Tuple[str, str]],
+    triggered_count: int,
+    triggered_sig: str,
+    fallback_count: int,
+) -> Tuple[int, str, bool]:
+    total = len(visible)
+    if triggered_count <= 0:
+        return 0, "", False
+    if triggered_count <= total and (
+        not triggered_sig or triggered_sig == visible_prefix_signature(visible, triggered_count)
+    ):
+        return triggered_count, triggered_sig, False
+    pos = max(0, min(total, int(fallback_count or 0)))
+    if pos > 1 and visible[pos - 1][0] == "user":
+        pos -= 1
+    new_sig = visible_prefix_signature(visible, pos) if pos > 0 else ""
+    return pos, new_sig, True
+
+
 def reconcile_compaction_for_state(state: GameState) -> bool:
     """校验当前压缩状态与 `chat_history` 是否处于同一时间分支；若玩家执行过回档/重写则自动回退到匹配的祖先检查点。"""
     comp = state.campaign.compaction
@@ -210,11 +230,19 @@ def reconcile_compaction_for_state(state: GameState) -> bool:
                 or arc.history_prefix_sig == visible_prefix_signature(visible, arc.end_visible_index)
             )
         ):
+            t_cnt, t_sig, t_mod = _reconcile_trigger_anchor(
+                visible, arc.triggered_visible_count, arc.triggered_prefix_sig, arc.end_visible_index
+            )
+            if t_mod:
+                arc.triggered_visible_count = t_cnt
+                arc.triggered_prefix_sig = t_sig
+                changed = True
             valid_archives.append(arc)
         else:
             changed = True
-    if changed:
+    if len(valid_archives) != len(comp.chapter_archives):
         comp.chapter_archives = valid_archives
+        changed = True
 
     max_archive_end = max((arc.end_visible_index for arc in comp.chapter_archives), default=0)
     if comp.chapter_start_visible_index > total or comp.chapter_start_visible_index < max_archive_end:
@@ -228,6 +256,13 @@ def reconcile_compaction_for_state(state: GameState) -> bool:
             comp.chapter_start_visible_index <= item.covered_visible_count <= total
             and item.history_prefix_sig == visible_prefix_signature(visible, item.covered_visible_count)
         ):
+            t_cnt, t_sig, t_mod = _reconcile_trigger_anchor(
+                visible, item.triggered_visible_count, item.triggered_prefix_sig, item.covered_visible_count
+            )
+            if t_mod:
+                item.triggered_visible_count = t_cnt
+                item.triggered_prefix_sig = t_sig
+                changed = True
             valid_history.append(item)
         else:
             changed = True
@@ -244,6 +279,14 @@ def reconcile_compaction_for_state(state: GameState) -> bool:
             fallback = comp.handoff_history[-1].model_copy(deep=True) if comp.handoff_history else None
             comp.active_handoff = fallback
             changed = True
+        else:
+            t_cnt, t_sig, t_mod = _reconcile_trigger_anchor(
+                visible, active.triggered_visible_count, active.triggered_prefix_sig, active.covered_visible_count
+            )
+            if t_mod:
+                active.triggered_visible_count = t_cnt
+                active.triggered_prefix_sig = t_sig
+                changed = True
 
     return changed
 
@@ -693,6 +736,9 @@ def generate_compaction_candidate(
     unarchived_chapter = _detect_unarchived_completed_chapter(work)
     do_chapter = bool(unarchived_chapter is not None or force_chapter)
 
+    trigger_vis_count = total - 1 if (total > 1 and visible[total - 1][0] == "user") else total
+    trigger_vis_sig = visible_prefix_signature(visible, trigger_vis_count)
+
     new_archive: Optional[ArchivedChapterMemory] = None
     next_chapter_start: Optional[int] = None
     new_handoff: Optional[RollingHandoffCheckpoint] = None
@@ -766,6 +812,8 @@ def generate_compaction_candidate(
                     end_visible_index=archive_end,
                     archived_at_turn=int(work.turn_number),
                     archived_at_time=_format_time_label(work.rules_time_seconds),
+                    triggered_visible_count=trigger_vis_count,
+                    triggered_prefix_sig=trigger_vis_sig,
                     history_prefix_sig=visible_prefix_signature(visible, archive_end),
                     executive_digest=str(parsed_arc.get("executive_digest") or ch_summary or ch_title).strip()[:280],
                     detailed_handoff=str(parsed_arc.get("detailed_handoff") or ch_summary or ch_title).strip()[:1200],
@@ -821,6 +869,8 @@ def generate_compaction_candidate(
                 start_visible_index=effective_chapter_start,
                 covered_visible_count=rolling_target,
                 covered_turn_number=int(work.turn_number),
+                triggered_visible_count=trigger_vis_count,
+                triggered_prefix_sig=trigger_vis_sig,
                 history_prefix_sig=visible_prefix_signature(visible, rolling_target),
                 handoff_markdown=str(parsed_hd.get("handoff_markdown") or "").strip()[:1600],
                 public_recap=str(parsed_hd.get("public_recap") or "").strip()[:320],
@@ -897,6 +947,15 @@ def apply_compaction_candidate(state: GameState, candidate: CompactionCandidate)
     if not applied_any:
         return None
 
+    marker_after_count = 0
+    marker_chapter_num = 0
+    if candidate.new_rolling_handoff is not None and comp.active_handoff is not None:
+        marker_after_count = int(comp.active_handoff.triggered_visible_count or comp.active_handoff.covered_visible_count or 0)
+        marker_chapter_num = int(comp.active_handoff.chapter_number or 0)
+    elif candidate.new_chapter_archive is not None:
+        marker_after_count = int(candidate.new_chapter_archive.triggered_visible_count or candidate.new_chapter_archive.end_visible_index or 0)
+        marker_chapter_num = int(candidate.new_chapter_archive.chapter_number or 0)
+
     return {
         "patch": {
             "campaign": {
@@ -904,8 +963,10 @@ def apply_compaction_candidate(state: GameState, candidate: CompactionCandidate)
             }
         },
         "token_usage": dict(candidate.token_usage or {}),
-        "kind": candidate.kind,
+        "kind": "chapter" if candidate.new_chapter_archive is not None else "rolling",
         "window_number": comp.window_number,
+        "chapter_number": marker_chapter_num,
+        "after_visible_count": marker_after_count,
     }
 
 

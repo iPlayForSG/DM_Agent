@@ -51,7 +51,118 @@ def _sanitize_ref_label(raw: Any, mapping: dict[str, str]) -> Any:
     return raw
 
 
+def _build_public_compaction_markers(raw_comp: dict, raw_chat_history: Any = None) -> list[dict]:
+    """构建面向前端对话流的无剧透上下文压缩分隔标记（按可见 user/assistant 对话计数的 1-based 位置锚定在对应 DM 回复下方）。"""
+    if not isinstance(raw_comp, dict):
+        return []
+    # 二次投影幂等保护：PlayerGameSnapshot 已不含 handoff_history，直接沿用首轮算好的公开 markers
+    if "handoff_history" not in raw_comp and isinstance(raw_comp.get("markers"), list):
+        return [
+            dict(m)
+            for m in raw_comp["markers"]
+            if isinstance(m, dict) and int(m.get("after_visible_count") or 0) > 0
+        ]
+
+    vis_roles: list[str] = []
+    turn_end_counts: dict[int, int] = {}
+    if isinstance(raw_chat_history, list):
+        turn_idx = 0
+        for msg in raw_chat_history:
+            if not isinstance(msg, dict) or msg.get("kind") == "tool_result":
+                continue
+            role = str(msg.get("role") or "").strip().lower()
+            if role not in {"user", "assistant"}:
+                continue
+            vis_roles.append(role)
+            if role == "user":
+                turn_idx += 1
+            elif role == "assistant" and turn_idx > 0:
+                turn_end_counts[turn_idx] = len(vis_roles)
+
+    total_vis = len(vis_roles)
+
+    def _resolve_pos(triggered_cnt: int, fallback_cnt: int, turn_num: int) -> int:
+        pos = 0
+        if triggered_cnt > 0 and (total_vis == 0 or triggered_cnt <= total_vis):
+            pos = triggered_cnt
+        elif turn_num > 0 and turn_num in turn_end_counts:
+            pos = turn_end_counts[turn_num]
+        elif fallback_cnt > 0 and (total_vis == 0 or fallback_cnt <= total_vis):
+            pos = fallback_cnt
+        if pos <= 0:
+            return 0
+        if vis_roles and pos <= total_vis and pos > 1 and vis_roles[pos - 1] == "user":
+            pos -= 1
+        return pos if pos > 0 else 0
+
+    by_pos: dict[int, dict] = {}
+
+    for arc in raw_comp.get("chapter_archives") or []:
+        if not isinstance(arc, dict):
+            continue
+        turn_num = int(arc.get("archived_at_turn") or 0)
+        pos = _resolve_pos(
+            int(arc.get("triggered_visible_count") or 0),
+            int(arc.get("end_visible_index") or 0),
+            turn_num,
+        )
+        if pos <= 0:
+            continue
+        by_pos[pos] = {
+            "kind": "chapter",
+            "window_number": 0,
+            "chapter_number": int(arc.get("chapter_number") or 0),
+            "chapter_title": str(arc.get("chapter_title") or ""),
+            "after_visible_count": pos,
+            "turn_number": turn_num,
+        }
+
+    rolling_items: list[dict] = [
+        item for item in (raw_comp.get("handoff_history") or []) if isinstance(item, dict)
+    ]
+    active_hd = raw_comp.get("active_handoff")
+    if isinstance(active_hd, dict):
+        rolling_items.append(active_hd)
+
+    for hd in rolling_items:
+        turn_num = int(hd.get("covered_turn_number") or 0)
+        win_num = int(hd.get("window_number") or 0)
+        pos = _resolve_pos(
+            int(hd.get("triggered_visible_count") or 0),
+            int(hd.get("covered_visible_count") or 0),
+            turn_num,
+        )
+        if pos <= 0:
+            continue
+        existing = by_pos.get(pos)
+        if existing is not None:
+            if existing.get("kind") == "chapter":
+                continue
+            if int(existing.get("window_number") or 0) >= win_num:
+                continue
+        by_pos[pos] = {
+            "kind": "rolling",
+            "window_number": win_num,
+            "chapter_number": int(hd.get("chapter_number") or 0),
+            "chapter_title": str(hd.get("chapter_title") or ""),
+            "after_visible_count": pos,
+            "turn_number": turn_num,
+        }
+
+    return [by_pos[k] for k in sorted(by_pos)]
+
+
 def _sanitize_public_game_state(public: dict, raw_state: dict) -> None:
+    raw_campaign = raw_state.get("campaign")
+    pub_campaign = public.get("campaign")
+    if isinstance(raw_campaign, dict) and isinstance(pub_campaign, dict):
+        raw_comp = raw_campaign.get("compaction")
+        pub_comp = pub_campaign.get("compaction")
+        if isinstance(raw_comp, dict) and isinstance(pub_comp, dict):
+            pub_comp["markers"] = _build_public_compaction_markers(
+                raw_comp, raw_state.get("chat_history")
+            )
+
     mapping = _build_state_display_map(raw_state)
     for ev in public.get("evidence_records") or []:
         if isinstance(ev, dict):
@@ -155,6 +266,7 @@ def player_payload(value: Any) -> Any:
                             else None
                         ),
                         "chapter_archives": pub_archives,
+                        "markers": _build_public_compaction_markers(child),
                     }
                     continue
                 if key == "world" and field == "state_delta":

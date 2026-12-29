@@ -5,6 +5,7 @@ import {
   LOAD_MORE_CHAT_ROUNDS_STEP,
   computeChatRoundWindow,
 } from "./chatPagination.js";
+import { mapMessages } from "./dndLabels.js";
 
 function buildSyntheticHistory(roundCount, { withOpeningDm = true } = {}) {
   const msgs = [];
@@ -59,4 +60,21 @@ test("不足或恰好 5 轮时直接展示全部消息（含开场序幕）", ()
   assert.equal(win.hiddenRounds, 0);
   assert.equal(win.sliceStart, 0);
   assert.equal(win.displayedMessages.length, 11);
+});
+
+test("mapMessages 跳过 tool_result 并保持 visibleDialogueCount 与后端压缩分隔标记 1:1 对齐", () => {
+  const rawHistory = [
+    { role: "assistant", content: "开场序幕" },
+    { role: "user", content: "第1轮行动" },
+    { role: "system", kind: "tool_result", content: '{"ok":true}' },
+    { role: "assistant", content: "第1轮剧情" },
+    { role: "user", content: "第2轮行动" },
+    { role: "assistant", content: "第2轮剧情" },
+  ];
+  const mapped = mapMessages(rawHistory, []);
+  assert.equal(mapped.length, 5);
+  assert.deepEqual(
+    mapped.map((m) => m.visibleDialogueCount),
+    [1, 2, 3, 4, 5],
+  );
 });

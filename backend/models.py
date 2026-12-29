@@ -516,6 +516,8 @@ class RollingHandoffCheckpoint(BaseModel):
     start_visible_index: int = 0
     covered_visible_count: int = 0
     covered_turn_number: int = 0
+    triggered_visible_count: int = 0
+    triggered_prefix_sig: str = ""
     history_prefix_sig: str = ""
     handoff_markdown: str = ""
     public_recap: str = ""
@@ -534,6 +536,8 @@ class ArchivedChapterMemory(BaseModel):
     end_visible_index: int = 0
     archived_at_turn: int = 0
     archived_at_time: str = ""
+    triggered_visible_count: int = 0
+    triggered_prefix_sig: str = ""
     history_prefix_sig: str = ""
     executive_digest: str = ""
     detailed_handoff: str = ""
@@ -915,6 +919,17 @@ class PublicChapterArchiveSnapshot(BaseModel):
     public_summary: str = ""
 
 
+class PublicCompactionMarker(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    kind: Literal["rolling", "chapter"] = "rolling"
+    window_number: int = 0
+    chapter_number: int = 0
+    chapter_title: str = ""
+    after_visible_count: int = 0
+    turn_number: int = 0
+
+
 class PlayerCompactionSnapshot(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -922,6 +937,7 @@ class PlayerCompactionSnapshot(BaseModel):
     chapter_start_visible_index: int = 0
     active_recap: Optional[PublicRecapSnapshot] = None
     chapter_archives: List[PublicChapterArchiveSnapshot] = Field(default_factory=list)
+    markers: List[PublicCompactionMarker] = Field(default_factory=list)
 
 
 class PlayerCampaignFlowSnapshot(CampaignFlowState):

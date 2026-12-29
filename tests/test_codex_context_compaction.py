@@ -423,6 +423,14 @@ class CodexContextCompactionTests(unittest.TestCase):
         self.assertNotIn("handoff_markdown", serialized)
         self.assertNotIn("detailed_handoff", serialized)
 
+        # 验证对话流内联“剧情上下文已压缩”分隔标记经双通投影幂等保留，且全部精确落在对应回合的 DM 回复（偶数可见计数）下方
+        markers1 = pass1["campaign"]["compaction"]["markers"]
+        markers2 = pass2["campaign"]["compaction"]["markers"]
+        self.assertEqual(markers1, markers2)
+        self.assertEqual([m["after_visible_count"] for m in markers2], [12, 20])
+        self.assertEqual(markers2[0]["kind"], "rolling")
+        self.assertEqual(markers2[1]["kind"], "chapter")
+
         # 模拟玩家回档改写第 first_covered 条之后的历史（截断回 first_covered + 2 并修改台词）
         state.campaign.compaction.chapter_archives.clear()
         state.chat_history = state.chat_history[: first_covered + 2]
@@ -435,6 +443,8 @@ class CodexContextCompactionTests(unittest.TestCase):
         self.assertIsNotNone(state.campaign.compaction.active_handoff)
         self.assertEqual(state.campaign.compaction.active_handoff.covered_visible_count, first_covered)
         self.assertIn("检查点1交接", state.campaign.compaction.active_handoff.handoff_markdown)
+        rewound_markers = player_payload(state.model_dump(mode="json"))["campaign"]["compaction"]["markers"]
+        self.assertTrue(all(m["after_visible_count"] <= len(state.chat_history) for m in rewound_markers))
 
 
 if __name__ == "__main__":

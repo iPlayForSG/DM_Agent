@@ -365,6 +365,7 @@ export default function App() {
 
   useEffect(() => {
     setVisibleChatRounds(DEFAULT_VISIBLE_CHAT_ROUNDS);
+    setLiveCompactionMarker(null);
     chatPrependScrollRef.current = null;
   }, [activeGameId]);
 
@@ -664,10 +665,26 @@ export default function App() {
       ...messages.slice(insertionIndex),
     ];
   }
+  const [liveCompactionMarker, setLiveCompactionMarker] = useState(null);
   const chatRoundWindow = useMemo(
     () => computeChatRoundWindow(visibleMessages, visibleChatRounds),
     [visibleMessages, visibleChatRounds],
   );
+  const compactionMarkersByCount = useMemo(() => {
+    const map = new Map();
+    const persisted = gameState?.campaign?.compaction?.markers;
+    if (Array.isArray(persisted)) {
+      for (const marker of persisted) {
+        const count = Number(marker?.after_visible_count || 0);
+        if (count > 0) map.set(count, marker);
+      }
+    }
+    const liveCount = Number(liveCompactionMarker?.after_visible_count || 0);
+    if (liveCount > 0 && !map.has(liveCount)) {
+      map.set(liveCount, liveCompactionMarker);
+    }
+    return map;
+  }, [gameState?.campaign?.compaction?.markers, liveCompactionMarker]);
 
   useLayoutEffect(() => {
     const anchor = chatPrependScrollRef.current;
@@ -1155,6 +1172,7 @@ export default function App() {
   function applyGameSnapshot(state, options, { preserveRewrite = false, statusNotice = "" } = {}) {
     latestTurnNumberRef.current = Number(state?.turn_number || 0);
     currentStateVersionRef.current = String(state?.state_version || "");
+    setLiveCompactionMarker(null);
     setGameState(state);
     const mapped = mapMessages(state.chat_history || [], state.timeline || []);
     if (state?.in_flight_turn) {
@@ -2220,6 +2238,9 @@ export default function App() {
         }));
       },
       onNode: (node) => {
+        if (node?.metadata?.compaction_marker?.after_visible_count > 0) {
+          setLiveCompactionMarker(node.metadata.compaction_marker);
+        }
         pushWorkflowEvent(node);
       },
       onRag: (data) => {
@@ -5354,6 +5375,9 @@ export default function App() {
                       previousMessage?.sender === "player" &&
                       Number.isInteger(message.index);
                     const isFailedDmMessage = canRetryDmMessage && message.turnStatus === "failed";
+                    const compactionMarker = Number.isInteger(message.visibleDialogueCount)
+                      ? compactionMarkersByCount.get(message.visibleDialogueCount) || null
+                      : null;
                     return (
                       <div
                         key={message.renderKey || `${message.sender}-${message.index ?? globalIndex}`}
@@ -5441,6 +5465,26 @@ export default function App() {
                             )}
                           </div>
                         ) : null}
+                        {compactionMarker && (
+                          <div
+                            className={`chat-compaction-divider ${
+                              compactionMarker.kind === "chapter" ? "is-chapter" : ""
+                            }`}
+                            role="status"
+                            aria-label="剧情上下文已压缩"
+                            title={
+                              compactionMarker.kind === "chapter"
+                                ? `第 ${compactionMarker.chapter_number || ""} 章剧情已归档压缩，近期对话仍保留完整原文`.trim()
+                                : compactionMarker.window_number
+                                  ? `前序对话已整编至上下文检查点 #${compactionMarker.window_number}，近期对话仍保留完整原文`
+                                  : "前序对话已整编压缩，近期对话仍保留完整原文"
+                            }
+                          >
+                            <span className="chat-compaction-divider-line" aria-hidden="true" />
+                            <span className="chat-compaction-divider-label">剧情上下文已压缩</span>
+                            <span className="chat-compaction-divider-line" aria-hidden="true" />
+                          </div>
+                        )}
                       </div>
                     );
                   })}
