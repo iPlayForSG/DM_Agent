@@ -92,7 +92,22 @@ MAX_TOOL_STEPS = 18
 MAX_SAFE_BATCH_SIZE = 6
 MAX_SIMULTANEOUS_CHECKS = 3
 CANCEL_INPUTS = {"取消", "算了", "暂不决定", "cancel"}
-TRANSIENT_ERRORS = ("timeout", "timed out", "rate limit", "429", "502", "503", "504", "connection", "temporary", "temporarily unavailable")
+TRANSIENT_ERRORS = (
+    "timeout",
+    "timed out",
+    "rate limit",
+    "429",
+    "502",
+    "503",
+    "504",
+    "connection",
+    "temporary",
+    "temporarily unavailable",
+    "returned invalid json",
+    "returned an empty response",
+    "contained no completed agent message",
+    "ended before turn.completed",
+)
 
 
 class DMTurnState(TypedDict, total=False):

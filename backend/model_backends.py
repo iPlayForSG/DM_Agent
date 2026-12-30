@@ -455,6 +455,9 @@ class CodingAgentCLIChatModel(BaseChatModel):
                 if isinstance(event.get("usage"), dict):
                     turn_usage = dict(event["usage"])
                 continue
+            if event_type == "agent_message_reset":
+                streamed_structured_text = ""
+                continue
             if event_type == "agent_message_delta":
                 delta_payload = str(event.get("delta") or "")
                 streamed_structured_text += delta_payload
@@ -737,19 +740,92 @@ class CodingAgentCLIChatModel(BaseChatModel):
         raise ValueError(f"Unsupported coding-agent CLI provider: {self.provider}")
 
     @staticmethod
-    def _extract_json_dict_from_text(text: str) -> Dict[str, Any]:
+    def _unescape_loose_json_string(raw_inner: str) -> str:
+        """在保留内部未转义字面双引号的前提下，安全还原合法 JSON 转义序列（\\n、\\\"、\\\\、\\uXXXX 等）。"""
+        out: List[str] = []
+        idx = 0
+        length = len(raw_inner)
+        simple_escapes = {
+            '"': '"',
+            "\\": "\\",
+            "/": "/",
+            "b": "\b",
+            "f": "\f",
+            "n": "\n",
+            "r": "\r",
+            "t": "\t",
+        }
+        while idx < length:
+            ch = raw_inner[idx]
+            if ch != "\\" or idx + 1 >= length:
+                out.append(ch)
+                idx += 1
+                continue
+            nxt = raw_inner[idx + 1]
+            if nxt in simple_escapes:
+                out.append(simple_escapes[nxt])
+                idx += 2
+                continue
+            if nxt == "u" and idx + 6 <= length:
+                hex_digits = raw_inner[idx + 2 : idx + 6]
+                if re.fullmatch(r"[0-9A-Fa-f]{4}", hex_digits):
+                    code = int(hex_digits, 16)
+                    if 0xD800 <= code <= 0xDBFF and idx + 12 <= length and raw_inner[idx + 6 : idx + 8] == "\\u":
+                        low_hex = raw_inner[idx + 8 : idx + 12]
+                        if re.fullmatch(r"[0-9A-Fa-f]{4}", low_hex):
+                            low = int(low_hex, 16)
+                            if 0xDC00 <= low <= 0xDFFF:
+                                out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+                                idx += 12
+                                continue
+                    out.append(chr(code))
+                    idx += 6
+                    continue
+            out.append(nxt)
+            idx += 2
+        return "".join(out)
+
+    @classmethod
+    def _extract_json_dict_from_text(cls, text: str) -> Dict[str, Any]:
         raw = str(text or "").strip()
         if not raw:
             raise ValueError("empty JSON payload")
-        fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.IGNORECASE | re.DOTALL)
+        fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", raw, re.IGNORECASE | re.DOTALL)
         if fenced:
-            raw = fenced.group(1).strip()
+            candidate = fenced.group(1).strip()
         else:
             start = raw.find("{")
             end = raw.rfind("}")
-            if start >= 0 and end > start:
-                raw = raw[start : end + 1]
-        parsed = json.loads(raw)
+            candidate = raw[start : end + 1] if (start >= 0 and end > start) else raw
+        try:
+            parsed = json.loads(candidate, strict=False)
+        except json.JSONDecodeError:
+            # 容错修复：长篇中文叙事中偶发在 "content": "..." 内部混入未转义 ASCII 双引号，只要外层骨架与 tool_calls 数组合法即可无损还原
+            m_forward = re.match(
+                r'^\{\s*"content"\s*:\s*"(.*)"\s*,\s*"tool_calls"\s*:\s*(\[.*\])\s*\}$',
+                candidate,
+                re.DOTALL,
+            )
+            if m_forward:
+                tc_parsed = json.loads(m_forward.group(2), strict=False)
+                if isinstance(tc_parsed, list):
+                    return {
+                        "content": cls._unescape_loose_json_string(m_forward.group(1)),
+                        "tool_calls": tc_parsed,
+                    }
+            m_reverse = re.match(
+                r'^\{\s*"tool_calls"\s*:\s*(\[.*?\])\s*,\s*"content"\s*:\s*"(.*)"\s*\}$',
+                candidate,
+                re.DOTALL,
+            )
+            if m_reverse:
+                tc_parsed = json.loads(m_reverse.group(1), strict=False)
+                if isinstance(tc_parsed, list):
+                    return {
+                        "content": cls._unescape_loose_json_string(m_reverse.group(2)),
+                        "tool_calls": tc_parsed,
+                    }
+            raise
         if not isinstance(parsed, dict):
             raise ValueError("response was not a JSON object")
         return parsed

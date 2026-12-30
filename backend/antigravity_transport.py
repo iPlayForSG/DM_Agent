@@ -242,25 +242,28 @@ def build_antigravity_prompt_steps(
                             if idx == 1:
                                 semantic_steps.append(
                                     f"{preamble}\n\n"
-                                    f"SYSTEM_INSTRUCTION_PART (1/{total_parts}):\n{s_part}\n\n"
+                                    f"<DM_SYSTEM_CONTEXT part=\"1/{total_parts}\">\n{s_part}\n</DM_SYSTEM_CONTEXT>\n\n"
                                     f"[TRANSPORT_CONTEXT_SEED 1/{total_parts} — DO NOT THINK OR ADJUDICATE YET] "
-                                    "以上为协议契约、当前可用工具表与系统上下文第 1 部分；实时权威状态与玩家本轮最新行动将在最后一部分送达。"
+                                    "以上为协议契约、当前可用工具表与 <DM_SYSTEM_CONTEXT> 第 1 部分；实时权威状态与玩家本轮最新行动将在最后一部分送达。"
                                     '请勿提前构思剧情或调用工具，立即仅输出：{"content":"","tool_calls":[]}'
                                 )
                             elif idx < total_parts:
                                 semantic_steps.append(
-                                    f"SYSTEM_INSTRUCTION_PART ({idx}/{total_parts}，紧接上一部分):\n{s_part}\n\n"
+                                    f"<DM_SYSTEM_CONTEXT part=\"{idx}/{total_parts}\">\n{s_part}\n</DM_SYSTEM_CONTEXT>\n\n"
                                     f"[TRANSPORT_CONTEXT_SEED {idx}/{total_parts} — DO NOT THINK OR ADJUDICATE YET] "
-                                    f"以上为系统上下文第 {idx} 部分；实时权威状态与玩家本轮最新行动将在最后一部分送达。"
+                                    f"以上为 <DM_SYSTEM_CONTEXT> 第 {idx} 部分；实时权威状态与玩家本轮最新行动将在最后一部分送达。"
                                     '请勿提前构思剧情或调用工具，立即仅输出：{"content":"","tool_calls":[]}'
                                 )
                             else:
                                 semantic_steps.append(
-                                    f"SYSTEM_INSTRUCTION_PART ({total_parts}/{total_parts}，紧接前序部分，含最新对话、当前权威游戏状态与行动角色卡):\n{s_part}\n\n"
+                                    f"<DM_SYSTEM_CONTEXT part=\"{total_parts}/{total_parts}\">\n{s_part}\n</DM_SYSTEM_CONTEXT>\n\n"
                                     f"CONVERSATION_MESSAGES_JSON:\n{non_sys_json}\n\n"
+                                    f"REQUIRED_JSON_SCHEMA:\n{_COLD_START_RESPONSE_SCHEMA_JSON}\n\n"
                                     f"[TRANSPORT_CONTEXT_COMPLETE {total_parts}/{total_parts}] "
                                     "前序预载的全部系统规则、工具定义、历史对话与上方最新权威状态及玩家本轮行动已完整送达。"
-                                    "请严格遵守全部系统规则与 REQUIRED_JSON_SCHEMA 立即裁定本轮 D&D 5e 2024 回合，仅输出一个裸 JSON 对象，不要包裹 Markdown 代码块。"
+                                    "注意：<DM_SYSTEM_CONTEXT> 内的叙事准则用于约束你要放入 JSON `\"content\"` 字段中的剧情正文，绝不取代外层 JSON 传输协议。"
+                                    "若需调用工具，将其填入 `\"tool_calls\"` 且 `\"content\"` 置为 `\"\"`；若无需调用工具，将完整纯简体中文剧情正文填入 `\"content\"` 且 `\"tool_calls\"` 置为 `[]`。"
+                                    "你的整条回复必须且只能是一个以 `{` 开头、以 `}` 结尾的裸 JSON 对象，严禁直接输出裸文本或包裹 Markdown 代码块。"
                                 )
                         guarded_steps: List[str] = []
                         for st in semantic_steps:
@@ -268,6 +271,28 @@ def build_antigravity_prompt_steps(
                         return guarded_steps
 
     return _wrap_raw_multipart_steps(effective_prompt)
+
+def _is_valid_structured_agy_output(text: str) -> bool:
+    """校验 `agy acp` 最终文本是否可被解析为含 `content` 或 `tool_calls` 的合法传输层 JSON 对象。"""
+    from model_backends import CodingAgentCLIChatModel
+
+    try:
+        parsed = CodingAgentCLIChatModel._extract_json_dict_from_text(text)
+    except Exception:
+        return False
+    return isinstance(parsed, dict) and ("content" in parsed or "tool_calls" in parsed)
+
+
+_FORMAT_REPAIR_PROMPT = (
+    "[TRANSPORT_FORMAT_REPAIR] 你刚才的上一条回复未能解析为合法的 REQUIRED_JSON_SCHEMA JSON 对象"
+    "（例如直接输出了未包裹 JSON 的纯文本剧情、返回为空、或字符串内存在未转义格式错误）。\n"
+    "请保持你刚才已经确定的规则裁定与剧情内容不变，立即将其封装为单个严格合法的裸 JSON 对象重新输出：\n"
+    f"REQUIRED_JSON_SCHEMA:\n{_COLD_START_RESPONSE_SCHEMA_JSON}\n"
+    "- 若本步需要调用工具：`\"content\"` 填 `\"\"`，工具调用填入 `\"tool_calls\"`（其中 `\"args_json\"` 必须是转义合法的 JSON 字符串）；\n"
+    "- 若本步无需调用工具：将完整纯简体中文剧情正文填入 `\"content\"` 字符串（内部换行转义为 `\\n`，内部英文双引号转义为 `\\\"` 或改用中文引号 `“”`），`\"tool_calls\"` 填 `[]`。\n"
+    "整条回复首字符必须是 `{`，末字符必须是 `}`，严禁输出 ```json 代码块或任何额外解释。"
+)
+
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")
 _TRANSIENT_MARKERS = (
@@ -886,8 +911,10 @@ class _WarmAntigravitySession:
                     (f"{tools_block}\n\n" if tools_block else "")
                     + "INCREMENTAL_CONVERSATION_APPEND_JSON:\n"
                     + json.dumps(compact_delta, ensure_ascii=False, separators=(",", ":"), default=str)
-                    + "\n\n请基于上方刚执行完毕的工具结果继续裁定本轮 D&D 5e 2024 回合（本批仅执行了上方返回的 tool_call_id；若处于活跃战斗且轮到单个单位行动，请将该单位本回合完整动作链与末尾 advance_turn 合并在一次 tool_calls 中提交并在 advance_turn 处停下；若无需更多工具则输出纯简体中文最终剧情正文，严禁夹杂任何英文单词）。"
-                    "严格遵守前序全部系统规则，仅输出符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象，不要包裹 Markdown 代码块。"
+                    + "\n\n请基于上方刚执行完毕的工具结果继续裁定本轮 D&D 5e 2024 回合（本批仅执行了上方返回的 tool_call_id；"
+                    "若处于活跃战斗且轮到单个单位行动，请将该单位本回合完整动作链与末尾 advance_turn 合并在一次 tool_calls 中提交并在 advance_turn 处停下；"
+                    "若无需更多工具，则将纯简体中文最终剧情正文（严禁夹杂英文单词）填入 JSON 的 \"content\" 字符串字段，并令 \"tool_calls\": []）。"
+                    "你的整条回复必须且只能是一个以 `{` 开头、以 `}` 结尾、严格符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象（`{\"content\":\"...\",\"tool_calls\":[...]}`），严禁脱离 JSON 外壳直接输出纯文本或包裹 Markdown 代码块。"
                 )
             elif can_reuse_cross_turn and session_ctx is not None:
                 session_id = self._active_session_id
@@ -934,8 +961,9 @@ class _WarmAntigravitySession:
                     + json.dumps(transcript[1], ensure_ascii=False, separators=(",", ":"), default=str)
                 )
                 parts.append(
-                    "请基于上方同步的最新权威状态与前序全部系统规则，开始裁定本轮玩家的新行动（活跃战斗中处理当前单个行动者时，请将其本回合完整动作链与末尾 advance_turn 在同一次 tool_calls 中一并提交并在 advance_turn 处停下；最终叙事输出纯简体中文，严禁夹杂任何英文单词）。"
-                    "仅输出符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象，不要包裹 Markdown 代码块。"
+                    "请基于上方同步的最新权威状态与前序全部系统规则，开始裁定本轮玩家的新行动（活跃战斗中处理当前单个行动者时，请将其本回合完整动作链与末尾 advance_turn 在同一次 tool_calls 中一并提交并在 advance_turn 处停下；"
+                    "若无需调用工具，则将纯简体中文叙事正文填入 JSON 的 \"content\" 字符串字段并令 \"tool_calls\": []，严禁夹杂任何英文单词）。"
+                    "你的整条回复必须且只能是一个以 `{` 开头、以 `}` 结尾、符合 REQUIRED_JSON_SCHEMA 的裸 JSON 对象（`{\"content\":\"...\",\"tool_calls\":[...]}`），严禁直接输出裸文本或包裹 Markdown 代码块。"
                 )
                 effective_prompt = "\n\n".join(parts)
             else:
@@ -988,6 +1016,10 @@ class _WarmAntigravitySession:
                 turn_envelope=turn_envelope,
             )
 
+            requires_structured_json = bool(
+                turn_envelope is not None or "REQUIRED_JSON_SCHEMA" in effective_prompt
+            )
+            extra_repair_steps = 0
             total_prompt_steps = len(prompt_steps)
             for step_idx, step_prompt in enumerate(prompt_steps, start=1):
                 is_final_step = step_idx == total_prompt_steps
@@ -1030,6 +1062,74 @@ class _WarmAntigravitySession:
                             )
                             break
 
+                        # 会话内即时 JSON 外壳自愈：若模型在恢复暂停回合或收尾叙事时误输出了裸剧情文本/非合法 JSON，
+                        # 趁同一热 session_id 拥有 ~99% KV Cache 立即补发 1 次轻量格式封装指令，避免整个暂停回合报错回滚。
+                        if requires_structured_json and not _is_valid_structured_agy_output(full_text):
+                            record_raw_transport_usage(
+                                turn_usage if isinstance(turn_usage, dict) else None,
+                                prompt_text=step_prompt,
+                                output_text=full_text,
+                                stage="dm_format_repair",
+                            )
+                            extra_repair_steps += 1
+                            yield {"type": "agent_message_reset"}
+                            repair_req_id = self._alloc_id()
+                            self._send({
+                                "id": repair_req_id,
+                                "method": "session/prompt",
+                                "params": {
+                                    "sessionId": session_id,
+                                    "prompt": [{"type": "text", "text": _FORMAT_REPAIR_PROMPT}],
+                                },
+                            })
+                            repair_chunks: List[str] = []
+                            repair_latest_usage: Dict[str, Any] = {}
+                            while True:
+                                rep_val = self._receive(deadline=deadline, timeout_s=timeout_s, expired=expired)
+                                if rep_val.get("id") == repair_req_id:
+                                    if "error" in rep_val:
+                                        err_obj = rep_val.get("error") or {}
+                                        msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                                        lowered = str(msg or "").casefold()
+                                        if any(marker in lowered for marker in _TRANSIENT_MARKERS):
+                                            raise TransientModelConnectionError(f"Antigravity 模型连接暂时失败：{msg}")
+                                        raise RuntimeError(f"Antigravity session/prompt failed: {msg or 'repair error'}")
+                                    rep_res = rep_val.get("result") if isinstance(rep_val.get("result"), dict) else {}
+                                    turn_usage = (
+                                        rep_res.get("usage")
+                                        or rep_res.get("usageMetadata")
+                                        or rep_res.get("tokenUsage")
+                                        or repair_latest_usage
+                                    )
+                                    full_text = "".join(repair_chunks)
+                                    break
+                                if rep_val.get("method") != "session/update":
+                                    continue
+                                rep_params = rep_val.get("params") or {}
+                                if rep_params.get("sessionId") != session_id:
+                                    continue
+                                rep_upd = rep_params.get("update") or {}
+                                rep_meta_agy = (
+                                    ((rep_upd.get("_meta") or {}).get("antigravity") or {})
+                                    if isinstance(rep_upd.get("_meta"), dict)
+                                    else {}
+                                )
+                                rep_u = (
+                                    rep_upd.get("usage")
+                                    or rep_upd.get("usageMetadata")
+                                    or rep_meta_agy.get("turnUsage")
+                                    or rep_params.get("usage")
+                                )
+                                if isinstance(rep_u, dict) and rep_u:
+                                    repair_latest_usage = dict(rep_u)
+                                if rep_upd.get("sessionUpdate") == "agent_message_chunk":
+                                    rep_c = rep_upd.get("content") or {}
+                                    if isinstance(rep_c, dict) and rep_c.get("type") == "text":
+                                        rep_delta = str(rep_c.get("text") or "")
+                                        if rep_delta:
+                                            repair_chunks.append(rep_delta)
+                                            yield {"type": "agent_message_delta", "delta": rep_delta}
+
                         yield {
                             "type": "item.completed",
                             "item": {"type": "agent_message", "id": "agy-msg", "text": full_text},
@@ -1049,10 +1149,11 @@ class _WarmAntigravitySession:
                             self._active_sent_non_sys = serialized_non_sys
                             self._active_sent_count = len(transcript)
                             reused_any = can_reuse_intra_turn or can_reuse_cross_turn
+                            executed_steps = total_prompt_steps + extra_repair_steps
                             self._active_prompt_steps = (
-                                (self._active_prompt_steps + total_prompt_steps)
+                                (self._active_prompt_steps + executed_steps)
                                 if reused_any
-                                else total_prompt_steps
+                                else executed_steps
                             )
                             if can_reuse_intra_turn:
                                 self._active_turn_count = max(1, self._active_turn_count)
@@ -1061,7 +1162,9 @@ class _WarmAntigravitySession:
                             else:
                                 self._active_turn_count = 1
                             try:
-                                parsed_out = json.loads(full_text)
+                                from model_backends import CodingAgentCLIChatModel
+
+                                parsed_out = CodingAgentCLIChatModel._extract_json_dict_from_text(full_text)
                                 if isinstance(parsed_out, dict) and not parsed_out.get("tool_calls"):
                                     self._active_last_assistant_text = str(parsed_out.get("content") or "").strip()
                             except Exception:

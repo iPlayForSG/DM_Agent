@@ -383,6 +383,103 @@ class AntigravityTransportTests(unittest.TestCase):
             else:
                 self.assertIn("[TRANSPORT_MULTIPART_FINAL ", step_text)
 
+    def test_plain_text_post_resume_drift_self_heals_in_same_acp_session_and_loose_quotes_parse(self) -> None:
+        # 1) Verify deterministic loose-JSON parser handles unescaped ASCII quotes and raw newlines inside content
+        broken_quote_json = '{"content": "梅拉压低声音说："当心脚下泥坑！"\n随即拉满紫杉长弓。", "tool_calls": []}'
+        salvaged = CodingAgentCLIChatModel._extract_json_dict_from_text(broken_quote_json)
+        self.assertIn('梅拉压低声音说："当心脚下泥坑！"', salvaged["content"])
+        self.assertEqual(salvaged["tool_calls"], [])
+
+        # 2) Verify in-session self-healing when agy acp emits bare narrative prose without JSON braces (char 0 error)
+        class DriftThenRepairAcpProcess(FakeAcpProcess):
+            def __init__(self):
+                self.prompt_calls = 0
+                super().__init__()
+
+            def _handle(self, req: dict) -> None:
+                if req.get("method") == "session/prompt":
+                    self.prompt_calls += 1
+                    req_id = req.get("id")
+                    prompt_text = req["params"]["prompt"][0]["text"]
+                    if self.prompt_calls == 1:
+                        # Simulate post-resume drift: model outputs bare Chinese narrative with zero JSON braces
+                        self._emit({
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": "sess-1",
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "沐瑞安拨开焦黑柳条，发现泥地里嵌着半枚青铜齿轮。"},
+                                },
+                            },
+                        })
+                        self._emit({
+                            "id": req_id,
+                            "result": {
+                                "stopReason": "end_turn",
+                                "usage": {"inputTokens": 20000, "cachedReadTokens": 18000, "outputTokens": 30},
+                            },
+                        })
+                        return
+                    # Second call must be the in-session [TRANSPORT_FORMAT_REPAIR] prompt on the SAME sessionId
+                    assert "[TRANSPORT_FORMAT_REPAIR]" in prompt_text
+                    self._emit({
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "sess-1",
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {
+                                    "type": "text",
+                                    "text": '{"content":"沐瑞安拨开焦黑柳条，发现泥地里嵌着半枚青铜齿轮。","tool_calls":[]}',
+                                },
+                            },
+                        },
+                    })
+                    self._emit({
+                        "id": req_id,
+                        "result": {
+                            "stopReason": "end_turn",
+                            "usage": {"inputTokens": 400, "cachedReadTokens": 38030, "outputTokens": 38},
+                        },
+                    })
+                    return
+                super()._handle(req)
+
+        fake_proc = DriftThenRepairAcpProcess()
+        with patch("antigravity_transport.subprocess.Popen", return_value=fake_proc), patch(
+            "antigravity_transport._stop_process"
+        ), patch("antigravity_transport._cleanup_conversations_async"), patch(
+            "model_backends.resolve_cli_command", return_value="/fake/agy"
+        ):
+            model = CodingAgentCLIChatModel(
+                provider=ANTIGRAVITY_CLI_PROVIDER,
+                command="agy",
+                model_name="gemini-4-hydrogen",
+                reasoning_effort="high",
+                timeout_s=30,
+            )
+            msgs = [
+                SystemMessage(content="DM 规则"),
+                HumanMessage(content="上前翻查焦黑残骸"),
+                AIMessage(content="", tool_calls=[{"id": "c1", "name": "request_player_choice", "args": {"prompt": "如何翻查？", "options": ["用匕首拨开"]}}]),
+                ToolMessage(content='{"ok":true,"choice":"用匕首拨开"}', tool_call_id="c1", name="request_player_choice"),
+            ]
+            with capture_token_usage() as cap:
+                chunks = list(model.stream(msgs))
+                merged = message_chunk_to_message(reduce(lambda a, b: a + b, chunks))
+                from token_usage import record_model_usage
+
+                record_model_usage(merged, prompt_messages=msgs, stage="dm_model")
+            close_antigravity_sessions()
+
+        self.assertEqual(fake_proc.prompt_calls, 2)
+        new_reqs = [r for r in fake_proc.requests if r.get("method") == "session/new"]
+        self.assertEqual(len(new_reqs), 1, "Repair must execute inside the exact same warm ACP session")
+        self.assertEqual(merged.content, "沐瑞安拨开焦黑柳条，发现泥地里嵌着半枚青铜齿轮。")
+        self.assertEqual(merged.tool_calls, [])
+        self.assertEqual(cap.summary.llm_calls, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
