@@ -287,6 +287,46 @@ class CodingAgentCLIChatModelTests(unittest.TestCase):
         self.assertIn("JSON 解析失败", exec_res.error)
         self.assertEqual(state.rules_time_seconds, 0)
 
+    def test_double_emitted_json_with_thought_slip_picks_clean_final_object_without_leaking_self_talk(self) -> None:
+        first_json = (
+            '{"content":"","tool_calls":['
+            '{"id":"tc_1","name":"lookup_world_entry","args_json":"{\\"query\\":\\"欧布兰丝\\"}"},'
+            '{"id":"tc_2","name":"set_scene","args_json":"{\\"scene\\":\\"exploration\\",\\"location\\":\\"灯光剧院外\\"}"}'
+            "]}"
+        )
+        thought_slip = (
+            'Schema valid. Wait—did I accidentally append "Schema valid."? '
+            "Let me NOT output anything outside JSON! Let's double-check: no trailing text."
+        )
+        second_json = (
+            '{"content":"","tool_calls":['
+            '{"id":"tc_1","name":"lookup_world_entry","args_json":"{\\"query\\":\\"欧布兰丝\\"}"},'
+            '{"id":"tc_2","name":"set_scene","args_json":"{\\"scene\\":\\"exploration\\",\\"location\\":\\"灯光剧院外\\"}"}'
+            "]}"
+        )
+        slipped_output = f"{first_json}{thought_slip}{second_json}"
+
+        extracted = CodingAgentCLIChatModel._extract_json_dict_from_text(slipped_output)
+        self.assertEqual(extracted["content"], "")
+        self.assertNotIn("Schema valid", extracted["content"])
+        self.assertNotIn("欧布兰丝", extracted["content"])
+        self.assertEqual(len(extracted["tool_calls"]), 2)
+        self.assertEqual(extracted["tool_calls"][0]["name"], "lookup_world_entry")
+
+        # Also verify narrative double-emit picks the second corrected narrative cleanly
+        slipped_narrative = (
+            '{"content":"","tool_calls":[]}'
+            "Wait, I should write the Chinese narration in content!"
+            '{"content":"夜风吹过海港区安静的石板长街。","tool_calls":[]}'
+        )
+        self.assertEqual(
+            CodingAgentCLIChatModel._extract_partial_content(slipped_narrative),
+            "夜风吹过海港区安静的石板长街。",
+        )
+        extracted_nar = CodingAgentCLIChatModel._extract_json_dict_from_text(slipped_narrative)
+        self.assertEqual(extracted_nar["content"], "夜风吹过海港区安静的石板长街。")
+        self.assertEqual(extracted_nar["tool_calls"], [])
+
     @unittest.skipUnless(
         os.getenv("DM_AGENT_RUN_CODEX_CLI_STREAM_TEST") == "1",
         "set DM_AGENT_RUN_CODEX_CLI_STREAM_TEST=1 to call the installed Codex CLI",

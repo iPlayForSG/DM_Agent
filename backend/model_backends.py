@@ -647,12 +647,16 @@ class CodingAgentCLIChatModel(BaseChatModel):
 
     @staticmethod
     def _extract_partial_content(raw_json: str) -> str:
-        """Decode the complete prefix of the structured `content` JSON string."""
+        """Decode the complete prefix of the latest top-level structured `content` JSON string."""
 
-        match = re.search(r'"content"\s*:\s*"', str(raw_json or ""))
-        if not match:
+        raw_str = str(raw_json or "")
+        matches = list(re.finditer(r'\{\s*"content"\s*:\s*"', raw_str)) or list(
+            re.finditer(r'"content"\s*:\s*"', raw_str)
+        )
+        if not matches:
             return ""
-        source = str(raw_json)[match.end():]
+        match = matches[-1]
+        source = raw_str[match.end() :]
         decoded: List[str] = []
         index = 0
         escapes = {"\"": "\"", "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
@@ -800,25 +804,59 @@ class CodingAgentCLIChatModel(BaseChatModel):
         try:
             parsed = json.loads(candidate, strict=False)
         except json.JSONDecodeError:
-            # 容错修复：长篇中文叙事中偶发在 "content": "..." 内部混入未转义 ASCII 双引号，只要外层骨架与 tool_calls 数组合法即可无损还原
+            # 1) 优先用 raw_decode 扫描所有独立顶层 JSON 对象：
+            #    当模型偶发 `<thought>` 边界滑脱（如输出 `{JSON_1}Schema valid. Wait...{JSON_2}` 或末尾附带自检尾巴）时，
+            #    精准提取最后一个完整合法的协议 JSON 对象，严禁将中间的自检碎碎念或私密工具入参吞入 content。
+            decoder = json.JSONDecoder(strict=False)
+            valid_schema_dicts: List[Dict[str, Any]] = []
+            valid_partial_dicts: List[Dict[str, Any]] = []
+            scan_pos = 0
+            raw_len = len(raw)
+            while scan_pos < raw_len:
+                brace_idx = raw.find("{", scan_pos)
+                if brace_idx < 0:
+                    break
+                try:
+                    obj, end_idx = decoder.raw_decode(raw, brace_idx)
+                except json.JSONDecodeError:
+                    scan_pos = brace_idx + 1
+                    continue
+                if isinstance(obj, dict):
+                    if "content" in obj and "tool_calls" in obj and isinstance(obj.get("tool_calls"), list):
+                        valid_schema_dicts.append(obj)
+                        scan_pos = max(brace_idx + 1, end_idx)
+                        continue
+                    if "content" in obj or "tool_calls" in obj:
+                        valid_partial_dicts.append(obj)
+                scan_pos = brace_idx + 1
+            if valid_schema_dicts:
+                return valid_schema_dicts[-1]
+            if valid_partial_dicts:
+                return valid_partial_dicts[-1]
+
+            # 2) 单对象内部未转义英文双引号容错：锚定到最后一个 `{"content":` 起点，且严禁跨越含 `"tool_calls"` 的多对象边界
+            open_positions = [m.start() for m in re.finditer(r'\{\s*"content"\s*:\s*"', candidate)]
+            single_candidate = candidate[open_positions[-1] :] if open_positions else candidate
             m_forward = re.match(
-                r'^\{\s*"content"\s*:\s*"(.*)"\s*,\s*"tool_calls"\s*:\s*(\[.*\])\s*\}$',
-                candidate,
+                r'^\{\s*"content"\s*:\s*"(.*)"\s*,\s*"tool_calls"\s*:\s*(\[.*?\])\s*\}$',
+                single_candidate,
                 re.DOTALL,
             )
-            if m_forward:
+            if m_forward and '"tool_calls"' not in m_forward.group(1):
                 tc_parsed = json.loads(m_forward.group(2), strict=False)
                 if isinstance(tc_parsed, list):
                     return {
                         "content": cls._unescape_loose_json_string(m_forward.group(1)),
                         "tool_calls": tc_parsed,
                     }
+            rev_positions = [m.start() for m in re.finditer(r'\{\s*"tool_calls"\s*:\s*\[', candidate)]
+            rev_candidate = candidate[rev_positions[-1] :] if rev_positions else candidate
             m_reverse = re.match(
                 r'^\{\s*"tool_calls"\s*:\s*(\[.*?\])\s*,\s*"content"\s*:\s*"(.*)"\s*\}$',
-                candidate,
+                rev_candidate,
                 re.DOTALL,
             )
-            if m_reverse:
+            if m_reverse and '"tool_calls"' not in m_reverse.group(2):
                 tc_parsed = json.loads(m_reverse.group(1), strict=False)
                 if isinstance(tc_parsed, list):
                     return {
