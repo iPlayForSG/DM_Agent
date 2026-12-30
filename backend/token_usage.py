@@ -514,3 +514,29 @@ def record_model_usage(
     if active is not None:
         active.record(call_usage, stage=stage)
     return call_usage
+
+
+def record_raw_transport_usage(
+    raw_usage: Optional[Dict[str, Any]],
+    *,
+    prompt_text: str = "",
+    output_text: str = "",
+    stage: str = "dm_context_seed",
+) -> Optional[TokenUsageSummary]:
+    """记录传输层分步预热（如超长冷启动分片）额外产生的模型调用账单，计入总 Token 与缓存统计但不污染 `dm_model` 单步窗口水位。"""
+    active = _ACTIVE_USAGE_CAPTURE.get()
+    if active is None:
+        return None
+    exact = (
+        normalize_single_call_usage(raw_usage=raw_usage)
+        if isinstance(raw_usage, dict) and raw_usage
+        else None
+    )
+    if exact is not None:
+        call_usage = exact
+    elif prompt_text:
+        call_usage = estimate_call_usage(prompt_text=prompt_text, output_text=output_text)
+    else:
+        return None
+    active.record(call_usage, stage=stage)
+    return call_usage

@@ -13,16 +13,21 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 os.environ.setdefault("DM_AGENT_SKIP_DOTENV", "1")
 
-from langchain_core.messages import HumanMessage, message_chunk_to_message
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_chunk_to_message
 
 from antigravity_transport import (
+    _MAX_SINGLE_PROMPT_UTF8_BYTES,
     _idle_timeout_seconds,
+    _utf8_len,
     acp_server_command,
+    build_antigravity_prompt_steps,
     close_antigravity_sessions,
     resolve_acp_model_id,
+    split_text_utf8_lossless,
     stream_antigravity_events,
 )
 from model_backends import ANTIGRAVITY_CLI_PROVIDER, CodingAgentCLIChatModel
+from token_usage import capture_token_usage
 
 
 AVAILABLE_AGY_MODELS = [
@@ -112,6 +117,29 @@ class FakeAcpProcess:
             if self._inject_host_tool_call:
                 self._emit({"id": 999, "method": "fs/write_text_file", "params": {"path": "x"}})
                 return
+            prompt_blocks = (req.get("params") or {}).get("prompt") or []
+            prompt_text = "".join(
+                str(b.get("text") or "") for b in prompt_blocks if isinstance(b, dict)
+            )
+            if "[TRANSPORT_CONTEXT_SEED " in prompt_text or "[TRANSPORT_MULTIPART_BUFFER " in prompt_text:
+                self._emit({
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "sess-1",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": '{"content":"SEED_ACK_SHOULD_NOT_LEAK","tool_calls":[]}'},
+                        },
+                    },
+                })
+                self._emit({
+                    "id": req_id,
+                    "result": {
+                        "stopReason": "end_turn",
+                        "usage": {"inputTokens": 36000, "cachedReadTokens": 0, "outputTokens": 12},
+                    },
+                })
+                return
             # 私有思考块绝不能被当作公开正文输出
             self._emit({
                 "method": "session/update",
@@ -146,7 +174,13 @@ class FakeAcpProcess:
                     },
                 },
             })
-            self._emit({"id": req_id, "result": {"stopReason": "end_turn"}})
+            self._emit({
+                "id": req_id,
+                "result": {
+                    "stopReason": "end_turn",
+                    "usage": {"inputTokens": 31000, "cachedReadTokens": 35500, "outputTokens": 45},
+                },
+            })
 
 
 class AntigravityTransportTests(unittest.TestCase):
@@ -250,6 +284,104 @@ class AntigravityTransportTests(unittest.TestCase):
                 self.assertTrue(payload["configured"])
             finally:
                 dm.close()
+
+    def test_oversized_cold_start_splits_under_120kb_records_seed_usage_and_preserves_intra_turn_reuse(self) -> None:
+        dialogue_turns = []
+        for idx in range(1, 36):
+            dialogue_turns.append(
+                f"USER: 第{idx}轮玩家探索果园与农庄的详细行动说明。\n"
+                f"ASSISTANT: " + ("秋末寒雾笼罩着汉森农庄外的排水沟与歪斜苹果树影，远处旧磨坊轮廓隐现。" * 48)
+            )
+        huge_system = (
+            "核心主持信条与 D&D 2024 规则。\n\n"
+            "近期可见对话：\n"
+            + "\n".join(dialogue_turns)
+            + "\n\n当前权威游戏状态：\n当前行动队员角色卡：沐瑞安（吟游诗人2级，携带牛眼提灯与8瓶燃油）"
+        )
+        player_action = "用附赠动作点燃提灯，然后向怪物投掷燃油瓶"
+
+        fake_proc = FakeAcpProcess()
+        with patch("antigravity_transport.subprocess.Popen", return_value=fake_proc), patch(
+            "antigravity_transport._stop_process"
+        ), patch("antigravity_transport._cleanup_conversations_async"), patch(
+            "model_backends.resolve_cli_command", return_value="/fake/agy"
+        ):
+            model = CodingAgentCLIChatModel(
+                provider=ANTIGRAVITY_CLI_PROVIDER,
+                command="agy",
+                model_name="gemini-4-hydrogen",
+                reasoning_effort="high",
+                timeout_s=30,
+            )
+            init_messages = [SystemMessage(content=huge_system), HumanMessage(content=player_action)]
+            with capture_token_usage() as usage_cap:
+                chunks = list(model.stream(init_messages))
+                merged = message_chunk_to_message(reduce(lambda a, b: a + b, chunks))
+                from token_usage import record_model_usage
+
+                record_model_usage(merged, prompt_messages=init_messages, stage="dm_model")
+
+            # Follow-up intra-turn tool step must reuse the same session_id without opening a second session/new
+            followup_messages = [
+                *init_messages,
+                AIMessage(content="", tool_calls=[{"id": "c1", "name": "lookup_rules", "args": {"query": "躲藏"}}]),
+                ToolMessage(content='{"ok": true, "snippet": "躲藏动作需要隐匿检定"}', tool_call_id="c1", name="lookup_rules"),
+            ]
+            followup_chunks = list(model.stream(followup_messages))
+            self.assertTrue(followup_chunks)
+            close_antigravity_sessions()
+
+        # Verify zero seed text leaked into streamed content
+        streamed_text = "".join(c.content for c in chunks if c.content)
+        self.assertEqual(streamed_text, "海雾笼罩着旧码头。")
+        self.assertNotIn("SEED_ACK_SHOULD_NOT_LEAK", streamed_text)
+
+        prompt_reqs = [r for r in fake_proc.requests if r.get("method") == "session/prompt"]
+        new_reqs = [r for r in fake_proc.requests if r.get("method") == "session/new"]
+        self.assertEqual(len(new_reqs), 1, "Intra-turn step must reuse the warm seeded ACP session")
+        self.assertGreaterEqual(len(prompt_reqs), 3, "Expected >=2 cold-start steps + 1 intra-turn step")
+
+        for req in prompt_reqs:
+            sent_text = req["params"]["prompt"][0]["text"]
+            self.assertLessEqual(
+                _utf8_len(sent_text),
+                _MAX_SINGLE_PROMPT_UTF8_BYTES,
+                "Every single session/prompt packet must stay strictly within the 120KB safe UTF-8 budget",
+            )
+
+        # Final cold-start step (prompt_reqs[-2]) must carry the intact active character card and player's latest action
+        final_cold_text = prompt_reqs[-2]["params"]["prompt"][0]["text"]
+        self.assertIn("当前行动队员角色卡：沐瑞安", final_cold_text)
+        self.assertIn(player_action, final_cold_text)
+
+        # Billing usage sums both seed (36,000 in + 12 out) and final (31,000 uncached + 35,500 cached = 66,500 in + 45 out),
+        # while peak_call_context_tokens reflects only the true single-step context window (66,545), never double-counted!
+        self.assertEqual(usage_cap.summary.llm_calls, 2)
+        self.assertEqual(usage_cap.summary.input_tokens, 36000 + 66500)
+        self.assertEqual(usage_cap.summary.cached_input_tokens, 35500)
+        self.assertEqual(usage_cap.peak_call_context_tokens, 66545)
+
+    def test_lossless_utf8_splitter_and_raw_multipart_guardrail_preserve_unicode_and_json_escapes(self) -> None:
+        # Construct >250KB raw JSON-escaped text with dense Chinese + \uXXXX escapes right around cut boundaries
+        piece = '章节归档记录：沐瑞安与沐诗雨在深水城调查\\n"格罗之石"线索\\u4e2d\\u6587校验。'
+        raw_huge = piece * 3200
+        self.assertGreater(_utf8_len(raw_huge), 250_000)
+
+        parts = split_text_utf8_lossless(raw_huge, max_chunk_bytes=60_000)
+        self.assertGreaterEqual(len(parts), 4)
+        self.assertEqual("".join(parts), raw_huge)
+        for p in parts:
+            self.assertLessEqual(_utf8_len(p), 60_000)
+            self.assertFalse(p.endswith("\\"), "Chunk must not split a trailing backslash escape")
+
+        wrapped_steps = build_antigravity_prompt_steps(raw_huge, is_cold_start=False, turn_envelope=None)
+        self.assertGreaterEqual(len(wrapped_steps), 3)
+        for idx, step_text in enumerate(wrapped_steps, start=1):
+            self.assertLessEqual(_utf8_len(step_text), _MAX_SINGLE_PROMPT_UTF8_BYTES)
+            if idx < len(wrapped_steps):
+                self.assertIn("[TRANSPORT_MULTIPART_BUFFER ", step_text)
+            else:
+                self.assertIn("[TRANSPORT_MULTIPART_FINAL ", step_text)
 
 
 if __name__ == "__main__":

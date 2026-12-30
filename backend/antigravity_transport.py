@@ -18,6 +18,7 @@ import time
 from typing import Any, Dict, Iterator, List, Optional
 
 from codex_transport import TransientModelConnectionError, _stop_process
+from token_usage import record_raw_transport_usage
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,246 @@ _MAX_WARM_SESSIONS_PER_KEY = 2
 _MAX_REUSED_TURNS_PER_SESSION = 40
 _MAX_CROSS_TURN_STEPS_PER_SESSION = 120
 _MAX_INTRA_TURN_STEPS_PER_SESSION = 64
+
+# agy acp 底层对单次 session/prompt 用户输入有约 190KB UTF-8 硬截断上限（超出末尾会被截断为 `<truncated N bytes>`）；
+# 设定 120KB 单包安全上限与 104KB 分片目标负载，预留 >70KB 安全裕度，彻底消除冷启动/重写/长章归档时的末尾截断。
+_MAX_SINGLE_PROMPT_UTF8_BYTES = 120_000
+_TARGET_CHUNK_BODY_UTF8_BYTES = 104_000
+_COLD_START_TRANSPORT_HEADER = (
+    "You are the language-model transport inside a D&D application. "
+    "Do not inspect files, run commands, or use coding-agent tools. "
+    "Follow the supplied conversation and return exactly one JSON object matching the required schema. "
+    "If application tools are needed, put them in tool_calls (batching independent queries, ledger writes, "
+    "simultaneous non-combat party checks, or in active combat the current single combatant's complete turn "
+    "sequence ending at advance_turn), serialize each argument object into args_json, "
+    "and keep content empty \"\" or at most one <=20-char Chinese status phrase without pre-writing story. "
+    "Do not disclose private reasoning, hidden plot plans, or claim an outcome before a tool has resolved it. "
+    "Otherwise return the final assistant text in content and an empty tool_calls array. "
+    "Output raw JSON only without markdown code fences or preamble. "
+    "Never invent tool names or mutate game state yourself."
+)
+_COLD_START_RESPONSE_SCHEMA_JSON = (
+    '{"type":"object","properties":{"content":{"type":"string"},"tool_calls":{"type":"array","items":'
+    '{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"args_json":{"type":"string"}},'
+    '"required":["id","name","args_json"],"additionalProperties":false}}},"required":["content","tool_calls"],'
+    '"additionalProperties":false}'
+)
+
+
+def _utf8_len(text: str) -> int:
+    return len(str(text or "").encode("utf-8"))
+
+
+def _has_unescaped_at(text: str, pos: int) -> bool:
+    """检查 `text[pos]` 处的反斜杠起始序列是否未被前序奇数个反斜杠转义。"""
+    backslashes = 0
+    idx = pos - 1
+    while idx >= 0 and text[idx] == "\\":
+        backslashes += 1
+        idx -= 1
+    return (backslashes % 2) == 0
+
+
+def _find_safe_utf8_cut(text: str, max_bytes: int) -> int:
+    """在不切断 UTF-8 多字节字符与 JSON 转义序列的前提下，于 `<= max_bytes` 范围内优先寻找段落/对话轮次/句子边界。"""
+    if _utf8_len(text) <= max_bytes:
+        return len(text)
+    safe_budget = max(256, int(max_bytes))
+    prefix_decoded = text.encode("utf-8")[:safe_budget].decode("utf-8", errors="ignore")
+    limit_idx = max(1, len(prefix_decoded))
+    floor_idx = max(1, int(limit_idx * 0.62))
+
+    cut_idx = limit_idx
+    found_boundary = False
+    for sep, keep_len, check_escape in (
+        ("\n\nUSER: ", 2, False),
+        ("\nUSER: ", 1, False),
+        ("\n\n", 2, False),
+        ("\n", 1, False),
+        ("\\nUSER: ", 2, True),
+        ("\\n", 2, True),
+        ("},{", 2, False),
+        ("。", 1, False),
+        ("！", 1, False),
+        ("？", 1, False),
+        ("；", 1, False),
+        (", ", 2, False),
+        (" ", 1, False),
+    ):
+        search_end = limit_idx
+        while True:
+            pos = text.rfind(sep, floor_idx, search_end)
+            if pos < 0:
+                break
+            if check_escape and not _has_unescaped_at(text, pos):
+                search_end = pos
+                continue
+            candidate = pos + keep_len
+            if 0 < candidate <= limit_idx:
+                cut_idx = candidate
+                found_boundary = True
+                break
+        if found_boundary:
+            break
+
+    # 防护 JSON 字符串内部的 `\uXXXX` 或末尾悬挂单反斜杠 `\` 被从中间劈开
+    u_match = re.search(r"(\\u[0-9A-Fa-f]{0,3})$", text[:cut_idx])
+    if u_match and _has_unescaped_at(text, u_match.start(1)) and u_match.start(1) > 0:
+        cut_idx = u_match.start(1)
+    trailing_bs = 0
+    scan = cut_idx - 1
+    while scan >= 0 and text[scan] == "\\":
+        trailing_bs += 1
+        scan -= 1
+    if (trailing_bs % 2) == 1 and cut_idx > 1:
+        cut_idx -= 1
+
+    return max(1, min(limit_idx, cut_idx))
+
+
+def split_text_utf8_lossless(text: str, max_chunk_bytes: int = _TARGET_CHUNK_BODY_UTF8_BYTES) -> List[str]:
+    """将任意长文本按自然边界无损切分为每块均 `<= max_chunk_bytes` UTF-8 字节的有序列表（拼接后 100% 恒等于原文）。"""
+    raw = str(text or "")
+    if not raw or _utf8_len(raw) <= max_chunk_bytes:
+        return [raw]
+    chunks: List[str] = []
+    remaining = raw
+    while remaining:
+        if _utf8_len(remaining) <= max_chunk_bytes:
+            chunks.append(remaining)
+            break
+        cut = _find_safe_utf8_cut(remaining, max_chunk_bytes)
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:]
+    return chunks
+
+
+def _wrap_raw_multipart_steps(raw_prompt: str, max_body_bytes: int = _TARGET_CHUNK_BODY_UTF8_BYTES) -> List[str]:
+    """通用单包字节护栏：将任意超出单包安全上限的原始 Prompt 无损封装为多步顺序缓存段 + 最终拼接执行段。"""
+    if _utf8_len(raw_prompt) <= _MAX_SINGLE_PROMPT_UTF8_BYTES:
+        return [raw_prompt]
+    segments = split_text_utf8_lossless(raw_prompt, max_body_bytes)
+    total = len(segments)
+    if total <= 1:
+        return [raw_prompt]
+    steps: List[str] = []
+    for idx, seg in enumerate(segments, start=1):
+        if idx < total:
+            steps.append(
+                f"[TRANSPORT_MULTIPART_BUFFER {idx}/{total} — DO NOT THINK OR ADJUDICATE YET]\n"
+                f"单次请求超出单包字节上限，现按原文无损拆分为 {total} 段顺序送达。"
+                f"请将下方 `<<<SEGMENT_{idx}_START>>>` 与 `<<<SEGMENT_{idx}_END>>>` 之间的原文完整保留在上下文中，"
+                "切勿提前构思剧情、规划或调用工具，立即原样输出：\n"
+                '{"content":"","tool_calls":[]}\n'
+                f"<<<SEGMENT_{idx}_START>>>\n{seg}\n<<<SEGMENT_{idx}_END>>>"
+            )
+        else:
+            steps.append(
+                f"[TRANSPORT_MULTIPART_FINAL {idx}/{total} — CONCATENATE SEGMENTS 1..{total} AND EXECUTE NOW]\n"
+                f"请将前序 `<<<SEGMENT_1>>>` 至下方 `<<<SEGMENT_{total}>>>` 的内部原文按顺序无缝拼接（段与段之间不添加任何额外字符）"
+                "以还原完整无损请求，随后严格遵照完整指令与 REQUIRED_JSON_SCHEMA 立即执行并仅输出一个裸 JSON 对象（不要包裹 Markdown 代码块）：\n"
+                f"<<<SEGMENT_{idx}_START>>>\n{seg}\n<<<SEGMENT_{idx}_END>>>"
+            )
+    return steps
+
+
+def build_antigravity_prompt_steps(
+    effective_prompt: str,
+    *,
+    is_cold_start: bool = False,
+    turn_envelope: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """确保发往 `agy acp` `session/prompt` 的每一个单步负载均严格 `<= _MAX_SINGLE_PROMPT_UTF8_BYTES`（120KB）。
+    - 常规 <120KB 请求：原样单步直发（零额外开销）；
+    - 超长冷启动请求（如长章节中重启后端或执行重写/重试）：优先按语义拆分为「协议+工具表+前序系统规则与较早历史预热步」+「近期对话与实时战术状态+玩家最新行动正式步」，保留首尾注意力结构与高 KV Cache 命中；
+    - 任意其它超长单包（如 218k 窗口整章压缩或超大工具增量）：自动退化为无损多段拼接护栏。
+    """
+    if _utf8_len(effective_prompt) <= _MAX_SINGLE_PROMPT_UTF8_BYTES:
+        return [effective_prompt]
+
+    if is_cold_start and isinstance(turn_envelope, dict):
+        transcript = turn_envelope.get("transcript")
+        if (
+            isinstance(transcript, list)
+            and len(transcript) >= 2
+            and isinstance(transcript[0], dict)
+            and transcript[0].get("role") == "system"
+        ):
+            sys_text = str(transcript[0].get("content") or "")
+            non_sys = list(transcript[1:])
+            tools_json = str(turn_envelope.get("tools_json") or "[]")
+            tool_choice_json = json.dumps(
+                turn_envelope.get("tool_choice"),
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+            non_sys_json = json.dumps(
+                non_sys,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+            preamble = (
+                f"{_COLD_START_TRANSPORT_HEADER}\n\n"
+                f"REQUIRED_JSON_SCHEMA:\n{_COLD_START_RESPONSE_SCHEMA_JSON}\n\n"
+                f"TOOL_CHOICE:{tool_choice_json}\n"
+                f"AVAILABLE_TOOLS_JSON:\n{tools_json}"
+            )
+            preamble_bytes = _utf8_len(preamble)
+            non_sys_bytes = _utf8_len(non_sys_json)
+            if (
+                _utf8_len(sys_text) > 24_000
+                and preamble_bytes < (_TARGET_CHUNK_BODY_UTF8_BYTES - 16_000)
+                and non_sys_bytes < (_TARGET_CHUNK_BODY_UTF8_BYTES - 20_000)
+            ):
+                first_sys_budget = max(16_000, _TARGET_CHUNK_BODY_UTF8_BYTES - preamble_bytes - 900)
+                first_cut = _find_safe_utf8_cut(sys_text, first_sys_budget)
+                if 0 < first_cut < len(sys_text):
+                    sys_parts: List[str] = [sys_text[:first_cut]]
+                    rest_sys = sys_text[first_cut:]
+                    final_sys_budget = max(16_000, _TARGET_CHUNK_BODY_UTF8_BYTES - non_sys_bytes - 1_400)
+                    while _utf8_len(rest_sys) > final_sys_budget:
+                        mid_cut = _find_safe_utf8_cut(rest_sys, _TARGET_CHUNK_BODY_UTF8_BYTES - 900)
+                        if mid_cut <= 0 or mid_cut >= len(rest_sys):
+                            break
+                        sys_parts.append(rest_sys[:mid_cut])
+                        rest_sys = rest_sys[mid_cut:]
+                    sys_parts.append(rest_sys)
+
+                    total_parts = len(sys_parts)
+                    if total_parts >= 2:
+                        semantic_steps: List[str] = []
+                        for idx, s_part in enumerate(sys_parts, start=1):
+                            if idx == 1:
+                                semantic_steps.append(
+                                    f"{preamble}\n\n"
+                                    f"SYSTEM_INSTRUCTION_PART (1/{total_parts}):\n{s_part}\n\n"
+                                    f"[TRANSPORT_CONTEXT_SEED 1/{total_parts} — DO NOT THINK OR ADJUDICATE YET] "
+                                    "以上为协议契约、当前可用工具表与系统上下文第 1 部分；实时权威状态与玩家本轮最新行动将在最后一部分送达。"
+                                    '请勿提前构思剧情或调用工具，立即仅输出：{"content":"","tool_calls":[]}'
+                                )
+                            elif idx < total_parts:
+                                semantic_steps.append(
+                                    f"SYSTEM_INSTRUCTION_PART ({idx}/{total_parts}，紧接上一部分):\n{s_part}\n\n"
+                                    f"[TRANSPORT_CONTEXT_SEED {idx}/{total_parts} — DO NOT THINK OR ADJUDICATE YET] "
+                                    f"以上为系统上下文第 {idx} 部分；实时权威状态与玩家本轮最新行动将在最后一部分送达。"
+                                    '请勿提前构思剧情或调用工具，立即仅输出：{"content":"","tool_calls":[]}'
+                                )
+                            else:
+                                semantic_steps.append(
+                                    f"SYSTEM_INSTRUCTION_PART ({total_parts}/{total_parts}，紧接前序部分，含最新对话、当前权威游戏状态与行动角色卡):\n{s_part}\n\n"
+                                    f"CONVERSATION_MESSAGES_JSON:\n{non_sys_json}\n\n"
+                                    f"[TRANSPORT_CONTEXT_COMPLETE {total_parts}/{total_parts}] "
+                                    "前序预载的全部系统规则、工具定义、历史对话与上方最新权威状态及玩家本轮行动已完整送达。"
+                                    "请严格遵守全部系统规则与 REQUIRED_JSON_SCHEMA 立即裁定本轮 D&D 5e 2024 回合，仅输出一个裸 JSON 对象，不要包裹 Markdown 代码块。"
+                                )
+                        guarded_steps: List[str] = []
+                        for st in semantic_steps:
+                            guarded_steps.extend(_wrap_raw_multipart_steps(st))
+                        return guarded_steps
+
+    return _wrap_raw_multipart_steps(effective_prompt)
 
 _EFFORT_FALLBACK_ORDER = ("xhigh", "high", "medium", "low")
 _TRANSIENT_MARKERS = (
@@ -740,109 +981,133 @@ class _WarmAntigravitySession:
                     next_active_tool_names = []
                     next_known_schemas = {}
 
-            prompt_req_id = self._alloc_id()
-            self._send({
-                "id": prompt_req_id,
-                "method": "session/prompt",
-                "params": {
-                    "sessionId": session_id,
-                    "prompt": [{"type": "text", "text": effective_prompt}],
-                },
-            })
+            is_cold_start = not (can_reuse_intra_turn or can_reuse_cross_turn)
+            prompt_steps = build_antigravity_prompt_steps(
+                effective_prompt,
+                is_cold_start=is_cold_start,
+                turn_envelope=turn_envelope,
+            )
 
-            chunks: List[str] = []
-            latest_usage: Dict[str, Any] = {}
-            while True:
-                value = self._receive(deadline=deadline, timeout_s=timeout_s, expired=expired)
-                if value.get("id") == prompt_req_id:
-                    if "error" in value:
-                        err_obj = value.get("error") or {}
-                        msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-                        lowered = str(msg or "").casefold()
-                        if any(marker in lowered for marker in _TRANSIENT_MARKERS):
-                            raise TransientModelConnectionError(f"Antigravity 模型连接暂时失败：{msg}")
-                        raise RuntimeError(f"Antigravity session/prompt failed: {msg or 'turn error'}")
-                    res_obj = value.get("result") if isinstance(value.get("result"), dict) else {}
-                    turn_usage = (
-                        res_obj.get("usage")
-                        or res_obj.get("usageMetadata")
-                        or res_obj.get("tokenUsage")
-                        or latest_usage
+            total_prompt_steps = len(prompt_steps)
+            for step_idx, step_prompt in enumerate(prompt_steps, start=1):
+                is_final_step = step_idx == total_prompt_steps
+                prompt_req_id = self._alloc_id()
+                self._send({
+                    "id": prompt_req_id,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": session_id,
+                        "prompt": [{"type": "text", "text": step_prompt}],
+                    },
+                })
+
+                chunks: List[str] = []
+                latest_usage: Dict[str, Any] = {}
+                while True:
+                    value = self._receive(deadline=deadline, timeout_s=timeout_s, expired=expired)
+                    if value.get("id") == prompt_req_id:
+                        if "error" in value:
+                            err_obj = value.get("error") or {}
+                            msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                            lowered = str(msg or "").casefold()
+                            if any(marker in lowered for marker in _TRANSIENT_MARKERS):
+                                raise TransientModelConnectionError(f"Antigravity 模型连接暂时失败：{msg}")
+                            raise RuntimeError(f"Antigravity session/prompt failed: {msg or 'turn error'}")
+                        res_obj = value.get("result") if isinstance(value.get("result"), dict) else {}
+                        turn_usage = (
+                            res_obj.get("usage")
+                            or res_obj.get("usageMetadata")
+                            or res_obj.get("tokenUsage")
+                            or latest_usage
+                        )
+                        full_text = "".join(chunks)
+                        if not is_final_step:
+                            record_raw_transport_usage(
+                                turn_usage if isinstance(turn_usage, dict) else None,
+                                prompt_text=step_prompt,
+                                output_text=full_text,
+                                stage="dm_context_seed",
+                            )
+                            break
+
+                        yield {
+                            "type": "item.completed",
+                            "item": {"type": "agent_message", "id": "agy-msg", "text": full_text},
+                        }
+                        completed_event: Dict[str, Any] = {"type": "turn.completed"}
+                        if isinstance(turn_usage, dict) and turn_usage:
+                            completed_event["usage"] = dict(turn_usage)
+                        yield completed_event
+                        healthy = True
+                        if len(transcript) >= 2:
+                            keep_session_open = True
+                            self._active_session_id = session_id
+                            self._active_model_key = requested_model_key
+                            self._active_tools_json = next_tools_json
+                            self._active_known_tool_schemas = next_known_schemas
+                            self._active_tool_names = next_active_tool_names
+                            self._active_sent_non_sys = serialized_non_sys
+                            self._active_sent_count = len(transcript)
+                            reused_any = can_reuse_intra_turn or can_reuse_cross_turn
+                            self._active_prompt_steps = (
+                                (self._active_prompt_steps + total_prompt_steps)
+                                if reused_any
+                                else total_prompt_steps
+                            )
+                            if can_reuse_intra_turn:
+                                self._active_turn_count = max(1, self._active_turn_count)
+                            elif can_reuse_cross_turn:
+                                self._active_turn_count += 1
+                            else:
+                                self._active_turn_count = 1
+                            try:
+                                parsed_out = json.loads(full_text)
+                                if isinstance(parsed_out, dict) and not parsed_out.get("tool_calls"):
+                                    self._active_last_assistant_text = str(parsed_out.get("content") or "").strip()
+                            except Exception:
+                                pass
+                            if isinstance(session_ctx, dict) and session_ctx.get("game_id"):
+                                self._active_game_id = str(session_ctx.get("game_id") or "")
+                                self._active_pre_turn_history_sig = str(session_ctx.get("curr_history_sig") or "")
+                                self._active_turn_user_input = str(session_ctx.get("curr_user_input") or "")
+                                self._active_last_chronicle = str(session_ctx.get("chronicle") or "")
+                                self._active_chapter_archive_sig = str(session_ctx.get("chapter_archive_sig") or "")
+                                self._active_last_world_context = str(session_ctx.get("world_context") or "")
+                                if isinstance(session_ctx.get("world_entries_map"), dict):
+                                    self._active_known_world_lines = dict(session_ctx["world_entries_map"])
+                            elif not can_reuse_intra_turn:
+                                self._active_game_id = ""
+                                self._active_pre_turn_history_sig = ""
+                                self._active_turn_user_input = ""
+                                self._active_last_chronicle = ""
+                                self._active_chapter_archive_sig = ""
+                                self._active_last_world_context = ""
+                                self._active_known_world_lines = {}
+                        break
+
+                    if value.get("method") != "session/update":
+                        continue
+                    params = value.get("params") or {}
+                    if params.get("sessionId") != session_id:
+                        continue
+                    update = params.get("update") or {}
+                    meta_agy = ((update.get("_meta") or {}).get("antigravity") or {}) if isinstance(update.get("_meta"), dict) else {}
+                    upd_usage = (
+                        update.get("usage")
+                        or update.get("usageMetadata")
+                        or meta_agy.get("turnUsage")
+                        or params.get("usage")
                     )
-                    full_text = "".join(chunks)
-                    yield {
-                        "type": "item.completed",
-                        "item": {"type": "agent_message", "id": "agy-msg", "text": full_text},
-                    }
-                    completed_event: Dict[str, Any] = {"type": "turn.completed"}
-                    if isinstance(turn_usage, dict) and turn_usage:
-                        completed_event["usage"] = dict(turn_usage)
-                    yield completed_event
-                    healthy = True
-                    if len(transcript) >= 2:
-                        keep_session_open = True
-                        self._active_session_id = session_id
-                        self._active_model_key = requested_model_key
-                        self._active_tools_json = next_tools_json
-                        self._active_known_tool_schemas = next_known_schemas
-                        self._active_tool_names = next_active_tool_names
-                        self._active_sent_non_sys = serialized_non_sys
-                        self._active_sent_count = len(transcript)
-                        reused_any = can_reuse_intra_turn or can_reuse_cross_turn
-                        self._active_prompt_steps = (self._active_prompt_steps + 1) if reused_any else 1
-                        if can_reuse_intra_turn:
-                            self._active_turn_count = max(1, self._active_turn_count)
-                        elif can_reuse_cross_turn:
-                            self._active_turn_count += 1
-                        else:
-                            self._active_turn_count = 1
-                        try:
-                            parsed_out = json.loads(full_text)
-                            if isinstance(parsed_out, dict) and not parsed_out.get("tool_calls"):
-                                self._active_last_assistant_text = str(parsed_out.get("content") or "").strip()
-                        except Exception:
-                            pass
-                        if isinstance(session_ctx, dict) and session_ctx.get("game_id"):
-                            self._active_game_id = str(session_ctx.get("game_id") or "")
-                            self._active_pre_turn_history_sig = str(session_ctx.get("curr_history_sig") or "")
-                            self._active_turn_user_input = str(session_ctx.get("curr_user_input") or "")
-                            self._active_last_chronicle = str(session_ctx.get("chronicle") or "")
-                            self._active_chapter_archive_sig = str(session_ctx.get("chapter_archive_sig") or "")
-                            self._active_last_world_context = str(session_ctx.get("world_context") or "")
-                            if isinstance(session_ctx.get("world_entries_map"), dict):
-                                self._active_known_world_lines = dict(session_ctx["world_entries_map"])
-                        elif not can_reuse_intra_turn:
-                            self._active_game_id = ""
-                            self._active_pre_turn_history_sig = ""
-                            self._active_turn_user_input = ""
-                            self._active_last_chronicle = ""
-                            self._active_chapter_archive_sig = ""
-                            self._active_last_world_context = ""
-                            self._active_known_world_lines = {}
-                    break
-
-                if value.get("method") != "session/update":
-                    continue
-                params = value.get("params") or {}
-                if params.get("sessionId") != session_id:
-                    continue
-                update = params.get("update") or {}
-                meta_agy = ((update.get("_meta") or {}).get("antigravity") or {}) if isinstance(update.get("_meta"), dict) else {}
-                upd_usage = (
-                    update.get("usage")
-                    or update.get("usageMetadata")
-                    or meta_agy.get("turnUsage")
-                    or params.get("usage")
-                )
-                if isinstance(upd_usage, dict) and upd_usage:
-                    latest_usage = dict(upd_usage)
-                if update.get("sessionUpdate") == "agent_message_chunk":
-                    content = update.get("content") or {}
-                    if isinstance(content, dict) and content.get("type") == "text":
-                        delta_text = str(content.get("text") or "")
-                        if delta_text:
-                            chunks.append(delta_text)
-                            yield {"type": "agent_message_delta", "delta": delta_text}
+                    if isinstance(upd_usage, dict) and upd_usage:
+                        latest_usage = dict(upd_usage)
+                    if update.get("sessionUpdate") == "agent_message_chunk":
+                        content = update.get("content") or {}
+                        if isinstance(content, dict) and content.get("type") == "text":
+                            delta_text = str(content.get("text") or "")
+                            if delta_text:
+                                chunks.append(delta_text)
+                                if is_final_step:
+                                    yield {"type": "agent_message_delta", "delta": delta_text}
         finally:
             timer.cancel()
             if session_id and not keep_session_open:
