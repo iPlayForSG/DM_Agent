@@ -351,17 +351,20 @@ class GameActionService:
             if not source_character and not source_combatant:
                 raise ValueError(f"Saving throw source not found: {source_ref}")
             if source_character:
-                if not str(spell_name or "").strip():
-                    raise ValueError("Character-caused saving throws require spell_name")
-                spell_profile = self.rules.get_spell_save_profile(source_character, spell_name)
-                if canonical_save_name != spell_profile["save_name"]:
-                    raise ValueError(
-                        f"{spell_profile['spell_name']} requires a {spell_profile['save_name']} saving throw, "
-                        f"not {canonical_save_name}"
-                    )
-                resolved_dc = int(spell_profile["dc"])
-                dc_source = str(spell_profile["dc_source"])
-                resolved_spell_name = str(spell_profile["spell_name"])
+                if str(spell_name or "").strip():
+                    spell_profile = self.rules.get_spell_save_profile(source_character, spell_name)
+                    if canonical_save_name != spell_profile["save_name"]:
+                        raise ValueError(
+                            f"{spell_profile['spell_name']} requires a {spell_profile['save_name']} saving throw, "
+                            f"not {canonical_save_name}"
+                        )
+                    resolved_dc = int(spell_profile["dc"])
+                    dc_source = str(spell_profile["dc_source"])
+                    resolved_spell_name = str(spell_profile["spell_name"])
+                elif resolved_dc > 0:
+                    dc_source = "explicit_character_effect"
+                else:
+                    raise ValueError("Character-caused saving throws require spell_name or positive dc")
             else:
                 dc_source = "explicit_non_character_effect"
         elif str(spell_name or "").strip():

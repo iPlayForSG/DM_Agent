@@ -28,7 +28,35 @@ ITEM_EFFECTS = [
      "effect_description": "攻击动作中替代一次攻击，投向20尺内可见生物或物体；目标敏捷豁免失败受到2d6强酸伤害。DC为8+使用者敏捷调整值+熟练加值。"},
     {"name": "Alchemist's Fire", "aliases": ["炼金火", "炼金火焰", "炼金火瓶", "炽火胶"], "type": "consumable",
      "damage_expression": "1d4", "damage_type": "fire",
-     "effect_description": "攻击动作中替代一次攻击，投向20尺内可见生物或物体；目标敏捷豁免失败受到1d4火焰伤害并开始燃烧。DC为8+使用者敏捷调整值+熟练加值；燃烧另按对应规则结算。"},
+     "effect_description": "攻击动作中替代一次攻击，投向20尺内可见生物或物体；目标敏捷豁免失败受到1d4火焰伤害并开始燃烧（每回合结束受1d4火焰伤害，动作倒地扑灭）。DC为8+使用者敏捷调整值+熟练加值。"},
+    {"name": "Oil Flask", "aliases": ["燃油", "燃油瓶", "火油", "灯油", "Oil"], "type": "consumable",
+     "effect_description": "攻击动作中替代一次攻击投向20尺内生物或物体：目标敏捷豁免（DC为8+使用者敏捷调整值+熟练加值）失败则沾满燃油（1分钟后干涸；干涸前受火焰伤害时额外受5点火焰伤害，每回合至多一次）。也可利用动作泼洒5尺地面，点燃后燃烧2轮（进入或回合结束于其内受5点火焰伤害，每回合一次）；或供油灯/提灯照明6小时。"},
+    {"name": "Tinderbox", "aliases": ["火绒盒", "打火匣"], "type": "gear",
+     "effect_description": "附赠动作点燃蜡烛、火把、油灯、提灯或其他备有暴露燃料的物件；点燃无现成引火物的普通生火耗时1分钟。"},
+    {"name": "Bullseye Lantern", "aliases": ["牛眼提灯"], "type": "gear",
+     "effect_description": "使用燃油照明（每瓶燃6小时），向前投射60尺锥状明亮光照与额外60尺微光光照；以火绒盒点燃消耗附赠动作。"},
+    {"name": "Hooded Lantern", "aliases": ["附盖提灯", "遮光提灯"], "type": "gear",
+     "effect_description": "使用燃油照明（每瓶燃6小时），提供半径30尺明亮光照与额外30尺微光光照；可以附赠动作放下遮光罩将光照收束为5尺微光。"},
+    {"name": "Lamp", "aliases": ["油灯"], "type": "gear",
+     "effect_description": "使用燃油照明（每瓶燃6小时），提供半径15尺明亮光照与额外30尺微光光照；以火绒盒点燃消耗附赠动作。"},
+    {"name": "Torch", "aliases": ["火把"], "type": "gear",
+     "effect_description": "燃烧1小时提供半径20尺明亮光照与额外20尺微光光照（火绒盒附赠动作点燃）；作简易近战武器命中造成1点火焰伤害。"},
+    {"name": "Holy Water", "aliases": ["圣水", "圣水瓶"], "type": "consumable",
+     "damage_expression": "2d8", "damage_type": "radiant",
+     "effect_description": "攻击动作中替代一次攻击投向20尺内可见生物：目标敏捷豁免（DC为8+使用者敏捷调整值+熟练加值），若为邪魔或亡灵，豁免失败受2d8光耀伤害。"},
+    {"name": "Caltrops", "aliases": ["铁蒺藜"], "type": "consumable",
+     "effect_description": "利用动作铺满5尺方格：生物进入该区域须通过DC 15敏捷豁免，失败受1点穿刺伤害且速度降为0直至其本回合结束。"},
+    {"name": "Ball Bearings", "aliases": ["滚珠", "金属滚珠"], "type": "consumable",
+     "effect_description": "利用动作铺满10尺方格：生物穿过该区域须通过DC 10敏捷豁免，失败陷入倒地（Prone）状态。"},
+    {"name": "Healer's Kit", "aliases": ["医疗包", "治疗包"], "type": "gear",
+     "effect_description": "含10次使用耗材；利用动作消耗1次可直接稳定5尺内生命值为0的濒死生物，无需进行医药检定。"},
+    {"name": "Antitoxin", "aliases": ["抗毒剂"], "type": "consumable",
+     "effect_description": "附赠动作饮用，1小时内对抗中毒（Poisoned）状态的豁免检定具有优势。"},
+    {"name": "Basic Poison", "aliases": ["基础毒药"], "type": "consumable",
+     "damage_expression": "1d4", "damage_type": "poison",
+     "effect_description": "附赠动作涂抹1把穿刺/挥砍武器或至多3发弹药（持续1分钟），命中目标时额外造成1d4毒素伤害。"},
+    {"name": "Net", "aliases": ["捕网"], "type": "consumable",
+     "effect_description": "攻击动作中替代一次攻击投向15尺内体型不超过大型的生物：目标敏捷豁免（DC为8+使用者敏捷调整值+熟练加值）失败则陷入束缚（Restrained）；利用动作通过DC 10力量（运动）检定或对网（AC 10）造成5点挥砍伤害可挣脱毁网。"},
 ]
 
 
@@ -131,3 +159,43 @@ def effect_display(item, *, library=None):
     elif not summary and item.type in {"weapon", "potion", "consumable", "scroll"} and not (item.damage_expression or item.healing_expression):
         summary = "使用效果未完整记录"
     return {"effect_summary": summary, "effect_description": description}
+
+
+_TACTICAL_ITEM_EXTRA_TRIGGERS = {
+    "Oil Flask": ("燃油", "油瓶", "火油", "灯油"),
+    "Bullseye Lantern": ("提灯", "牛眼提灯"),
+    "Tinderbox": ("火绒盒", "打火匣", "点燃提灯", "点燃火把"),
+    "Potion of Healing": ("治疗药水", "回血药水", "药水"),
+}
+
+
+def match_tactical_items_in_text(text: str, *, limit: int = 4) -> list[dict]:
+    """零延迟（<0.2ms）扫描玩家输入中提及的 PHB 2024 战术消耗品与冒险道具，避免进入多步 lookup_rules 翻书循环。"""
+    probe = str(text or "").strip()
+    if not probe:
+        return []
+    probe_low = probe.casefold()
+    matched: list[dict] = []
+    seen_names: set[str] = set()
+    for entry in ITEM_EFFECTS:
+        ename = str(entry.get("name") or "")
+        if not ename or ename == "Club" or ename in seen_names:
+            continue
+        if not entry.get("effect_description"):
+            continue
+        candidates = [ename, *(entry.get("aliases") or []), *_TACTICAL_ITEM_EXTRA_TRIGGERS.get(ename, ())]
+        if any(len(str(tok).strip()) >= 2 and str(tok).strip().casefold() in probe_low for tok in candidates):
+            seen_names.add(ename)
+            matched.append(deepcopy(entry))
+            if len(matched) >= max(1, int(limit)):
+                break
+    return matched
+
+
+def format_item_rule_brief(entry: dict) -> str:
+    name_en = str(entry.get("name") or "").strip()
+    aliases = entry.get("aliases") or []
+    name_zh = str(aliases[0] if aliases else name_en).strip()
+    cost = "附赠动作" if item_action_cost(item_name=name_en) == "bonus_action" else "动作"
+    desc = str(entry.get("effect_description") or "").strip()
+    return f"[PHB24 权威道具规则] {name_zh} ({name_en}) | 耗费={cost} | {desc}"

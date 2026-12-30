@@ -315,6 +315,167 @@ class CombatTokenOptimizationsTests(unittest.TestCase):
         self.assertTrue(m2_step2_tools[1].get("skipped"))
         self.assertIn("end_encounter", m2_step2_tools[1].get("notice", ""))
 
+    def test_oil_lantern_bardic_batch_pre_retrieval_spell_briefs_and_post_combat_session_gc(self) -> None:
+        state = build_test_state(True)
+        bard = state.get_active_char()
+        bard.name = "沐瑞安"
+        bard.class_name = "Bard"
+        bard.level = 2
+        bard.stats = Stats(strength=8, dexterity=14, constitution=12, intelligence=12, wisdom=10, charisma=16)
+        bard.resources = {"Bardic Inspiration": ResourcePool(current_value=3, max_value=3, display_name="吟游激励")}
+        bard.inventory = [
+            InventoryItem(name="Dagger", type="weapon", is_equipped=True, quantity=2),
+            InventoryItem(name="Oil Flask", type="gear", quantity=8),
+            InventoryItem(name="Tinderbox", type="gear", quantity=1),
+            InventoryItem(name="Bullseye Lantern", type="gear", quantity=1),
+            InventoryItem(name="Costume", type="gear", quantity=3),
+            InventoryItem(name="Bedroll", type="gear", quantity=1),
+        ]
+
+        paladin = Character(
+            name="沐诗雨",
+            class_name="Paladin",
+            level=2,
+            hp_current=18,
+            hp_max=18,
+            ac=18,
+            stats=Stats(strength=16, dexterity=10, constitution=14, intelligence=10, wisdom=12, charisma=14),
+            inventory=[InventoryItem(name="Longsword", type="weapon", is_equipped=True, quantity=1)],
+        )
+        paladin.spells.prepared = ["炽焰斩", "祝福术"]
+        state.characters[paladin.character_id] = paladin
+        state.combat_controllers[bard.character_id] = "player"
+        state.combat_controllers[paladin.character_id] = "dm"
+
+        service = AgentToolService(DummyRAGEngine(), MonsterStorage(), RuleCatalog())
+        engine = DMEngine(DummyRAGEngine(), tool_service=service, enable_model=True, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+
+        # 1) 零步战术道具预取：提及提灯与燃油瓶时直接返回 2024 权威条文
+        pre_rag, pre_meta = engine._retrieve_rules("用附赠动作点燃提灯，然后向怪物投掷燃油瓶", state)
+        self.assertTrue(pre_meta["used"])
+        self.assertIn("Oil Flask", pre_rag)
+        self.assertIn("Bullseye Lantern", pre_rag)
+        self.assertIn("5点火焰伤害", pre_rag)
+
+        logic = GameLogic(state)
+        enc = logic.start_encounter(["稻草人"], enemy_hp=12, enemy_ac=11)
+        scarecrow = next(c for c in enc.combatants.values() if c.side == "enemy")
+        bard_cmb = next(c for c in enc.combatants.values() if c.linked_character_id == bard.character_id)
+        pal_cmb = next(c for c in enc.combatants.values() if c.linked_character_id == paladin.character_id)
+        logic.set_initiative(bard.character_id, 20)
+        logic.set_initiative(paladin.character_id, 15)
+        logic.set_initiative(scarecrow.combatant_id, 8)
+        enc.current_combatant_id = bard_cmb.combatant_id
+        enc.turn_order_started = True
+
+        # 2) 战斗角色卡：剔除非战斗服装/铺盖噪声，附带战术道具规则；切到托管队友沐诗雨时附带法术单行摘要
+        bard_guide = guidance(state, initial_flow(state))
+        self.assertNotIn("Costume", bard_guide)
+        self.assertNotIn("Bedroll", bard_guide)
+        self.assertIn("沾满燃油", bard_guide)
+        enc.current_combatant_id = pal_cmb.combatant_id
+        pal_guide = guidance(state, initial_flow(state))
+        self.assertIn("briefs", pal_guide)
+        self.assertIn("炽焰斩", pal_guide)
+        enc.current_combatant_id = bard_cmb.combatant_id
+
+        # 3) 整轮两角色配合击杀稻草人：原本需 14~20 步，现仅需 3 次模型调用（沐瑞安5合一 -> 沐诗雨收尾4合一 -> 最终叙事）！
+        bard_turn_batch = [
+            {"id": "t1", "name": "use_item", "args": {"user_ref": "沐瑞安", "item_name": "Oil Flask", "reason": "投掷燃油瓶"}},
+            {
+                "id": "t2",
+                "name": "roll_saving_throw",
+                "args": {"target_ref": scarecrow.combatant_id, "save_name": "dexterity", "dc": 12, "source_ref": "沐瑞安", "reason": "泼洒燃油"},
+            },
+            {"id": "t3", "name": "add_status", "args": {"target_ref": scarecrow.combatant_id, "status": "沾满燃油"}},
+            {
+                "id": "t4",
+                "name": "use_feature",
+                "args": {"actor_ref": "沐瑞安", "feature_name": "吟游激励", "action_cost": "bonus_action", "target_ref": "沐诗雨", "reason": "在20尺内扬声鼓舞沐诗雨"},
+            },
+            {"id": "t5", "name": "advance_turn", "args": {}},
+        ]
+        self.assertEqual([c["id"] for c in engine._select_executable_tool_batch(bard_turn_batch, state=state)], ["t1", "t2", "t3", "t4", "t5"])
+
+        bard.status_effects.append("恐慌")
+        paladin_finish_batch = [
+            {"id": "p1", "name": "adjust_hp", "args": {"target_ref": scarecrow.combatant_id, "amount": -12, "reason": "炽焰引燃燃油火焰易伤翻倍"}},
+            {"id": "p2", "name": "remove_status", "args": {"target_ref": "沐瑞安", "status": "恐慌"}},
+            {"id": "p3", "name": "end_encounter", "args": {}},
+        ]
+
+        model = RecordingCombatModel([
+            AIMessage(content="", tool_calls=bard_turn_batch),
+            AIMessage(content="", tool_calls=paladin_finish_batch),
+            AIMessage(content="沐瑞安泼油助威，沐诗雨引火一剑焚毁稻草人。"),
+        ])
+        engine._model = model
+        with patch("game_logic.random.randint", return_value=5):
+            turn_res = engine.run_turn(state, "投掷燃油瓶并鼓舞诗雨！")
+        self.assertEqual(turn_res.turn_status, "completed")
+        self.assertEqual(len(model.captured_messages), 3)
+        self.assertFalse(turn_res.game_state.encounter.active)
+        self.assertEqual(len(turn_res.game_state.granted_dice), 1)
+        self.assertNotIn("恐慌", turn_res.game_state.characters[bard.character_id].status_effects)
+
+        # 4) 战后热会话残渣回收：活跃战斗期间（in_combat=True）累积 >=8 步工具仍保持复用，脱离战斗后（in_combat=False）自动轮换干净会话
+        fake_proc = FakeAcpProcess()
+        with patch("antigravity_transport.subprocess.Popen", return_value=fake_proc), patch(
+            "antigravity_transport._stop_process"
+        ), patch("antigravity_transport._cleanup_conversations_async"), patch(
+            "model_backends.resolve_cli_command", return_value="/fake/agy"
+        ):
+            cli_model = CodingAgentCLIChatModel(
+                provider=ANTIGRAVITY_CLI_PROVIDER,
+                command="agy",
+                model_name="gemini-4-hydrogen",
+                reasoning_effort="high",
+                timeout_s=30,
+            )
+            ctx_t1 = {
+                "game_id": "gc-test",
+                "has_prev_pair": False,
+                "curr_history_sig": "sig-1",
+                "curr_user_input": "第一轮开战",
+                "turn_tail": "状态1",
+                "in_combat": True,
+            }
+            _ = cli_model.bind(session_context=ctx_t1).invoke([SystemMessage(content="规则"), HumanMessage(content="第一轮开战")])
+            warm_sess = next(iter(antigravity_transport._WARM_SESSIONS.values()))[0]
+            warm_sess._active_accumulated_tool_steps = 10
+
+            # 仍在同一场活跃战斗中（in_combat=True）：继续复用热会话，不中途冷启动打断战斗节奏
+            ctx_t2_combat = {
+                "game_id": "gc-test",
+                "has_prev_pair": True,
+                "prev_history_sig": "sig-1",
+                "prev_user_input": "第一轮开战",
+                "prev_assistant_reply": "海雾笼罩着旧码头。",
+                "curr_history_sig": "sig-2",
+                "curr_user_input": "第二轮继续攻击",
+                "turn_tail": "状态2",
+                "in_combat": True,
+            }
+            _ = cli_model.bind(session_context=ctx_t2_combat).invoke([SystemMessage(content="规则"), HumanMessage(content="第二轮继续攻击")])
+            self.assertEqual([r.get("method") for r in fake_proc.requests].count("session/new"), 1)
+
+            # 战斗已结束进入探索回合（in_combat=False）且累计工具废料 >=8 步：自动关闭旧臃肿会话并建立干净新会话！
+            ctx_t3_post_combat = {
+                "game_id": "gc-test",
+                "has_prev_pair": True,
+                "prev_history_sig": "sig-2",
+                "prev_user_input": "第二轮继续攻击",
+                "prev_assistant_reply": "海雾笼罩着旧码头。",
+                "curr_history_sig": "sig-3",
+                "curr_user_input": "战后搜查房间",
+                "turn_tail": "状态3",
+                "in_combat": False,
+            }
+            _ = cli_model.bind(session_context=ctx_t3_post_combat).invoke([SystemMessage(content="规则"), HumanMessage(content="战后搜查房间")])
+            self.assertEqual([r.get("method") for r in fake_proc.requests].count("session/new"), 2)
+            self.assertEqual(warm_sess._active_accumulated_tool_steps, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

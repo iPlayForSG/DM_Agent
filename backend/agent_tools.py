@@ -1831,20 +1831,24 @@ class AgentToolService:
             if not source_character and not source_combatant:
                 return self._error(f"Saving throw source not found: {source_ref}")
             if source_character:
-                if not str(spell_name or "").strip():
-                    return self._error("Character-caused saving throws require spell_name")
-                try:
-                    spell_profile = self.rules_catalog.get_spell_save_profile(source_character, spell_name)
-                except ValueError as exc:
-                    return self._error(str(exc))
-                if canonical_save_name != spell_profile["save_name"]:
-                    return self._error(
-                        f"{spell_profile['spell_name']} requires a {spell_profile['save_name']} saving throw, "
-                        f"not {canonical_save_name}"
-                    )
-                resolved_dc = int(spell_profile["dc"])
-                dc_source = str(spell_profile["dc_source"])
-                resolved_spell_name = str(spell_profile["spell_name"])
+                if str(spell_name or "").strip():
+                    try:
+                        spell_profile = self.rules_catalog.get_spell_save_profile(source_character, spell_name)
+                    except ValueError as exc:
+                        return self._error(str(exc))
+                    if canonical_save_name != spell_profile["save_name"]:
+                        return self._error(
+                            f"{spell_profile['spell_name']} requires a {spell_profile['save_name']} saving throw, "
+                            f"not {canonical_save_name}"
+                        )
+                    resolved_dc = int(spell_profile["dc"])
+                    dc_source = str(spell_profile["dc_source"])
+                    resolved_spell_name = str(spell_profile["spell_name"])
+                elif resolved_dc > 0:
+                    # 允许角色通过道具（燃油瓶、强酸、炽火胶、铁蒺藜、捕网）或非施法特性触发显式 DC 豁免，避免无谓报错重调
+                    dc_source = "explicit_character_effect"
+                else:
+                    return self._error("Character-caused saving throws require spell_name or positive dc")
             else:
                 dc_source = "explicit_non_character_effect"
         elif str(spell_name or "").strip():
@@ -2178,6 +2182,24 @@ class AgentToolService:
         target_can_perceive: Optional[bool] = None,
     ) -> AgentToolExecution:
         logic = GameLogic(state)
+        feat_norm = str(feature_name or "").strip().casefold()
+        if feat_norm in {"bardic inspiration", "诗人激励", "吟游激励"} and str(target_ref or "").strip():
+            if distance_feet is None:
+                dist_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:尺|英尺|ft\b|feet\b)", str(reason or ""), re.IGNORECASE)
+                if dist_match:
+                    distance_feet = float(dist_match.group(1))
+                elif logic.get_character(target_ref) is not None or logic.get_combatant(target_ref) is not None:
+                    distance_feet = 30.0
+            if target_can_perceive is None:
+                t_obj = logic.get_character(target_ref) or logic.get_combatant(target_ref)
+                if t_obj is not None:
+                    conds_low = {str(s).strip().casefold() for s in (getattr(t_obj, "status_effects", None) or [])}
+                    both_blind_deaf = bool(
+                        (conds_low & {"blinded", "目盲"}) and (conds_low & {"deafened", "耳聋"})
+                    )
+                    unconscious = bool(conds_low & {"unconscious", "昏迷", "昏迷不醒", "petrified", "石化"})
+                    if not both_blind_deaf and not unconscious:
+                        target_can_perceive = True
         try:
             result = logic.resolve_feature_use(
                 actor_ref=actor_ref,

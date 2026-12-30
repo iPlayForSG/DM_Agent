@@ -27,7 +27,12 @@ _WARM_SESSIONS: dict[str, List["_WarmAntigravitySession"]] = {}
 _MAX_WARM_SESSIONS_PER_KEY = 2
 _MAX_REUSED_TURNS_PER_SESSION = 40
 _MAX_CROSS_TURN_STEPS_PER_SESSION = 120
+_MAX_NON_COMBAT_CROSS_TURN_STEPS = 14
 _MAX_INTRA_TURN_STEPS_PER_SESSION = 64
+# 热会话内累计的回合内工具往返步（含 ToolMessage / live_state / 规则检索片段）达到阈值后，
+# 一旦脱离活跃战斗即在下一回合自动轮换干净会话，及时释放 40k~80k 已完结战斗遗留的死工具上下文。
+_POST_COMBAT_GC_ACCUMULATED_TOOL_STEPS = 8
+_HARD_GC_ACCUMULATED_TOOL_STEPS = 24
 
 # agy acp 底层对单次 session/prompt 用户输入有约 190KB UTF-8 硬截断上限（超出末尾会被截断为 `<truncated N bytes>`）；
 # 设定 120KB 单包安全上限与 104KB 分片目标负载，预留 >70KB 安全裕度，彻底消除冷启动/重写/长章归档时的末尾截断。
@@ -497,6 +502,7 @@ class _WarmAntigravitySession:
         self._active_sent_non_sys: List[str] = []
         self._active_sent_count: int = 0
         self._active_prompt_steps: int = 0
+        self._active_accumulated_tool_steps: int = 0
         self._active_turn_count: int = 0
         self._active_game_id: str = ""
         self._active_pre_turn_history_sig: str = ""
@@ -694,6 +700,7 @@ class _WarmAntigravitySession:
         self._active_sent_non_sys = []
         self._active_sent_count = 0
         self._active_prompt_steps = 0
+        self._active_accumulated_tool_steps = 0
         self._active_turn_count = 0
         self._active_game_id = ""
         self._active_pre_turn_history_sig = ""
@@ -882,8 +889,21 @@ class _WarmAntigravitySession:
             and serialized_non_sys[: len(self._active_sent_non_sys)] == self._active_sent_non_sys
         )
 
+        ctx_in_combat = bool(session_ctx.get("in_combat")) if isinstance(session_ctx, dict) else False
+        needs_tool_debris_gc = (
+            self._active_accumulated_tool_steps >= _HARD_GC_ACCUMULATED_TOOL_STEPS
+            or (
+                not ctx_in_combat
+                and (
+                    self._active_accumulated_tool_steps >= _POST_COMBAT_GC_ACCUMULATED_TOOL_STEPS
+                    or self._active_prompt_steps >= _MAX_NON_COMBAT_CROSS_TURN_STEPS
+                )
+            )
+        )
+
         can_reuse_cross_turn = (
             not can_reuse_intra_turn
+            and not needs_tool_debris_gc
             and bool(self._active_session_id)
             and self._active_turn_count < _MAX_REUSED_TURNS_PER_SESSION
             and self._active_prompt_steps < _MAX_CROSS_TURN_STEPS_PER_SESSION
@@ -1157,10 +1177,12 @@ class _WarmAntigravitySession:
                             )
                             if can_reuse_intra_turn:
                                 self._active_turn_count = max(1, self._active_turn_count)
+                                self._active_accumulated_tool_steps += 1
                             elif can_reuse_cross_turn:
                                 self._active_turn_count += 1
                             else:
                                 self._active_turn_count = 1
+                                self._active_accumulated_tool_steps = 1 if len(transcript) > 2 else 0
                             try:
                                 from model_backends import CodingAgentCLIChatModel
 

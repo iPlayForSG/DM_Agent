@@ -529,13 +529,23 @@ class DMEngine:
                 except Exception:
                     pass
 
-        # 2) 零延迟（<0.5ms 内存法术库）精确预取玩家本轮提及的 PHB 2024 法术权威条文（100% 精准，无词汇检索跑偏噪声）
+        # 2) 零延迟（<0.5ms 内存法术库与战术道具库）精确预取玩家本轮提及的 PHB 2024 法术与随身战术道具权威条文（100% 精准，省去战斗中连翻 lookup_rules）
         lib = getattr(self.tool_service, "library", None) if self.tool_service else None
         if query and lib is not None and hasattr(lib, "match_spells_in_text"):
             try:
                 for sp in lib.match_spells_in_text(query, limit=3):
                     matched_spell_names.append(str(sp.get("name") or ""))
                     lines.append(lib.format_spell_brief(sp))
+            except Exception:
+                pass
+        matched_item_names: List[str] = []
+        if query:
+            try:
+                from item_effects import format_item_rule_brief, match_tactical_items_in_text
+
+                for it_entry in match_tactical_items_in_text(query, limit=4):
+                    matched_item_names.append(str(it_entry.get("name") or ""))
+                    lines.append(format_item_rule_brief(it_entry))
             except Exception:
                 pass
 
@@ -556,7 +566,7 @@ class DMEngine:
             effective_rag_query = ""
             if mechanic_queries:
                 effective_rag_query = " ".join(mechanic_queries[:2])
-            elif not has_real_search or (len(query) <= 24 and not matched_spell_names):
+            elif not has_real_search or (len(query) <= 24 and not matched_spell_names and not matched_item_names):
                 effective_rag_query = query
 
             if callable(search_fn) and effective_rag_query:
@@ -817,6 +827,7 @@ class DMEngine:
             "world_context": world_ctx,
             "world_entries_map": world_entries_map,
             "turn_tail": turn_tail,
+            "in_combat": bool((state.encounter and state.encounter.active) or flow_obj.get("combat")),
         }
 
     @staticmethod
@@ -966,6 +977,8 @@ class DMEngine:
             "attack_target",
             "roll_saving_throw",
             "cast_spell",
+            "add_status",
+            "remove_status",
             "hide_actor",
             "search_hidden",
             "roll_skill_check",
@@ -980,12 +993,12 @@ class DMEngine:
         must_end_or_advance = False
 
         for tc in tool_calls:
-            if len(selected) >= 7:
+            if len(selected) >= 8:
                 break
             name = str(tc.get("name") or "")
             args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
 
-            if name == "advance_turn":
+            if name in {"advance_turn", "end_encounter"}:
                 selected.append(tc)
                 break
 
@@ -994,7 +1007,8 @@ class DMEngine:
 
             if name == "adjust_hp":
                 prev_name = str(selected[-1].get("name") or "") if selected else ""
-                if prev_name != "use_feature" or adjust_hp_count >= 1:
+                # 允许本行动者回合内已知数值的 HP 结算（如紧随 use_feature 圣疗，或紧接上一轮伤害骰返回后的 [adjust_hp, remove_status, end_encounter] 收尾）
+                if adjust_hp_count >= 2 or prev_name in {"roll_saving_throw", "roll_skill_check"}:
                     break
                 adjust_hp_count += 1
                 selected.append(tc)
@@ -1655,6 +1669,15 @@ class DMEngine:
                         ):
                             batch_tactical_pause_reason = (
                                 f"目标 {t_cmb.name} 已被同回合前一击击败倒下，已暂停后续豁免伤害/状态结算；可改对其他目标行动或调用 advance_turn。"
+                            )
+                    elif cur_name == "end_encounter":
+                        has_living_enemy = any(
+                            c.side == "enemy" and c.defeat_state == "active" and c.hp_current > 0
+                            for c in state.encounter.combatants.values()
+                        )
+                        if has_living_enemy:
+                            batch_tactical_pause_reason = (
+                                "场上仍有存活敌方单位，已暂停同批 end_encounter；请继续按先攻结算战斗。"
                             )
                     elif cur_name == "advance_turn":
                         has_living_enemy = any(

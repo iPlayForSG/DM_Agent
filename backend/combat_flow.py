@@ -1,5 +1,6 @@
 """对话只消费一个玩家回合，交接状态属于本次图调用而非规则存档。"""
 import json
+import re
 
 from game_logic import GameLogic
 from prompts import narrative_pacing_context
@@ -171,6 +172,62 @@ def _character_has_weapon_mastery(character) -> bool:
     return False
 
 
+_NON_TACTICAL_FLUFF_ITEMS = {
+    "backpack",
+    "bedroll",
+    "blanket",
+    "clothes, fine",
+    "clothes, traveler's",
+    "costume",
+    "ink",
+    "ink pen",
+    "mess kit",
+    "paper",
+    "parchment",
+    "perfume",
+    "pouch",
+    "rations",
+    "robes",
+    "sack",
+    "soap",
+    "waterskin",
+    "背包",
+    "铺盖",
+    "毯子",
+    "高档服装",
+    "旅行服装",
+    "戏服",
+    "墨水",
+    "墨水笔",
+    "餐具盒",
+    "纸张",
+    "羊皮纸",
+    "香水",
+    "腰包",
+    "口粮",
+    "法袍",
+    "麻袋",
+    "肥皂",
+    "水袋",
+}
+
+
+def _compact_spell_one_liner(lib, spell_name: str) -> str:
+    sp = lib.get_spell_details(spell_name) if lib else None
+    if not isinstance(sp, dict):
+        return ""
+    lvl = int(sp.get("level") or 0)
+    lvl_str = "戏法" if lvl == 0 else f"{lvl}环"
+    ct = str(sp.get("castingTime") or sp.get("casting_time") or "").strip()
+    rng = str(sp.get("range") or "").strip()
+    dur = str(sp.get("duration") or "").strip()
+    conc = "专注·" if sp.get("concentration") and "专注" not in dur else ""
+    desc = re.sub(r"\s+", " ", str(sp.get("desc") or sp.get("description") or "")).strip()
+    short_desc = desc[:96] + ("…" if len(desc) > 96 else "")
+    head = "/".join(p for p in (lvl_str, ct, rng, f"{conc}{dur}" if (conc or dur) else "") if p)
+    return f"{head}: {short_desc}" if short_desc else head
+
+
 def guidance(state, flow, initial_payload=None, *, compact: bool = False):
     pacing = narrative_pacing_context(narrative_scope(state, flow, initial_payload))
     if not flow.get("combat") and not (state.encounter and state.encounter.active):
@@ -225,9 +282,15 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             if raw_item.type in {"armor", "currency", "focus"}:
                 continue
             enriched = catalog.enrich_inventory_item(character, raw_item)
+            disp_name = lib.localize_game_terms(enriched.name)
+            if (
+                str(enriched.rules_name or enriched.name or "").strip().casefold() in _NON_TACTICAL_FLUFF_ITEMS
+                or disp_name.strip().casefold() in _NON_TACTICAL_FLUFF_ITEMS
+            ):
+                continue
             entry_info = {
                 "name": enriched.name,
-                "name_display": lib.localize_game_terms(enriched.name),
+                "name_display": disp_name,
                 "quantity": enriched.quantity,
                 "type": enriched.type,
             }
@@ -237,6 +300,8 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
                 entry_info["damage_expression"] = enriched.damage_expression
                 if enriched.damage_type:
                     entry_info["damage_type"] = enriched.damage_type
+            if not compact and enriched.effect_description:
+                entry_info["rule"] = re.sub(r"\s+", " ", str(enriched.effect_description)).strip()[:150]
             usable_items.append(entry_info)
 
         compact_slots = {
@@ -251,6 +316,15 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             compact_spells["prepared"] = list(character.spells.prepared)
         if compact_slots:
             compact_spells["slots"] = compact_slots
+        is_dm_controlled_char = not state.is_player_controlled(character.character_id)
+        if (not compact or is_dm_controlled_char) and (character.spells.cantrips or character.spells.prepared):
+            spell_briefs = {}
+            for sp_name in dict.fromkeys([*(character.spells.cantrips or []), *(character.spells.prepared or [])]):
+                one_liner = _compact_spell_one_liner(lib, sp_name)
+                if one_liner:
+                    spell_briefs[sp_name] = one_liner
+            if spell_briefs:
+                compact_spells["briefs"] = spell_briefs
 
         compact_resources = {
             name: {

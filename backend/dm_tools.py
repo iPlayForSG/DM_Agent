@@ -397,9 +397,9 @@ class UseFeatureArgs(BaseModel):
     resource_name: str = Field(default="")
     resource_cost: int = Field(default=0, ge=0)
     reason: str = Field(default="")
-    target_ref: str = Field(default="")
-    distance_feet: Optional[float] = Field(default=None, ge=0)
-    target_can_perceive: Optional[bool] = None
+    target_ref: str = Field(default="", description="受作用目标（如吟游激励的队友名称或ID）")
+    distance_feet: Optional[float] = Field(default=None, ge=0, description="与目标距离（尺）；吟游激励需<=60")
+    target_can_perceive: Optional[bool] = Field(default=None, description="目标能否听见或看见施予者")
 
 
 class SetInitiativeArgs(BaseModel):
