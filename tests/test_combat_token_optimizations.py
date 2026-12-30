@@ -392,7 +392,15 @@ class CombatTokenOptimizationsTests(unittest.TestCase):
             {
                 "id": "t4",
                 "name": "use_feature",
-                "args": {"actor_ref": "沐瑞安", "feature_name": "吟游激励", "action_cost": "bonus_action", "target_ref": "沐诗雨", "reason": "在20尺内扬声鼓舞沐诗雨"},
+                "args": {
+                    "actor_ref": "沐瑞安",
+                    "feature_name": "吟游激励",
+                    "action_cost": "bonus_action",
+                    "target_ref": "沐诗雨",
+                    "distance_feet": 20,
+                    "target_can_perceive": True,
+                    "reason": "在20尺内扬声鼓舞沐诗雨",
+                },
             },
             {"id": "t5", "name": "advance_turn", "args": {}},
         ]

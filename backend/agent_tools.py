@@ -2182,24 +2182,6 @@ class AgentToolService:
         target_can_perceive: Optional[bool] = None,
     ) -> AgentToolExecution:
         logic = GameLogic(state)
-        feat_norm = str(feature_name or "").strip().casefold()
-        if feat_norm in {"bardic inspiration", "诗人激励", "吟游激励"} and str(target_ref or "").strip():
-            if distance_feet is None:
-                dist_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:尺|英尺|ft\b|feet\b)", str(reason or ""), re.IGNORECASE)
-                if dist_match:
-                    distance_feet = float(dist_match.group(1))
-                elif logic.get_character(target_ref) is not None or logic.get_combatant(target_ref) is not None:
-                    distance_feet = 30.0
-            if target_can_perceive is None:
-                t_obj = logic.get_character(target_ref) or logic.get_combatant(target_ref)
-                if t_obj is not None:
-                    conds_low = {str(s).strip().casefold() for s in (getattr(t_obj, "status_effects", None) or [])}
-                    both_blind_deaf = bool(
-                        (conds_low & {"blinded", "目盲"}) and (conds_low & {"deafened", "耳聋"})
-                    )
-                    unconscious = bool(conds_low & {"unconscious", "昏迷", "昏迷不醒", "petrified", "石化"})
-                    if not both_blind_deaf and not unconscious:
-                        target_can_perceive = True
         try:
             result = logic.resolve_feature_use(
                 actor_ref=actor_ref,
