@@ -235,6 +235,19 @@ class DMEngine:
             self.checkpoint_warning = f"SQLite checkpointer fallback to memory: {exc}"
             return InMemorySaver()
 
+    def _ensure_checkpointer_ready(self) -> None:
+        if self.checkpoint_backend != "sqlite" or SqliteSaver is None:
+            return
+        conn = self._sqlite_conn
+        if conn is not None:
+            try:
+                conn.execute("SELECT 1")
+                return
+            except sqlite3.ProgrammingError:
+                self._sqlite_conn = None
+        self._checkpointer = self._init_checkpointer("sqlite", self.checkpoint_db_path or None)
+        self._graph = self._build_graph()
+
     def _delete_checkpoint_thread(self, thread_id: str, *, turn_number: int = 0) -> None:
         if not thread_id:
             return
@@ -2342,6 +2355,7 @@ class DMEngine:
         )
 
     def run_turn(self, state: GameState, user_input: str) -> TurnResult:
+        self._ensure_checkpointer_ready()
         initial = state.model_copy(deep=True)
         thread_id = f"{state.game_id or 'game'}-{uuid4().hex[:12]}"
         config = {"configurable": {"thread_id": thread_id}}
@@ -2405,6 +2419,7 @@ class DMEngine:
         return result
 
     def resume_turn(self, state: GameState, user_input: str) -> TurnResult:
+        self._ensure_checkpointer_ready()
         initial = state.model_copy(deep=True)
         pending = initial.pending_turn
         if not pending:

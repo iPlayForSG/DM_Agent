@@ -252,6 +252,73 @@ class LLMProfileTests(unittest.TestCase):
             self.assertEqual(ctx.exception.status_code, 400)
             self.assertIn("至少需要保留一个模型档案", ctx.exception.detail)
 
+    def test_switching_or_deleting_active_profile_updates_dm_graph_runner_and_keeps_sqlite_open(self) -> None:
+        import asyncio
+        import tempfile
+        from langchain_core.messages import AIMessage
+        from dm_engine import DMEngine
+        from test_helpers import DummyRAGEngine, build_test_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "checkpoints.sqlite")
+            agent = profile_agent()
+            agent.rag_engine = DummyRAGEngine()
+            agent.tool_service = None
+            agent._create_dm_engine = lambda: DMEngine(
+                agent.rag_engine,
+                model_provider=agent.model_provider,
+                model_name=agent.model_name,
+                enable_model=True,
+                checkpoint_mode="sqlite",
+                checkpoint_db_path=db_path,
+            )
+            agent.dm_engine = agent._create_dm_engine()
+            try:
+                old_engine = agent.dm_graph_runner
+                self.assertEqual(old_engine.checkpoint_backend, "sqlite")
+
+                # Upsert & activate a new profile (just like editing/switching in ModelSettingsPanel)
+                agent.upsert_llm_profile(
+                    profile_label="Google AI Plan · Neon",
+                    provider="antigravity-cli",
+                    model_name="gemini-4-neon",
+                    reasoning_effort="high",
+                    base_url="",
+                    cli_command="agy",
+                    activate=True,
+                    persist=False,
+                )
+                self.assertIs(agent.dm_graph_runner, agent.dm_engine)
+                self.assertIsNot(agent.dm_graph_runner, old_engine)
+                self.assertIsNotNone(agent.dm_graph_runner._sqlite_conn)
+
+                # Delete the active profile so it falls back to api-profile and recreates DMEngine again
+                agent.delete_llm_profile(agent.active_profile_id, persist=False)
+                self.assertIs(agent.dm_graph_runner, agent.dm_engine)
+                self.assertIsNotNone(agent.dm_graph_runner._sqlite_conn)
+
+                # Run an actual turn through DMAgent.run_turn on the SQLite checkpointer -> must NOT hit "Cannot operate on a closed database."
+                class _StaticModel:
+                    def bind_tools(self, _tools):
+                        return self
+
+                    def bind(self, **_kwargs):
+                        return self
+
+                    def invoke(self, _messages):
+                        return AIMessage(content="火光映亮了石廊。")
+
+                agent.dm_engine._model = _StaticModel()
+                state = build_test_state(True)
+                # DMAgent.run_turn delegates synchronously to DMEngine.run_turn inside an async wrapper or returns TurnResult
+                maybe_coro = agent.run_turn(state, "向前查看石廊")
+                result = asyncio.run(maybe_coro) if asyncio.iscoroutine(maybe_coro) else maybe_coro
+                self.assertEqual(result.turn_status, "completed", result.response)
+                self.assertNotIn("closed database", result.response)
+                self.assertIn("火光映亮了石廊", result.response)
+            finally:
+                agent.close()
+
 
 if __name__ == "__main__":
     unittest.main()

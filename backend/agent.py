@@ -108,10 +108,25 @@ class DMAgent:
             monster_storage=self.monster_storage,
             rules_catalog=self.rules_catalog,
         )
-        self.dm_engine = self._create_dm_engine()
-        self.dm_graph_runner = self.dm_engine
+        self._dm_engine: Any = self._create_dm_engine()
 
         self._apply_llm_environment()
+
+    @property
+    def dm_engine(self) -> DMEngine:
+        return self._dm_engine
+
+    @dm_engine.setter
+    def dm_engine(self, value: Any) -> None:
+        self._dm_engine = value
+
+    @property
+    def dm_graph_runner(self) -> DMEngine:
+        return self._dm_engine
+
+    @dm_graph_runner.setter
+    def dm_graph_runner(self, value: Any) -> None:
+        self._dm_engine = value
 
     @property
     def backend_name(self) -> str:
@@ -351,9 +366,13 @@ class DMAgent:
                 "probe_url": probe_url,
             }
 
+    def _close_dm_engine(self) -> None:
+        engine = getattr(self, "_dm_engine", None)
+        if engine is not None and hasattr(engine, "close"):
+            engine.close()
+
     def close(self) -> None:
-        if self.dm_graph_runner is not None:
-            self.dm_graph_runner.close()
+        self._close_dm_engine()
         if hasattr(self, "rag_engine") and hasattr(self.rag_engine, "close"):
             self.rag_engine.close()
 
@@ -555,7 +574,7 @@ class DMAgent:
             if not model_name:
                 raise ValueError("Model name is required for the selected model profile.")
 
-        self.close()
+        self._close_dm_engine()
         self.active_profile_id = profile.get("profile_id", "")
         self.model_provider = provider
         self.api_key = api_key
@@ -604,7 +623,7 @@ class DMAgent:
             fallback = remaining_profiles[0]
             provider = self._validate_provider(fallback.get("provider", OPENAI_COMPATIBLE_PROVIDER))
             raw_base_url = fallback.get("raw_base_url", "")
-            self.close()
+            self._close_dm_engine()
             self.active_profile_id = fallback.get("profile_id", "")
             self.model_provider = provider
             self.api_key = fallback.get("api_key", "")
