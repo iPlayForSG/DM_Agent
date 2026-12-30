@@ -1,10 +1,10 @@
 """Deterministic local actions that bypass the language model."""
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from spell_effects import effect_patch
 from combat_feedback import attack_outcome_text, attack_damage_text, check_outcome_text
-from game_logic import GameLogic
+from game_logic import DiceRoller, GameLogic
 from library import Library
 from models import ChatMessage, GameState, SessionEvent, ToolResult
 from rules_catalog import ABILITY_ALIAS, RuleCatalog, SKILL_TO_ABILITY
@@ -392,6 +392,7 @@ class GameActionService:
             summary=summary,
             event_type="saving_throw",
             payload=result,
+            patch=result.get("patch") or {},
         )
 
     def cast_spell(self, state: GameState, caster_ref: str, spell_name: str,
@@ -413,6 +414,15 @@ class GameActionService:
         summary = f"{payload['caster_name']} 施放 {payload['spell_name']}"
         if payload["resolved_slot_level"]:
             summary += f"，消耗 {payload['resolved_slot_level']} 环法术位"
+        elif payload.get("free_cast_resource"):
+            summary += "（免费施法 · 不耗法术位）"
+        direct_summaries = [
+            str(event.get("direct_summary")).strip()
+            for event in payload.get("effect_events", [])
+            if str(event.get("direct_summary") or "").strip()
+        ]
+        if direct_summaries:
+            summary += f" -> {'；'.join(direct_summaries)}"
         if payload["cast_id"]:
             attacks = [resolve_spell_attack(state, caster_ref, target_ref, payload["cast_id"], damage_type)
                        for _ in range(payload["attack_count"])]
@@ -423,10 +433,11 @@ class GameActionService:
         return self._append_result(state, summary=summary, event_type="spell_cast", payload=payload, patch=patch)
 
 
-    def use_item(self, state: GameState, user_ref: str, item_name: str, quantity: int = 1) -> Dict[str, Any]:
-        from item_effects import item_action_cost
+    def use_item(self, state: GameState, user_ref: str, item_name: str, quantity: int = 1, target_ref: str = "") -> Dict[str, Any]:
+        from item_effects import enrich_effect_fields, item_action_cost
+        from roll_capture import dice_context
         logic = GameLogic(state)
-        user_preview = logic.get_character(user_ref)
+        user_preview, _ = logic._resolve_inventory_owner(user_ref)
         item_preview = logic.find_inventory_item(user_preview, item_name, require_positive_quantity=True)
         action_cost = item_action_cost(item_preview, item_name)
         logic.require_turn_slot_available(action_cost, "use_item")
@@ -436,25 +447,61 @@ class GameActionService:
             quantity=quantity,
         )
         user = result["character"]
+        user_id = str(result.get("user_id") or getattr(user, "character_id", "") or getattr(user, "combatant_id", ""))
         item = result["item"]
-        action_cost = item_action_cost(item, item.name)
+        enriched_item, _ = enrich_effect_fields(item, library=self.library)
+        action_cost = item_action_cost(enriched_item, item.name)
+        merged_patch = dict(result["patch"] or {})
+        heal_total = 0
+        heal_details: List[str] = []
+        heal_hp_suffix = ""
+        if enriched_item.healing_expression:
+            eff_target_ref = str(target_ref or user_id).strip()
+            target_actor = logic.get_character(eff_target_ref) or logic.get_combatant(eff_target_ref)
+            if target_actor is not None:
+                for _ in range(max(1, int(result["quantity"] or 1))):
+                    with dice_context(
+                        kind="healing",
+                        actor=user.name,
+                        target=target_actor.name,
+                        label=self.library.localize_game_terms(item.name),
+                        dc=None,
+                    ):
+                        rolled_amt, rolled_det = DiceRoller.roll(enriched_item.healing_expression)
+                    heal_total += max(0, int(rolled_amt))
+                    heal_details.append(rolled_det)
+                if heal_total > 0:
+                    hp_res = logic.update_target_hp(eff_target_ref, heal_total)
+                    if hp_res and hp_res.get("patch"):
+                        merged_patch = GameLogic._merge_patches(merged_patch, hp_res["patch"])
+                    refreshed_target = logic.get_character(eff_target_ref) or logic.get_combatant(eff_target_ref) or target_actor
+                    heal_hp_suffix = f" -> {refreshed_target.name} HP +{heal_total} -> {refreshed_target.hp_current}/{refreshed_target.hp_max}"
         payload = {
-            "user_id": user.character_id,
+            "user_id": user_id,
             "user_name": user.name,
             "item_name": item.name,
             "item_name_display": self.library.localize_game_terms(item.name),
             "quantity_used": result["quantity"],
             "quantity_remaining": item.quantity,
             "action_cost": action_cost,
+            **(
+                {
+                    "healing_expression": enriched_item.healing_expression,
+                    "healing_total": heal_total,
+                    "healing_detail": " + ".join(heal_details),
+                }
+                if enriched_item.healing_expression
+                else {}
+            ),
         }
-        summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}"
+        summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}{heal_hp_suffix}"
         action_patch = logic.mark_current_turn_slot_used(action_cost, "use_item")
         return self._append_result(
             state,
             summary=summary,
             event_type="item_used",
             payload=payload,
-            patch=GameLogic._merge_patches(result["patch"], action_patch),
+            patch=GameLogic._merge_patches(merged_patch, action_patch),
         )
 
     def use_feature(

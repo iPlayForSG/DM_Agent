@@ -578,6 +578,7 @@ export const EMPTY_CHAR = {
   backstory: "",
   species: "Human",
   species_choices: {},
+  feat_choices: {},
   background_name: "",
   origin_feat: "",
   class_name: "",
@@ -961,3 +962,47 @@ export const asMarkdownQuote = (text) =>
     .split("\n")
     .map((line) => `> ${line}`)
     .join("\n");
+
+const SPELL_ABILITY_SHORT_ZH = {
+  INT: "智力",
+  WIS: "感知",
+  CHA: "魅力",
+  intelligence: "智力",
+  wisdom: "感知",
+  charisma: "魅力",
+};
+
+export const formatMagicInitiateChoiceSummary = (character, featName) => {
+  const cleanFeat = String(featName || "").trim();
+  if (!cleanFeat.startsWith("Magic Initiate") && !cleanFeat.startsWith("魔法学徒")) return "";
+  const originSpec = character?.feat_choices?.origin;
+  if (
+    originSpec &&
+    String(character?.origin_feat || "").trim() === cleanFeat &&
+    ((originSpec.cantrips || []).length > 0 || originSpec.spell)
+  ) {
+    const ab = SPELL_ABILITY_SHORT_ZH[originSpec.spellcasting_ability] || originSpec.spellcasting_ability || "";
+    const parts = [];
+    if (ab) parts.push(`施法属性：${ab}`);
+    if ((originSpec.cantrips || []).length > 0) parts.push(`习得戏法：${originSpec.cantrips.join("、")}`);
+    if (originSpec.spell) parts.push(`常驻一环法术：${originSpec.spell}（每长休免费 1 次）`);
+    return parts.join(" · ");
+  }
+  const spChoices = character?.species_choices || {};
+  if (
+    String(spChoices.origin_feat || "").trim() === cleanFeat &&
+    ((spChoices.magic_initiate_cantrips || []).length > 0 || spChoices.magic_initiate_spell)
+  ) {
+    const ab = SPELL_ABILITY_SHORT_ZH[spChoices.magic_initiate_ability] || spChoices.magic_initiate_ability || "";
+    const parts = [];
+    if (ab) parts.push(`施法属性：${ab}`);
+    if ((spChoices.magic_initiate_cantrips || []).length > 0) {
+      parts.push(`习得戏法：${spChoices.magic_initiate_cantrips.join("、")}`);
+    }
+    if (spChoices.magic_initiate_spell) {
+      parts.push(`常驻一环法术：${spChoices.magic_initiate_spell}（每长休免费 1 次）`);
+    }
+    return parts.join(" · ");
+  }
+  return "";
+};

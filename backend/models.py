@@ -266,13 +266,10 @@ class Character(BaseModel):
             ]
         data["character_id"] = data.get("character_id") or stable_id("char", data.get("name", "character"))
         if "hit_die_size" not in data or not data.get("hit_die_size"):
+            from taxonomy import hit_die_for_class
+
             class_key = str(data.get("class_name") or "").strip()
-            hit_dice_by_class = {
-                "Barbarian": 12, "野蛮人": 12,
-                "Fighter": 10, "战士": 10, "Paladin": 10, "圣武士": 10, "Ranger": 10, "游侠": 10,
-                "Sorcerer": 6, "术士": 6, "Wizard": 6, "法师": 6,
-            }
-            data["hit_die_size"] = hit_dice_by_class.get(class_key, 8)
+            data["hit_die_size"] = hit_die_for_class(class_key, default=8)
         if data.get("hit_dice_remaining") is None:
             level_val = data.get("level", 1)
             data["hit_dice_remaining"] = int(level_val) if isinstance(level_val, int) and level_val >= 1 else 1
@@ -692,14 +689,23 @@ class EncounterState(BaseModel):
 
     encounter_id: str = ""
     active: bool = True
+    archived_to_scene: bool = False
     round_number: int = 1
     current_combatant_id: Optional[str] = None
     turn_order_started: bool = False
     turn_action_key: str = ""
     turn_action_used: bool = False
     turn_action_tool: str = ""
+    turn_actions_max: int = 1
+    turn_actions_used: int = 0
+    turn_base_action_used: bool = False
+    turn_action_surge_actions: int = 0
+    turn_action_surge_used: bool = False
+    turn_haste_actions: int = 0
+    turn_active_action_kind: str = ""
     turn_attacks_used: int = 0
     turn_attacks_max: int = 0
+    turn_light_attack_used: bool = False
     turn_bonus_action_key: str = ""
     turn_bonus_action_used: bool = False
     turn_bonus_action_tool: str = ""
@@ -1016,14 +1022,23 @@ class PlayerEncounterSnapshot(BaseModel):
 
     encounter_id: str = ""
     active: bool = True
+    archived_to_scene: bool = False
     round_number: int = 1
     current_combatant_id: Optional[str] = None
     turn_order_started: bool = False
     turn_action_key: str = ""
     turn_action_used: bool = False
     turn_action_tool: str = ""
+    turn_actions_max: int = 1
+    turn_actions_used: int = 0
+    turn_base_action_used: bool = False
+    turn_action_surge_actions: int = 0
+    turn_action_surge_used: bool = False
+    turn_haste_actions: int = 0
+    turn_active_action_kind: str = ""
     turn_attacks_used: int = 0
     turn_attacks_max: int = 0
+    turn_light_attack_used: bool = False
     turn_bonus_action_key: str = ""
     turn_bonus_action_used: bool = False
     turn_bonus_action_tool: str = ""

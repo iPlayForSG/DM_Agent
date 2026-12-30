@@ -105,19 +105,10 @@ SPECIES_ZH: Dict[str, str] = {
     "Tiefling": "提夫林",
 }
 
+from taxonomy import ORIGIN_FEAT_ZH as _CANONICAL_ORIGIN_FEAT_ZH
+
 ORIGIN_FEAT_ZH: Dict[str, str] = {
-    "Alert": "警觉",
-    "Crafter": "巧匠",
-    "Healer": "医疗师",
-    "Lucky": "幸运",
-    "Magic Initiate (Cleric)": "魔法学徒（牧师）",
-    "Magic Initiate (Druid)": "魔法学徒（德鲁伊）",
-    "Magic Initiate (Wizard)": "魔法学徒（法师）",
-    "Musician": "音乐家",
-    "Savage Attacker": "凶蛮打手",
-    "Skilled": "博学",
-    "Tavern Brawler": "酒馆斗殴者",
-    "Tough": "健壮",
+    k: v for k, v in _CANONICAL_ORIGIN_FEAT_ZH.items() if k != "Magic Initiate"
 }
 
 REPEATABLE_ORIGIN_FEATS: Set[str] = {"skilled"}
@@ -522,6 +513,57 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
 
     default_class_cast_ab = normalize_spell_ability(character.spells.ability, "")
 
+    def _apply_magic_initiate_selection(
+        feat_key: str,
+        raw_ability: str,
+        raw_cantrips: Iterable[str],
+        raw_spell: str,
+    ) -> None:
+        mi_cfg = MAGIC_INITIATE_DEFAULTS[feat_key]
+        mi_ab = normalize_spell_ability(
+            str(raw_ability or ""),
+            default_class_cast_ab or mi_cfg["default_ability"],
+        )
+        mi_cantrips = [
+            _resolve_spell_zh(c, library)
+            for c in list(raw_cantrips or [])[:2]
+            if str(c or "").strip()
+        ]
+        mi_spell = _resolve_spell_zh(str(raw_spell or ""), library)
+        for c_name in mi_cantrips:
+            if c_name not in granted_cantrips:
+                granted_cantrips.append(c_name)
+            innate_spell_abilities[c_name] = mi_ab
+        if mi_spell:
+            if mi_spell not in granted_spells:
+                granted_spells.append(mi_spell)
+            innate_spell_abilities[mi_spell] = mi_ab
+            res_key = f"Species Spell: {mi_spell}"
+            free_spell_resources[res_key] = {
+                "spell_name": mi_spell,
+                "max_value": 1,
+                "display_name": f"{mi_spell}（魔法学徒免费）",
+                "description": f"通过起源专长【{ORIGIN_FEAT_ZH.get(feat_key, feat_key)}】习得常驻法术《{mi_spell}》（施法属性：{SPELL_ABILITY_ZH[mi_ab]}）；每次长休可不消耗法术位免费施展 1 次《{mi_spell}》，亦可用法术位施展。",
+            }
+
+    bg_origin_feat = str(character.origin_feat or "").strip()
+    origin_feat_spec = (getattr(character, "feat_choices", None) or {}).get("origin")
+    if isinstance(origin_feat_spec, dict):
+        if bg_origin_feat in MAGIC_INITIATE_DEFAULTS and (
+            origin_feat_spec.get("cantrips") or origin_feat_spec.get("spell")
+        ):
+            _apply_magic_initiate_selection(
+                bg_origin_feat,
+                str(origin_feat_spec.get("spellcasting_ability") or ""),
+                origin_feat_spec.get("cantrips") or [],
+                str(origin_feat_spec.get("spell") or ""),
+            )
+        elif bg_origin_feat == "Skilled" and origin_feat_spec.get("skilled_skills"):
+            for raw_sk in list(origin_feat_spec.get("skilled_skills") or [])[:3]:
+                nsk = normalize_skill_key(str(raw_sk or ""))
+                if nsk in ALL_18_SKILLS and nsk not in granted_skills:
+                    granted_skills.append(nsk)
+
     if sp == "Human":
         chosen_feat = str(choices.get("origin_feat") or "").strip()
         chosen_skill = normalize_skill_key(str(choices.get("skill") or ""))
@@ -537,34 +579,12 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     granted_skills.append(nsk)
         elif chosen_feat in MAGIC_INITIATE_DEFAULTS:
             mi_cfg = MAGIC_INITIATE_DEFAULTS[chosen_feat]
-            mi_ab = normalize_spell_ability(
+            _apply_magic_initiate_selection(
+                chosen_feat,
                 str(choices.get("magic_initiate_ability") or ""),
-                default_class_cast_ab or mi_cfg["default_ability"],
-            )
-            mi_cantrips = [
-                _resolve_spell_zh(c, library)
-                for c in (choices.get("magic_initiate_cantrips") or mi_cfg["default_cantrips"])[:2]
-                if str(c or "").strip()
-            ]
-            mi_spell = _resolve_spell_zh(
+                choices.get("magic_initiate_cantrips") or mi_cfg["default_cantrips"],
                 str(choices.get("magic_initiate_spell") or mi_cfg["default_spell"]),
-                library,
             )
-            for c_name in mi_cantrips:
-                if c_name not in granted_cantrips:
-                    granted_cantrips.append(c_name)
-                innate_spell_abilities[c_name] = mi_ab
-            if mi_spell:
-                if mi_spell not in granted_spells:
-                    granted_spells.append(mi_spell)
-                innate_spell_abilities[mi_spell] = mi_ab
-                res_key = f"Species Spell: {mi_spell}"
-                free_spell_resources[res_key] = {
-                    "spell_name": mi_spell,
-                    "max_value": 1,
-                    "display_name": f"{mi_spell}（魔法学徒免费）",
-                    "description": f"通过起源专长【{ORIGIN_FEAT_ZH.get(chosen_feat, chosen_feat)}】习得（施法属性：{SPELL_ABILITY_ZH[mi_ab]}），每次长休可不消耗法术位施展 1 次，亦可用法术位施展。",
-                }
 
         traits.append(
             {
@@ -631,7 +651,7 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "spell_name": s3,
                     "max_value": 1,
                     "display_name": f"{s3}（{lin['name_display']}血系）",
-                    "description": f"精灵血系【{lin['name_display']}】常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
+                    "description": f"精灵血系【{lin['name_display']}】常驻准备法术《{s3}》（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
                 }
             if lvl >= 5 and lin.get("level5_spell"):
                 s5 = _resolve_spell_zh(lin["level5_spell"], library)
@@ -642,7 +662,7 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "spell_name": s5,
                     "max_value": 1,
                     "display_name": f"{s5}（{lin['name_display']}血系）",
-                    "description": f"精灵血系【{lin['name_display']}】常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
+                    "description": f"精灵血系【{lin['name_display']}】常驻准备法术《{s5}》（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
                 }
 
         if keen_sk in ELF_KEEN_SENSES_SKILLS:
@@ -959,7 +979,7 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "spell_name": s1,
                     "max_value": uses,
                     "display_name": f"{s1}（森林侏儒）",
-                    "description": f"森林侏儒常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每长休可不消耗法术位免费施展 {uses} 次，亦可用法术位施展。",
+                    "description": f"森林侏儒常驻准备法术《{s1}》（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每长休可不消耗法术位免费施展 {uses} 次，亦可用法术位施展。",
                 }
         traits.extend(
             [
@@ -1122,7 +1142,7 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "spell_name": s3,
                     "max_value": 1,
                     "display_name": f"{s3}（{leg['name_display']}）",
-                    "description": f"提夫林【{leg['name_display']}】常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
+                    "description": f"提夫林【{leg['name_display']}】常驻准备法术《{s3}》（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
                 }
             if lvl >= 5 and leg.get("level5_spell"):
                 s5 = _resolve_spell_zh(leg["level5_spell"], library)
@@ -1133,7 +1153,7 @@ def compute_species_profile(character: Character, library: Any = None) -> Dict[s
                     "spell_name": s5,
                     "max_value": 1,
                     "display_name": f"{s5}（{leg['name_display']}）",
-                    "description": f"提夫林【{leg['name_display']}】常驻准备法术（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
+                    "description": f"提夫林【{leg['name_display']}】常驻准备法术《{s5}》（施法属性：{SPELL_ABILITY_ZH[cast_ab]}）；每次长休可不消耗法术位免费施展 1 次，亦可用法术位施展。",
                 }
         traits.extend(
             [
@@ -1270,6 +1290,91 @@ def validate_species_choices(
     return errors
 
 
+_CLASS_ZH_SPELL_KEY: Dict[str, str] = {
+    "Cleric": "牧师",
+    "Druid": "德鲁伊",
+    "Wizard": "法师",
+}
+
+
+def validate_magic_initiate_selection(
+    feat_name: str,
+    *,
+    cantrips: Iterable[str],
+    spell: str,
+    spellcasting_ability: str = "",
+    library: Any = None,
+    label_prefix: str = "",
+) -> List[str]:
+    """校验魔法学徒自选的 2 道戏法、1 道一环法术与施法属性是否符合所选职业法表。"""
+    errors: List[str] = []
+    if feat_name not in MAGIC_INITIATE_DEFAULTS:
+        return errors
+    cfg = MAGIC_INITIATE_DEFAULTS[feat_name]
+    feat_zh = ORIGIN_FEAT_ZH.get(feat_name, feat_name)
+    prefix = f"{label_prefix}【{feat_zh}】" if label_prefix else f"【{feat_zh}】"
+
+    raw_ab = str(spellcasting_ability or "").strip()
+    if raw_ab and normalize_spell_ability(raw_ab, "") not in {"INT", "WIS", "CHA"}:
+        errors.append(f"{prefix}施法属性必须为智力、感知或魅力。")
+
+    clean_cantrips = [_resolve_spell_zh(c, library) for c in (cantrips or []) if str(c or "").strip()]
+    clean_spell = _resolve_spell_zh(str(spell or ""), library)
+    if len(clean_cantrips) != 2 or len(set(clean_cantrips)) != 2:
+        errors.append(f"{prefix}需要选择 2 道不同的戏法。")
+    if not clean_spell:
+        errors.append(f"{prefix}需要选择 1 道一环法术。")
+
+    if library is not None:
+        cls_key = _CLASS_ZH_SPELL_KEY.get(cfg["class_name"], cfg["class_name"])
+        cls_spells = library.get_spells_by_class(cls_key) or library.get_spells_by_class(cfg["class_name"]) or []
+        valid_c0 = {s["name"] for s in cls_spells if int(s.get("level", 0)) == 0}
+        valid_c1 = {s["name"] for s in cls_spells if int(s.get("level", 0)) == 1}
+        for c_name in clean_cantrips:
+            if valid_c0 and c_name not in valid_c0:
+                errors.append(f"{prefix}所选戏法「{c_name}」不在{cls_key}戏法列表中。")
+        if clean_spell and valid_c1 and clean_spell not in valid_c1:
+            errors.append(f"{prefix}所选一环法术「{clean_spell}」不在{cls_key}一环法术列表中。")
+    return errors
+
+
+def validate_origin_feat_choices(character: Character, library: Any = None) -> List[str]:
+    """当角色填写了背景起源专长或人类额外魔法学徒法术配置时，校验其合法性。"""
+    errors: List[str] = []
+    bg_feat = str(character.origin_feat or "").strip()
+    origin_spec = (getattr(character, "feat_choices", None) or {}).get("origin")
+    if isinstance(origin_spec, dict) and bg_feat in MAGIC_INITIATE_DEFAULTS:
+        if "cantrips" in origin_spec or "spell" in origin_spec:
+            errors.extend(
+                validate_magic_initiate_selection(
+                    bg_feat,
+                    cantrips=origin_spec.get("cantrips") or [],
+                    spell=str(origin_spec.get("spell") or ""),
+                    spellcasting_ability=str(origin_spec.get("spellcasting_ability") or ""),
+                    library=library,
+                    label_prefix="出身背景",
+                )
+            )
+    sp_choices = getattr(character, "species_choices", None) or {}
+    if is_species(character, "Human"):
+        extra_feat = str(sp_choices.get("origin_feat") or "").strip()
+        if extra_feat in MAGIC_INITIATE_DEFAULTS and (
+            "magic_initiate_cantrips" in sp_choices or "magic_initiate_spell" in sp_choices
+        ):
+            cfg = MAGIC_INITIATE_DEFAULTS[extra_feat]
+            errors.extend(
+                validate_magic_initiate_selection(
+                    extra_feat,
+                    cantrips=sp_choices.get("magic_initiate_cantrips") or cfg["default_cantrips"],
+                    spell=str(sp_choices.get("magic_initiate_spell") or cfg["default_spell"]),
+                    spellcasting_ability=str(sp_choices.get("magic_initiate_ability") or ""),
+                    library=library,
+                    label_prefix="人类博才多艺",
+                )
+            )
+    return errors
+
+
 def apply_species_to_character(
     character: Character,
     library: Any = None,
@@ -1368,8 +1473,15 @@ def apply_species_to_character(
     return profile
 
 
+_CLASS_FREE_SPELL_POOLS: Dict[str, str] = {
+    "至圣斩": "Divine Smite",
+    "猎人印记": "Favored Enemy",
+    "寻获坐骑": "Find Steed",
+}
+
+
 def find_free_species_spell_resource(character: Character, canonical_spell_name: str, library: Any = None) -> Optional[str]:
-    """查找指定法术是否有剩余可用的种族/起源专长免费施展次数。"""
+    """查找指定法术是否有剩余可用的种族/起源专长/职业特性免费施展次数。"""
     target = _resolve_spell_zh(canonical_spell_name, library)
     direct_key = f"Species Spell: {target}"
     pool = (character.resources or {}).get(direct_key)
@@ -1381,6 +1493,11 @@ def find_free_species_spell_resource(character: Character, canonical_spell_name:
             p = (character.resources or {}).get(rk)
             if p and int(p.current_value or 0) > 0:
                 return rk
+    class_pool_key = _CLASS_FREE_SPELL_POOLS.get(target)
+    if class_pool_key:
+        cp = (character.resources or {}).get(class_pool_key)
+        if cp and int(cp.current_value or 0) > 0:
+            return class_pool_key
     return None
 
 
@@ -1388,8 +1505,7 @@ def resolve_innate_spellcasting_ability(character: Character, canonical_spell_na
     """获取跨职业/无施法职业角色施展种族或魔法学徒法术时的权威施法属性。"""
     profile = compute_species_profile(character, library=library)
     target = _resolve_spell_zh(canonical_spell_name, library)
-    ab = profile["innate_spell_abilities"].get(target) or str(character.spells.ability or "").strip()
-    return ab
+    return profile["innate_spell_abilities"].get(target) or ""
 
 
 def species_saving_throw_advantage(

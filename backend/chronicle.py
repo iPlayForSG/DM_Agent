@@ -111,7 +111,7 @@ def format_recalled_chapter_archives(
 def compile_campaign_chronicle(
     state: GameState,
     max_chars: int = 5600,
-    recent_chat_window: int = 12,
+    recent_chat_window: Optional[int] = None,
     *,
     anchored_cutoff: Optional[int] = None,
 ) -> str:
@@ -128,8 +128,8 @@ def compile_campaign_chronicle(
         if anchored_cutoff is not None
         else (
             compute_active_verbatim_cutoff(state, visible)
-            if recent_chat_window == 12
-            else max(0, len(visible) - max(0, int(recent_chat_window or 0)))
+            if recent_chat_window is None
+            else max(0, len(visible) - max(0, int(recent_chat_window)))
         )
     )
     comp = state.campaign.compaction

@@ -225,6 +225,35 @@ class RAGFallbackTests(unittest.TestCase):
             self.assertEqual(results[0]["source"], "monster.md")
             self.assertIn("Red Dragon Lairs", results[0]["heading"])
 
+    def test_colloquial_flanking_query_expands_to_2024_positioning_rules_and_prioritizes_core_books(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "战役设定" / "乌鸦阁").mkdir(parents=True)
+            (root / "核心规则" / "玩家手册2024" / "进行游戏").mkdir(parents=True)
+            (root / "战役设定" / "乌鸦阁" / "围城.md").write_text(
+                "# 围城\n\n僵尸大军包围了整座城池。\n",
+                encoding="utf-8",
+            )
+            (root / "核心规则" / "玩家手册2024" / "进行游戏" / "远程攻击.md").write_text(
+                "# 远程攻击\n\n### 接近战时的远程攻击\n若你5尺内有可见且未陷入失能状态的敌人，远程攻击检定具有劣势。\n",
+                encoding="utf-8",
+            )
+            (root / "核心规则" / "玩家手册2024" / "进行游戏" / "近战攻击.md").write_text(
+                "# 近战攻击\n\n### 借机攻击\n当一个你可见的生物离开你的触及范围时你可以发动一次借机攻击。\n",
+                encoding="utf-8",
+            )
+            index = LexicalRuleIndex([root])
+
+            flank_hits = index.search(["包夹"], limit=3)
+            self.assertEqual(len(flank_hits), 3)
+            self.assertIn("站位与包夹勘误", flank_hits[0]["source"])
+            self.assertIn("移除 2014 版可选「夹击（Flanking）」规则", flank_hits[0]["content"])
+            hit_sources = [h["source"] for h in flank_hits[1:]]
+            self.assertTrue(any("玩家手册2024/进行游戏/远程攻击.md" in s for s in hit_sources))
+
+            surround_hits = index.search(["包围"], limit=3)
+            self.assertTrue(any("核心规则/玩家手册2024" in h["source"] for h in surround_hits))
+
 
 class CrossPlatformLlamaServerTests(unittest.TestCase):
     def test_resolves_posix_llama_server_from_path(self) -> None:

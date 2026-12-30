@@ -1,13 +1,12 @@
 import React, { useState } from "react";
-import DescriptionTooltip from "../DescriptionTooltip";
+import DescriptionTooltip, { TooltipSpellProvider } from "../DescriptionTooltip";
 import { IconAdventurer, IconTome } from "./Icons";
 import {
   ABILITY_METHOD_LABELS,
   SKILL_LABELS,
   STATS,
   formatAbilityModifier,
-  formatAttackSummary,
-  formatEquipmentLine,
+  formatMagicInitiateChoiceSummary,
   formatSigned,
   formatSpellSlotStatus,
   localizeAlignment,
@@ -25,6 +24,18 @@ import {
   localizeSubclassName,
 } from "../dndLabels";
 import {
+  equipSlotLabel,
+  equipSlotOrder,
+  formatBackpackItemMeta,
+  formatEquipStatLine,
+  getCleanItemNote,
+  isBodyArmorLockedInCombat,
+  isItemEquippable,
+  isShieldItem,
+  normalizeActiveInventory,
+  partitionBackpackItems,
+} from "../inventoryUi";
+import {
   ALL_SKILL_KEYS,
   SKILL_GLOSSARY,
   computeSkillModifier,
@@ -39,6 +50,179 @@ import {
   getWeaponPropertyTooltip,
   resolveSkillKey,
 } from "../dndGlossary";
+
+export function BackpackLedger({
+  items = [],
+  compact = false,
+  inCombat = false,
+  dualWieldReady = false,
+  equipDisabled = false,
+  onToggleEquip,
+  emptyText = "行囊中暂无未穿戴物品。",
+}) {
+  const { currencyItems, groups } = partitionBackpackItems(items);
+  if (currencyItems.length === 0 && groups.length === 0) {
+    return <p className="empty-text inventory-empty-text">{emptyText}</p>;
+  }
+
+  return (
+    <div className={`inventory-ledger ${compact ? "is-compact" : ""}`}>
+      {currencyItems.length > 0 && (
+        <div className="inventory-purse-bar" aria-label="随身钱袋">
+          <span className="inventory-purse-label">随身钱袋</span>
+          <div className="inventory-purse-coins">
+            {currencyItems.map((coin, idx) => {
+              const coinName = coin.name_display || coin.name;
+              const qty = Number(coin.quantity ?? 0);
+              return (
+                <span key={`coin-${coin._invIndex ?? idx}-${coin.name}`} className="inventory-coin-pill">
+                  <DescriptionTooltip
+                    label={coinName}
+                    metadata={[coin.type_display || localizeEquipmentType(coin.type), `数量 ${qty}`]}
+                    description={coin.description_display || coin.description || coin.notes_display || coin.notes}
+                  />
+                  <strong className="inventory-coin-qty">{qty}</strong>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {groups.map((group) => (
+        <div key={group.id} className={`inventory-group is-${group.id}`}>
+          <div className="inventory-group-head">
+            <span className="inventory-group-title">{group.label}</span>
+            <span className="inventory-group-count">{group.items.length}</span>
+          </div>
+
+          {group.layout === "grid" ? (
+            <div className={`inventory-supply-grid ${group.items.length === 1 ? "is-single" : ""}`}>
+              {group.items.map((item, idx) => {
+                const qty = Number(item.quantity || 1);
+                const typeLabel = item.type_display || localizeEquipmentType(item.type);
+                return (
+                  <div
+                    key={`sup-${item._invIndex ?? idx}-${item.name}`}
+                    className="inventory-supply-cell"
+                  >
+                    <span className="inventory-supply-dot" aria-hidden="true" />
+                    <span className="inventory-supply-name">
+                      <DescriptionTooltip
+                        label={item.name_display || item.name}
+                        metadata={[typeLabel, qty > 1 ? `数量 ×${qty}` : ""].filter(Boolean)}
+                        description={item.description_display || item.description || item.notes_display || item.notes}
+                      />
+                    </span>
+                    {qty > 1 && <em className="inventory-qty">×{qty}</em>}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="inventory-entry-list">
+              {group.items.map((item, idx) => {
+                const qty = Number(item.quantity || 1);
+                const equippable = isItemEquippable(item);
+                const canShowEquipBtn = Boolean(onToggleEquip && equippable);
+                const bodyArmorLocked = isBodyArmorLockedInCombat(item, inCombat);
+                const badgeLabel = equippable
+                  ? equipSlotLabel(item)
+                  : item.type_display || localizeEquipmentType(item.type);
+                const metaLine = formatBackpackItemMeta(item, { dualWieldReady });
+                const cleanNote = getCleanItemNote(item);
+                const tags = (item.tags_display || item.tags || []).filter(Boolean);
+                const rawProps = item.properties || [];
+                const displayProps = item.properties_display || rawProps;
+
+                return (
+                  <div
+                    key={`ent-${item._invIndex ?? idx}-${item.name}`}
+                    className={`inventory-entry is-${group.id} ${compact ? "is-compact" : ""} ${
+                      canShowEquipBtn ? "has-action" : ""
+                    }`}
+                  >
+                    <div className="inventory-entry-main">
+                      <div className="inventory-entry-title-row">
+                        <span className={`inventory-type-tag is-${group.id}`}>{badgeLabel}</span>
+                        <strong className="inventory-entry-name">
+                          <DescriptionTooltip
+                            label={item.name_display || item.name}
+                            metadata={[badgeLabel, metaLine, qty > 1 ? `数量 ×${qty}` : ""].filter(Boolean)}
+                            description={
+                              item.description_display || item.description || item.notes_display || item.notes
+                            }
+                          />
+                        </strong>
+                        {qty > 1 && <em className="inventory-qty">×{qty}</em>}
+                      </div>
+
+                      {metaLine && <span className="inventory-entry-meta">{metaLine}</span>}
+
+                      {!compact && equippable && (displayProps.length > 0 || item.weapon_mastery) && (
+                        <small className="equip-prop-line">
+                          {displayProps.map((prop, propIndex) => {
+                            const propTip = getWeaponPropertyTooltip(prop || rawProps[propIndex]);
+                            return (
+                              <React.Fragment key={`${item.name}-${prop}`}>
+                                {propIndex > 0 && " · "}
+                                <DescriptionTooltip
+                                  label={propTip.label}
+                                  metadata={propTip.metadata}
+                                  description={propTip.description}
+                                />
+                              </React.Fragment>
+                            );
+                          })}
+                          {item.weapon_mastery && (
+                            <>
+                              {displayProps.length > 0 && " · "}
+                              <span className="equip-mastery-pill">精通：{item.weapon_mastery}</span>
+                            </>
+                          )}
+                        </small>
+                      )}
+
+                      {item.effect_summary && (
+                        <span className="item-effect-summary">{item.effect_summary}</span>
+                      )}
+
+                      {cleanNote && (
+                        <p className={`inventory-entry-note ${compact ? "is-clamped" : ""}`}>{cleanNote}</p>
+                      )}
+
+                      {tags.length > 0 && (
+                        <div className="inventory-tag-row">
+                          {tags.map((tag) => (
+                            <span key={`${item.name}-tag-${tag}`} className="inventory-tag-pill">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {canShowEquipBtn && (
+                      <button
+                        type="button"
+                        className="equip-toggle-btn"
+                        disabled={equipDisabled || bodyArmorLocked}
+                        title={bodyArmorLocked ? "战斗进行中无法穿脱护甲" : "穿戴至装备栏"}
+                        onClick={() => onToggleEquip(item)}
+                      >
+                        装备
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function SpellNames({ names, options = [] }) {
   return names.map((name, index) => {
@@ -71,6 +255,8 @@ export default function CharacterSheetDetail({
   character,
   onSavePersona,
   isPersonaSaving = false,
+  onToggleEquip,
+  equipDisabled = false,
 }) {
   const [editingCharacterId, setEditingCharacterId] = useState(null);
   const [personaDraft, setPersonaDraft] = useState({
@@ -96,8 +282,16 @@ export default function CharacterSheetDetail({
   const level = Number(character.level || 1);
   const profBonus = 2 + Math.floor((Math.max(1, level) - 1) / 4);
   const resources = Object.entries(character.resources || {});
-  const inventory = character.inventory || [];
-  const attacks = inventory.filter((item) => item.type === "weapon" && item.quantity > 0);
+  const inventory = normalizeActiveInventory(character.inventory);
+  const equippedItems = inventory
+    .filter((item) => Boolean(item.is_equipped))
+    .sort((a, b) => equipSlotOrder(a) - equipSlotOrder(b));
+  const backpackItems = inventory.filter((item) => !item.is_equipped);
+  const hasEquippedShield = equippedItems.some((it) => isShieldItem(it));
+  const equippedLightTotal = equippedItems
+    .filter((it) => it.type === "weapon" && (it.properties || []).some((p) => p === "Light" || p === "轻型"))
+    .reduce((sum, it) => sum + Number(it.quantity || 1), 0);
+  const dualWieldReady = !hasEquippedShield && equippedLightTotal >= 2;
   const spells = character.spells || {};
   const cantrips = spells.cantrips_display || spells.cantrips || [];
   const prepared = spells.prepared_display || spells.prepared || [];
@@ -126,9 +320,17 @@ export default function CharacterSheetDetail({
   const darkvisionFeet = Number(character.darkvision_feet || 0);
   const damageResistancesDisplay = character.damage_resistances_display || [];
   const classInfo = getClassTooltip(character.class_name);
-  const originFeatInfo = getOriginFeatTooltip(character.origin_feat);
+  const rawOriginFeatInfo = getOriginFeatTooltip(character.origin_feat);
+  const originMiSummary = formatMagicInitiateChoiceSummary(character, character.origin_feat);
+  const originFeatInfo = originMiSummary
+    ? {
+        ...rawOriginFeatInfo,
+        description: [originMiSummary, rawOriginFeatInfo.description].filter(Boolean).join("\n\n"),
+      }
+    : rawOriginFeatInfo;
 
   return (
+    <TooltipSpellProvider spells={[spells.options, character.referenced_spells]}>
     <article className="character-sheet">
       <header className="character-sheet-hero">
         <div className="sheet-sigil" aria-hidden="true">
@@ -300,6 +502,10 @@ export default function CharacterSheetDetail({
                 <strong>
                   {(character.feats || []).map((featName, idx) => {
                     const info = getFeatTooltip(featName);
+                    const featMiSummary = formatMagicInitiateChoiceSummary(character, featName);
+                    const mergedDesc = featMiSummary
+                      ? [featMiSummary, info.description].filter(Boolean).join("\n\n")
+                      : info.description;
                     const displayLabel = character.feats_display?.[idx] || info.label || localizeOriginFeat(featName);
                     return (
                       <React.Fragment key={featName}>
@@ -307,7 +513,7 @@ export default function CharacterSheetDetail({
                         <DescriptionTooltip
                           label={displayLabel}
                           metadata={info.metadata}
-                          description={info.description}
+                          description={mergedDesc}
                         />
                       </React.Fragment>
                     );
@@ -487,45 +693,80 @@ export default function CharacterSheetDetail({
         </section>
 
         <section className="sheet-panel">
-          <h3>武器与攻击</h3>
-          {attacks.length === 0 ? (
-            <p className="empty-text">没有记录武器或攻击项。</p>
+          <div className="sheet-panel-heading-row">
+            <h3>装备栏</h3>
+            <span className="equip-count-badge">已装备 {equippedItems.length} 项</span>
+          </div>
+          {equippedItems.length === 0 ? (
+            <p className="empty-text">尚未穿戴武器或护甲（可在下方行囊中点击「装备」）。</p>
           ) : (
-            attacks.map((attack, index) => {
-              const rawProps = attack.properties || [];
-              const displayProps = attack.properties_display || rawProps;
-              return (
-                <div key={`${attack.name}-${index}`} className="attack-card">
-                  <strong>
-                    <DescriptionTooltip
-                      label={attack.name_display || attack.name}
-                      metadata={[localizeEquipmentType(attack.type)]}
-                      description={
-                        attack.description_display || attack.description || attack.notes_display || attack.notes
-                      }
-                    />
-                  </strong>
-                  <span>{formatAttackSummary(attack) || "攻击资料未完整记录"}</span>
-                  {displayProps.length > 0 && (
-                    <small>
-                      {displayProps.map((prop, propIndex) => {
-                        const propTip = getWeaponPropertyTooltip(prop || rawProps[propIndex]);
-                        return (
-                          <React.Fragment key={`${attack.name}-${prop}`}>
-                            {propIndex > 0 && "、"}
-                            <DescriptionTooltip
-                              label={propTip.label}
-                              metadata={propTip.metadata}
-                              description={propTip.description}
-                            />
-                          </React.Fragment>
-                        );
-                      })}
-                    </small>
-                  )}
-                </div>
-              );
-            })
+            <div className="equipment-slot-list">
+              {equippedItems.map((item) => {
+                const rawProps = item.properties || [];
+                const displayProps = item.properties_display || rawProps;
+                const qty = Number(item.quantity || 1);
+                const statLine = formatEquipStatLine(item, { dualWieldReady });
+                return (
+                  <div key={`eq-${item._invIndex}-${item.name}`} className="equip-slot-card">
+                    <div className="equip-slot-main">
+                      <div className="equip-slot-title-row">
+                        <span className="equip-slot-tag">{equipSlotLabel(item)}</span>
+                        <strong>
+                          <DescriptionTooltip
+                            label={item.name_display || item.name}
+                            metadata={[equipSlotLabel(item), statLine].filter(Boolean)}
+                            description={
+                              item.description_display || item.description || item.notes_display || item.notes
+                            }
+                          />
+                        </strong>
+                        {qty > 1 && <em className="equip-qty">×{qty}</em>}
+                      </div>
+                      {statLine && <span className="equip-stat-line">{statLine}</span>}
+                      {(displayProps.length > 0 || item.weapon_mastery) && (
+                        <small className="equip-prop-line">
+                          {displayProps.map((prop, propIndex) => {
+                            const propTip = getWeaponPropertyTooltip(prop || rawProps[propIndex]);
+                            return (
+                              <React.Fragment key={`${item.name}-${prop}`}>
+                                {propIndex > 0 && " · "}
+                                <DescriptionTooltip
+                                  label={propTip.label}
+                                  metadata={propTip.metadata}
+                                  description={propTip.description}
+                                />
+                              </React.Fragment>
+                            );
+                          })}
+                          {item.weapon_mastery && (
+                            <>
+                              {displayProps.length > 0 && " · "}
+                              <span className="equip-mastery-pill">精通：{item.weapon_mastery}</span>
+                            </>
+                          )}
+                        </small>
+                      )}
+                    </div>
+                    {onToggleEquip && (
+                      <button
+                        type="button"
+                        className="equip-toggle-btn is-unequip"
+                        disabled={equipDisabled}
+                        onClick={() =>
+                          onToggleEquip(character.character_id, {
+                            item_name: item.name,
+                            item_index: item._invIndex,
+                            is_equipped: false,
+                          })
+                        }
+                      >
+                        卸下
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </section>
 
@@ -575,31 +816,25 @@ export default function CharacterSheetDetail({
         </section>
 
         <section className="sheet-panel inventory-panel">
-          <h3>行囊与物品栏</h3>
-          {inventory.length === 0 ? (
-            <p className="empty-text">没有记录物品。</p>
-          ) : (
-            inventory.map((item, index) => (
-              <div key={`${item.name}-${index}`} className="inventory-card">
-                <div>
-                  <strong>
-                    <DescriptionTooltip
-                      label={item.name_display || item.name}
-                      description={item.description_display || item.description || item.notes_display || item.notes}
-                      metadata={[item.type_display || localizeEquipmentType(item.type)]}
-                    />
-                  </strong>
-                  <span>{formatEquipmentLine(item) || item.type_display || localizeEquipmentType(item.type)}</span>
-                </div>
-                <em>x{item.quantity || 1}</em>
-                {item.effect_summary && <p className="item-effect-summary">{item.effect_summary}</p>}
-                {item.notes && <p>{item.notes_display || item.notes}</p>}
-                {(item.tags_display || item.tags)?.length > 0 && (
-                  <small>{(item.tags_display || item.tags).join("、")}</small>
-                )}
-              </div>
-            ))
-          )}
+          <div className="sheet-panel-heading-row">
+            <h3>行囊与物品栏</h3>
+            <span className="equip-count-badge">行囊 {backpackItems.length} 项</span>
+          </div>
+          <BackpackLedger
+            items={backpackItems}
+            dualWieldReady={dualWieldReady}
+            equipDisabled={equipDisabled}
+            onToggleEquip={
+              onToggleEquip
+                ? (item) =>
+                    onToggleEquip(character.character_id, {
+                      item_name: item.name,
+                      item_index: item._invIndex,
+                      is_equipped: true,
+                    })
+                : undefined
+            }
+          />
         </section>
 
         <section className="sheet-panel">
@@ -748,5 +983,6 @@ export default function CharacterSheetDetail({
         </section>
       </div>
     </article>
+    </TooltipSpellProvider>
   );
 }

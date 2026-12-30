@@ -24,6 +24,8 @@ PENDING_TURN_ACTION_MESSAGE = "当前有待完成的剧情选择，请先完成�
 _GAME_LOCKS = {}
 _GAME_LOCKS_GUARD = threading.Lock()
 _ACTIVE_GAME_LOCKS = threading.local()
+_GAME_SUMMARY_CACHE: Dict[str, tuple[int, int, GameSummary]] = {}
+_MONSTER_CATALOG_CACHE: Dict[tuple[str, int, int], Dict[str, Any]] = {}
 
 
 class StateConflictError(RuntimeError):
@@ -206,11 +208,33 @@ class GameStorage:
 
     def list_game_summaries(self) -> List[GameSummary]:
         summaries: List[GameSummary] = []
+        seen_paths: set[str] = set()
         for path in glob.glob(os.path.join(GAME_DIR, "*.json")):
+            abs_path = os.path.abspath(path)
+            seen_paths.add(abs_path)
+            try:
+                st = os.stat(abs_path)
+                sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+            cached = _GAME_SUMMARY_CACHE.get(abs_path)
+            if cached is not None and (cached[0], cached[1]) == sig:
+                summaries.append(cached[2].model_copy(deep=True))
+                continue
             game_id = os.path.splitext(os.path.basename(path))[0]
             state = self.load_game(game_id)
             if state:
-                summaries.append(state.to_summary())
+                summary = state.to_summary()
+                try:
+                    st_after = os.stat(abs_path)
+                    _GAME_SUMMARY_CACHE[abs_path] = (st_after.st_mtime_ns, st_after.st_size, summary.model_copy(deep=True))
+                except OSError:
+                    pass
+                summaries.append(summary)
+
+        for stale in list(_GAME_SUMMARY_CACHE.keys()):
+            if stale not in seen_paths:
+                _GAME_SUMMARY_CACHE.pop(stale, None)
 
         summaries.sort(key=lambda item: item.updated_at or "", reverse=True)
         return summaries
@@ -218,6 +242,7 @@ class GameStorage:
     def delete_game(self, game_id: str) -> None:
         with self._lock(game_id):
             path = self._get_path(game_id)
+            _GAME_SUMMARY_CACHE.pop(os.path.abspath(path), None)
             if os.path.exists(path):
                 os.remove(path)
             rewind_dir = self._get_rewind_dir(game_id)
@@ -417,6 +442,7 @@ class MonsterStorage:
     def save_monster(self, monster: MonsterTemplate) -> None:
         path = self._get_path(monster.monster_id)
         atomic_write(path, monster.model_dump_json(indent=2).encode("utf-8"))
+        _MONSTER_CATALOG_CACHE.clear()
         self._summary_cache_key = None
         self._catalog_cache_key = None
 
@@ -438,13 +464,26 @@ class MonsterStorage:
     def _ensure_catalog_index(self) -> None:
         import re as _re
 
-        paths = glob.glob(os.path.join(MONSTER_DIR, "*.json"))
+        abs_dir = os.path.abspath(MONSTER_DIR)
+        paths = glob.glob(os.path.join(abs_dir, "*.json"))
         try:
-            dir_mtime = os.stat(MONSTER_DIR).st_mtime_ns
+            dir_mtime = os.stat(abs_dir).st_mtime_ns
         except OSError:
             dir_mtime = 0
-        cache_key = (MONSTER_DIR, dir_mtime, len(paths))
+        cache_key = (abs_dir, dir_mtime, len(paths))
         if self._catalog_cache_key == cache_key:
+            return
+
+        shared = _MONSTER_CATALOG_CACHE.get(cache_key)
+        if shared is not None:
+            self._templates_by_id = shared["templates_by_id"]
+            self._lookup_index = shared["lookup_index"]
+            self._english_names = shared["english_names"]
+            self._cn_scan_terms = shared["cn_scan_terms"]
+            self._en_scan_patterns = shared["en_scan_patterns"]
+            self._summary_cache = shared["summaries"]
+            self._catalog_cache_key = cache_key
+            self._summary_cache_key = cache_key
             return
 
         templates_by_id: Dict[str, MonsterTemplate] = {}
@@ -491,22 +530,35 @@ class MonsterStorage:
             (_re.compile(rf"\b{_re.escape(term)}\b", _re.IGNORECASE), mid)
             for term, mid in sorted(en_terms.items(), key=lambda kv: (-len(kv[0]), kv[0]))
         ]
+        summaries = sorted((m.to_summary() for m in templates_by_id.values()), key=lambda item: item.name)
+        self._summary_cache = summaries
         self._catalog_cache_key = cache_key
+        self._summary_cache_key = cache_key
+        _MONSTER_CATALOG_CACHE.clear()
+        _MONSTER_CATALOG_CACHE[cache_key] = {
+            "templates_by_id": self._templates_by_id,
+            "lookup_index": self._lookup_index,
+            "english_names": self._english_names,
+            "cn_scan_terms": self._cn_scan_terms,
+            "en_scan_patterns": self._en_scan_patterns,
+            "summaries": summaries,
+        }
 
     def load_monster(self, identifier: str) -> Optional[MonsterTemplate]:
         clean = str(identifier or "").strip()
         if not clean:
             return None
+        self._ensure_catalog_index()
+        if clean in self._templates_by_id:
+            return self._templates_by_id[clean].model_copy(deep=True)
+        matched_id = self._lookup_index.get(clean.casefold())
+        if matched_id and matched_id in self._templates_by_id:
+            return self._templates_by_id[matched_id].model_copy(deep=True)
         direct_path = self._get_path(clean)
         if os.path.exists(direct_path):
             loaded = self._load_path(direct_path)
             if loaded:
                 return loaded
-
-        self._ensure_catalog_index()
-        matched_id = self._lookup_index.get(clean.casefold())
-        if matched_id and matched_id in self._templates_by_id:
-            return self._templates_by_id[matched_id].model_copy(deep=True)
         return None
 
     def find_best_template(self, text: str) -> Optional[MonsterTemplate]:

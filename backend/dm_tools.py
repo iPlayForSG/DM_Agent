@@ -323,6 +323,10 @@ class AttackTargetArgs(BaseModel):
     distance_feet: Optional[float] = Field(default=None, ge=0)
     equivalent_weapon: str = Field(default="")
     roll_mode: Literal["normal", "advantage", "disadvantage"] = Field(default="normal")
+    action_cost: Literal["auto", "action", "bonus_action"] = Field(
+        default="auto",
+        description="动作消耗槽位：默认 'auto' 优先用主动作攻击（含多段攻击/迅击），若主动作已满且满足 2024 轻型双持条件则自动改耗附赠动作并按规则扣除副手正属性伤害加值；也可显式传 'bonus_action' 结算双持副手、武僧徒手或专长附赠攻击。",
+    )
     cast_id: str = Field(default="")
     attacker_sees_invisible: bool = Field(default=False)
     target_sees_invisible: bool = Field(default=False)
@@ -387,6 +391,10 @@ class UseItemArgs(BaseModel):
     user_ref: str
     item_name: str
     quantity: int = Field(default=1, ge=1)
+    target_ref: str = Field(
+        default="",
+        description="可选：承受物品效果的目标（默认使用者本人；喂服治疗药水给5尺内盟友时填入盟友名称或ID，带 healing_expression 的药水会自动掷骰回血，无需再额外调用 adjust_hp）。",
+    )
     reason: str = Field(default="")
 
 
@@ -605,60 +613,69 @@ class ToolSpec:
     name: str
     description: str
     args_schema: Type[BaseModel]
+    allow_in_active_combat: bool = True
+    allow_after_initiative_started: bool = True
+    combat_batch_role: Literal["none", "prep", "action", "stop_check", "hp_followup", "turn_end"] = "none"
+    combat_actor_arg: str = ""
 
 
 TOOL_SPECS: Dict[str, ToolSpec] = {
-    "lookup_rules": ToolSpec("lookup_rules", "检索 D&D 2024 规则、法术、职业特性或怪物资料。", LookupRulesArgs),
-    "generate_ability_scores": ToolSpec("generate_ability_scores", "生成或校验角色六维属性。", GenerateAbilityScoresArgs),
+    "lookup_rules": ToolSpec("lookup_rules", "检索 D&D 2024 规则、法术、职业特性或怪物资料。", LookupRulesArgs, combat_batch_role="prep"),
+    "generate_ability_scores": ToolSpec("generate_ability_scores", "生成或校验角色六维属性。", GenerateAbilityScoresArgs, allow_in_active_combat=False),
     "roll_dice": ToolSpec("roll_dice", "掷骰（公开骰或 DM 暗骰）。", RollDiceArgs),
-    "adjust_hp": ToolSpec("adjust_hp", "调整目标生命值（负数为伤害，正数为治疗）。", AdjustHpArgs),
-    "add_status": ToolSpec("add_status", "为目标添加状态条件。", StatusArgs),
-    "remove_status": ToolSpec("remove_status", "移除目标身上的状态条件。", StatusArgs),
+    "adjust_hp": ToolSpec("adjust_hp", "调整目标生命值（负数为伤害，正数为治疗）。", AdjustHpArgs, combat_batch_role="hp_followup"),
+    "add_status": ToolSpec("add_status", "为目标添加状态条件。", StatusArgs, combat_batch_role="action"),
+    "remove_status": ToolSpec("remove_status", "移除目标身上的状态条件。", StatusArgs, combat_batch_role="action"),
     "append_adventure_log": ToolSpec("append_adventure_log", "追加一条战役冒险日志。", AppendAdventureLogArgs),
     "adjust_currency": ToolSpec("adjust_currency", "增减角色金币或其他货币。", AdjustCurrencyArgs),
     "add_inventory_item": ToolSpec(
         "add_inventory_item",
         "增减、交接或风味替换角色/同行盟友/NPC/怪物的背包物品（正数添加，负数移除/缴械，transfer_from_ref 原子搜刮/移交，replaces_item 替换原制式装备并继承数值）。",
         AddInventoryItemArgs,
+        combat_batch_role="action",
     ),
-    "record_world_entry": ToolSpec("record_world_entry", "记录或更新 DM 私有世界档案（NPC、势力、地点、秘密、线索、时钟、任务）。", WORLD_TOOLS["record_world_entry"]),
+    "record_world_entry": ToolSpec("record_world_entry", "记录或更新 DM 私有世界档案（NPC、势力、地点、秘密、线索、时钟、任务）。", WORLD_TOOLS["record_world_entry"], allow_in_active_combat=False),
     "advance_world_clock": ToolSpec("advance_world_clock", "在对应剧情触发条件成立后推进私有时钟。", WORLD_TOOLS["advance_world_clock"]),
     "reveal_world_entry": ToolSpec("reveal_world_entry", "向玩家公开已查明的世界观察摘要。", WORLD_TOOLS["reveal_world_entry"]),
-    "lookup_world_entry": ToolSpec("lookup_world_entry", "按 ID 或标题检索 DM 私有世界档案。", WORLD_TOOLS["lookup_world_entry"]),
+    "lookup_world_entry": ToolSpec("lookup_world_entry", "按 ID 或标题检索 DM 私有世界档案。", WORLD_TOOLS["lookup_world_entry"], combat_batch_role="prep"),
     "record_evidence": ToolSpec("record_evidence", "登记队伍掌握的重要证据与线索。", RecordEvidenceArgs),
-    "record_search_outcome": ToolSpec("record_search_outcome", "记录一次有意义的搜查或搜身结果。", RecordSearchOutcomeArgs),
+    "record_search_outcome": ToolSpec("record_search_outcome", "记录一次有意义的搜查或搜身结果。", RecordSearchOutcomeArgs, allow_in_active_combat=False),
     "record_major_experience": ToolSpec("record_major_experience", "记录角色的重大经历与里程碑。", RecordMajorExperienceArgs),
-    "record_chapter_progress": ToolSpec("record_chapter_progress", "更新当前章节进度或标记章节完结。", RecordChapterProgressArgs),
-    "set_defeat_state": ToolSpec("set_defeat_state", "设置目标的昏迷、被俘、死亡或正常状态。", SetDefeatStateArgs),
+    "record_chapter_progress": ToolSpec("record_chapter_progress", "更新当前章节进度或标记章节完结。", RecordChapterProgressArgs, allow_in_active_combat=False),
+    "set_defeat_state": ToolSpec("set_defeat_state", "设置目标的昏迷、被俘、死亡或正常状态。", SetDefeatStateArgs, combat_batch_role="action"),
     "set_scene": ToolSpec(
         "set_scene",
         "切换当前场景模式（exploration/social/combat/downtime），支持同步更新所在地点并在换场景时清理上一场景遗留的尸体与非随行人物状态（clear_previous_scene_actors=True）。",
         SetSceneArgs,
     ),
-    "set_active_character": ToolSpec("set_active_character", "切换当前行动的主控角色。", SetActiveCharacterArgs),
-    "hide_actor": ToolSpec("hide_actor", "按 2024 规则结算角色的躲藏（Hide）动作。", HideActorArgs),
-    "search_hidden": ToolSpec("search_hidden", "按 2024 规则搜索或被动察觉躲藏中的目标。", SearchHiddenArgs),
-    "end_hiding": ToolSpec("end_hiding", "结束角色的躲藏状态。", EndHidingArgs),
-    "register_scene_actor": ToolSpec("register_scene_actor", "将已出场的非队伍 NPC 登记为可被法术/检定选中的场景单位。", RegisterSceneActorArgs),
+    "set_active_character": ToolSpec("set_active_character", "切换当前行动的主控角色。", SetActiveCharacterArgs, allow_in_active_combat=False),
+    "hide_actor": ToolSpec("hide_actor", "按 2024 规则结算角色的躲藏（Hide）动作。", HideActorArgs, combat_batch_role="stop_check", combat_actor_arg="actor_ref"),
+    "search_hidden": ToolSpec("search_hidden", "按 2024 规则搜索或被动察觉躲藏中的目标。", SearchHiddenArgs, combat_batch_role="stop_check", combat_actor_arg="actor_ref"),
+    "end_hiding": ToolSpec("end_hiding", "结束角色的躲藏状态。", EndHidingArgs, combat_batch_role="prep", combat_actor_arg="actor_ref"),
+    "register_scene_actor": ToolSpec("register_scene_actor", "将已出场的非队伍 NPC 登记为可被法术/检定选中的场景单位。", RegisterSceneActorArgs, allow_in_active_combat=False),
     "recruit_companion": ToolSpec(
         "recruit_companion",
         "将阶段性临时随队的 NPC 盟友（如随行救人的向导、护送对象或模组助战盟友）登记为『同行盟友』：右侧队伍栏会显示其同行卡，进入战斗自动作为友方参战；请优先传入模组专属或 MM2025 的 template_ref。",
         RecruitCompanionArgs,
+        allow_in_active_combat=False,
     ),
     "dismiss_companion": ToolSpec(
         "dismiss_companion",
         "当阶段性同行盟友在剧情中道别、留守或分头行动时，解除其同行随队状态（保留人物记录供后续重逢）。",
         DismissCompanionArgs,
+        allow_in_active_combat=False,
     ),
     "recruit_party_character": ToolSpec(
         "recruit_party_character",
         "在跑团剧情中将长期正式入队的冒险者建立为完整 D&D 2024 职业角色卡并加入队伍（阶段性模组 NPC 切勿用此工具，请用 recruit_companion）。",
         RecruitPartyCharacterArgs,
+        allow_in_active_combat=False,
     ),
     "remove_party_character": ToolSpec(
         "remove_party_character",
         "在跑团剧情中让非主控的正式队员长期离队（不可移除玩家主控主角）。",
         RemovePartyCharacterArgs,
+        allow_in_active_combat=False,
     ),
     "check_spell_sequence": ToolSpec(
         "check_spell_sequence",
@@ -673,46 +690,50 @@ TOOL_SPECS: Dict[str, ToolSpec] = {
         StartEncounterArgs,
     ),
     "add_enemy": ToolSpec("add_enemy", "向进行中的战斗追加新的敌方或友方单位。", AddEnemyArgs),
-    "save_monster_template": ToolSpec("save_monster_template", "在当前存档内保存自定义怪物模板。", SaveMonsterTemplateArgs),
+    "save_monster_template": ToolSpec("save_monster_template", "在当前存档内保存自定义怪物模板。", SaveMonsterTemplateArgs, allow_in_active_combat=False),
     "spawn_monster_from_template": ToolSpec("spawn_monster_from_template", "从怪物模板生成单位加入战斗。", SpawnMonsterFromTemplateArgs),
-    "attack_target": ToolSpec("attack_target", "按 D&D 2024 规则结算攻击检定与伤害。", AttackTargetArgs),
-    "roll_skill_check": ToolSpec("roll_skill_check", "进行技能或属性检定。", RollSkillCheckArgs),
+    "attack_target": ToolSpec("attack_target", "按 D&D 2024 规则结算攻击检定与伤害。", AttackTargetArgs, combat_batch_role="action", combat_actor_arg="attacker_ref"),
+    "roll_skill_check": ToolSpec("roll_skill_check", "进行技能或属性检定。", RollSkillCheckArgs, combat_batch_role="stop_check", combat_actor_arg="actor_ref"),
     "roll_saving_throw": ToolSpec(
         "roll_saving_throw",
         "进行怪物特殊能力、环境或非自动管理效果的豁免检定（可选传入 damage_expression、damage_type、half_on_success、fail_conditions 在单次调用内原子完成豁免、伤害扣血与失败状态附加）。",
         RollSavingThrowArgs,
+        combat_batch_role="action",
     ),
-    "cast_spell": ToolSpec("cast_spell", "施放法术（支持升环与仪式施法 as_ritual=True）。", CastSpellArgs),
-    "end_concentration": ToolSpec("end_concentration", "主动结束施法者的专注。", EndConcentrationArgs),
-    "advance_time": ToolSpec("advance_time", "在非战斗阶段推进游戏内时间并结算持续法术到期与重复豁免。", AdvanceTimeArgs),
+    "cast_spell": ToolSpec("cast_spell", "施放法术（支持升环与仪式施法 as_ritual=True）。", CastSpellArgs, combat_batch_role="action", combat_actor_arg="caster_ref"),
+    "end_concentration": ToolSpec("end_concentration", "主动结束施法者的专注。", EndConcentrationArgs, combat_batch_role="prep", combat_actor_arg="caster_ref"),
+    "advance_time": ToolSpec("advance_time", "在非战斗阶段推进游戏内时间并结算持续法术到期与重复豁免。", AdvanceTimeArgs, allow_in_active_combat=False),
     "use_item": ToolSpec(
         "use_item",
         "使用并扣减角色背包中的消耗品或单次耗材（支持中英文名，如药水、圣水、燃油瓶、火把、铁蒺藜、滚珠、口粮；不消耗本体的永久器具如提灯、火绒盒、撬棍、盗贼工具无需调用此工具扣减数量）。",
         UseItemArgs,
+        combat_batch_role="action",
+        combat_actor_arg="user_ref",
     ),
-    "use_feature": ToolSpec("use_feature", "使用职业特性、怪物特性、附赠动作或反应。", UseFeatureArgs),
-    "set_initiative": ToolSpec("set_initiative", "手动设定战斗单位的先攻值。", SetInitiativeArgs),
-    "roll_initiative": ToolSpec("roll_initiative", "为战斗单位掷先攻。", CombatantRefArgs),
-    "advance_turn": ToolSpec("advance_turn", "推进战斗先攻到下一位行动者并结算回合末豁免。", EmptyArgs),
-    "list_character_options": ToolSpec("list_character_options", "列出建卡职业、种族、背景或子职业选项。", ListCharacterOptionsArgs),
-    "list_class_spells": ToolSpec("list_class_spells", "列出指定职业的可选法术。", ListClassSpellsArgs),
-    "list_starter_equipment": ToolSpec("list_starter_equipment", "列出职业起始装备方案。", ListStarterEquipmentArgs),
-    "validate_character_sheet": ToolSpec("validate_character_sheet", "校验角色卡合法性。", CharacterRefArgs),
-    "create_party_character": ToolSpec("create_party_character", "创建并登记队伍角色。", CreatePartyCharacterArgs),
-    "select_adventure_hook": ToolSpec("select_adventure_hook", "选定冒险模组并进入正式跑团。", SelectAdventureHookArgs),
-    "estimate_encounter_difficulty": ToolSpec("estimate_encounter_difficulty", "按 2024 XP 预算估算遭遇难度。", EstimateEncounterDifficultyArgs),
-    "estimate_monster_cr": ToolSpec("estimate_monster_cr", "估算怪物的挑战等级（CR）。", EstimateMonsterCrArgs),
+    "use_feature": ToolSpec("use_feature", "使用职业特性、怪物特性、附赠动作或反应。", UseFeatureArgs, combat_batch_role="action", combat_actor_arg="actor_ref"),
+    "set_initiative": ToolSpec("set_initiative", "手动设定战斗单位的先攻值。", SetInitiativeArgs, allow_after_initiative_started=False),
+    "roll_initiative": ToolSpec("roll_initiative", "为战斗单位掷先攻。", CombatantRefArgs, allow_after_initiative_started=False),
+    "advance_turn": ToolSpec("advance_turn", "推进战斗先攻到下一位行动者并结算回合末豁免。", EmptyArgs, combat_batch_role="turn_end"),
+    "list_character_options": ToolSpec("list_character_options", "列出建卡职业、种族、背景或子职业选项。", ListCharacterOptionsArgs, allow_in_active_combat=False),
+    "list_class_spells": ToolSpec("list_class_spells", "列出指定职业的可选法术。", ListClassSpellsArgs, allow_in_active_combat=False),
+    "list_starter_equipment": ToolSpec("list_starter_equipment", "列出职业起始装备方案。", ListStarterEquipmentArgs, allow_in_active_combat=False),
+    "validate_character_sheet": ToolSpec("validate_character_sheet", "校验角色卡合法性。", CharacterRefArgs, allow_in_active_combat=False),
+    "create_party_character": ToolSpec("create_party_character", "创建并登记队伍角色。", CreatePartyCharacterArgs, allow_in_active_combat=False),
+    "select_adventure_hook": ToolSpec("select_adventure_hook", "选定冒险模组并进入正式跑团。", SelectAdventureHookArgs, allow_in_active_combat=False),
+    "estimate_encounter_difficulty": ToolSpec("estimate_encounter_difficulty", "按 2024 XP 预算估算遭遇难度。", EstimateEncounterDifficultyArgs, allow_in_active_combat=False),
+    "estimate_monster_cr": ToolSpec("estimate_monster_cr", "估算怪物的挑战等级（CR）。", EstimateMonsterCrArgs, allow_in_active_combat=False),
     "remove_combatant": ToolSpec("remove_combatant", "将撤离或离场的单位移出当前战斗。", CombatantRefArgs),
-    "end_encounter": ToolSpec("end_encounter", "结束当前战斗并记录战果摘要。", EmptyArgs),
-    "take_short_rest": ToolSpec("take_short_rest", "执行 D&D 2024 短休（1 小时）：消耗生命骰回血、恢复短休资源与契约法术位。", TakeShortRestArgs),
-    "take_long_rest": ToolSpec("take_long_rest", "执行 D&D 2024 长休（8 小时）：回满生命与全部生命骰、恢复法术位与资源、力竭-1、人类获英雄激励。", TakeLongRestArgs),
-    "roll_death_save": ToolSpec("roll_death_save", "为 0 HP 角色结算 2024 死亡豁免。", RollDeathSaveArgs),
+    "end_encounter": ToolSpec("end_encounter", "结束当前战斗并记录战果摘要。", EmptyArgs, combat_batch_role="turn_end"),
+    "take_short_rest": ToolSpec("take_short_rest", "执行 D&D 2024 短休（1 小时）：消耗生命骰回血、恢复短休资源与契约法术位。", TakeShortRestArgs, allow_in_active_combat=False),
+    "take_long_rest": ToolSpec("take_long_rest", "执行 D&D 2024 长休（8 小时）：回满生命与全部生命骰、恢复法术位与资源、力竭-1、人类获英雄激励。", TakeLongRestArgs, allow_in_active_combat=False),
+    "roll_death_save": ToolSpec("roll_death_save", "为 0 HP 角色结算 2024 死亡豁免。", RollDeathSaveArgs, combat_batch_role="stop_check", combat_actor_arg="character_ref"),
     "set_exhaustion": ToolSpec("set_exhaustion", "设置或调整目标的 2024 力竭等级（0-6）。", SetExhaustionArgs),
     "set_inspiration": ToolSpec("set_inspiration", "授予或移除角色的 2024 英雄激励。", SetInspirationArgs),
     "level_up_character": ToolSpec(
         "level_up_character",
         "在里程碑节点授予角色待领取升级资格（defer_to_player=True，推荐）或直接为角色提升 1 级并更新生命、子职、专长、法术位、资源与特性。",
         LevelUpCharacterArgs,
+        allow_in_active_combat=False,
     ),
 }
 

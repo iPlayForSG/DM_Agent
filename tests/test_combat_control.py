@@ -136,11 +136,12 @@ class CombatControlTests(unittest.TestCase):
     def test_control_endpoint_blocks_primary_stale_and_pending(self):
         from fastapi.testclient import TestClient
         import main as api
+        from player_projection import player_payload
         from test_main_streaming import FakeStorage
         fake=FakeStorage(self.state)
         prefix=f'/api/v1/games/{self.state.game_id}/characters/'
         with patch.object(api,'game_storage',fake),TestClient(api.app) as client:
-            original=self.state.encounter.model_dump()
+            original=player_payload({'game_state':self.state.model_dump(mode='json')})['game_state']['encounter']
             url=prefix+self.ally.character_id+'/combat-control'
             payload={'controller':'player','state_version':self.state.state_version}
             result=client.put(url,json=payload)

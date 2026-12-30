@@ -296,6 +296,18 @@ from models import RollRecord
 
 
 def player_payload(value: Any) -> Any:
+    from models import PlayerGameSnapshot
+
+    if isinstance(value, PlayerGameSnapshot):
+        return value.model_dump(mode="json")
+    if (
+        isinstance(value, dict)
+        and "public_world_entries" in value
+        and "world" not in value
+        and "monster_templates" not in value
+        and "game_id" in value
+    ):
+        return value
     hidden_summaries: set[str] = set()
 
     def hidden(item: dict) -> bool:

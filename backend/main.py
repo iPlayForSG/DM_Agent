@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass, field as dataclass_field
+import inspect
 import json
 import os
 import re
@@ -39,6 +40,7 @@ from models import (
     ChatMessage,
     GameState,
     InFlightTurnSnapshot,
+    InventoryItem,
     MonsterTemplate,
     PlayerGameSnapshot,
     RollRecord,
@@ -293,6 +295,13 @@ class LevelUpPreviewRequest(BaseModel):
     expertise_skills: Optional[List[str]] = None
     bonus_spells: Optional[List[str]] = None
     mystic_arcanum: Optional[Dict[str, str]] = None
+
+
+class EquipItemRequest(BaseModel):
+    item_name: str
+    is_equipped: bool
+    item_index: Optional[int] = None
+    state_version: str = ""
 
 
 class LevelUpCommitRequest(LevelUpPreviewRequest):
@@ -567,7 +576,14 @@ async def _execute_turn_request(
 
     def execute_in_worker() -> TurnResult:
         with turn_stream_context(stream_event), turn_time_budget(getattr(agent, "cli_timeout_s", 300)), capture_rolls(initial_rolls) as capture:
-            result = asyncio.run(turn_method(state, message))
+            raw_func = getattr(turn_method, "__func__", None)
+            if raw_func is DMAgent.run_turn:
+                result = agent.dm_graph_runner.run_turn(state, message)
+            elif raw_func is DMAgent.resume_turn:
+                result = agent.dm_graph_runner.resume_turn(state, message)
+            else:
+                maybe_coro = turn_method(state, message)
+                result = asyncio.run(maybe_coro) if inspect.isawaitable(maybe_coro) else maybe_coro
             if result.turn_status not in {"failed", "rules_feedback"}:
                 remaining_turn_seconds()
             records = settle_rolls(capture.records, result.turn_status)
@@ -818,638 +834,111 @@ def delete_games_payload(game_ids: List[str]) -> Dict[str, Any]:
     return {"status": "deleted", "deleted": deleted, "missing": missing}
 
 
+from action_options_view import (
+    _CHINESE_DAMAGE_TYPES,
+    _INSTRUMENT_FOCUS_NAMES,
+    action_cost_display as _view_action_cost_display,
+    add_display_fields as _view_add_display_fields,
+    apply_character_equip_toggle as _view_apply_character_equip_toggle,
+    build_action_options_payload as _view_build_action_options_payload,
+    build_item_options as _view_build_item_options,
+    build_spell_options as _view_build_spell_options,
+    collect_referenced_spells as _view_collect_referenced_spells,
+    derive_character_attack_options as _view_derive_character_attack_options,
+    derive_character_feature_options as _view_derive_character_feature_options,
+    derive_monster_attack_options as _view_derive_monster_attack_options,
+    derive_monster_feature_options as _view_derive_monster_feature_options,
+    is_equippable_item as _view_is_equippable_item,
+    is_shield_item as _view_is_shield_item,
+    monster_feature_name as _monster_feature_name,
+    parse_monster_action as _parse_monster_action,
+)
+
+
 def _derive_character_attack_options(character: Character):
-    attacks = []
-    for raw_item in character.inventory:
-        item = rule_catalog.enrich_inventory_item(character, raw_item)
-        if item.type != "weapon" or item.quantity <= 0:
-            continue
-        try:
-            profile = rule_catalog._character_weapon_attack_profile(character, item)
-        except ValueError:
-            profile = {"attack_bonus": item.attack_bonus, "damage_expression": item.damage_expression,
-                       "damage_type": item.damage_type}
-        attacks.append({"name": item.name, "name_display": library.localize_game_terms(item.name),
-                        **profile, "damage_type_display": library.localize_game_terms(profile["damage_type"]),
-                        "source": "inventory"})
-    return attacks
+    return _view_derive_character_attack_options(character, library=library, rule_catalog=rule_catalog)
 
 
 def _derive_monster_attack_options(monster, actor=None):
-    from actor_gear import _MANUFACTURED_WEAPON_KEYWORDS, _NATURAL_OR_SPELL_ATTACK_MARKERS, _base_name_stem
-    from item_effects import lookup_item_rules
-
-    attacks = []
-    inv_items = list(getattr(actor, "inventory", None) or []) if actor is not None else []
-    has_tracked_inventory = actor is not None and bool(inv_items or getattr(actor, "is_companion", False))
-    covered_rules = set()
-    covered_names = set()
-    for itm in inv_items:
-        if int(itm.quantity or 0) <= 0 or itm.type != "weapon":
-            continue
-        if itm.attack_bonus is None or not str(itm.damage_expression or "").strip():
-            continue
-        attacks.append(
-            {
-                "name": itm.name,
-                "name_display": library.localize_game_terms(itm.name),
-                "attack_bonus": int(itm.attack_bonus),
-                "damage_expression": str(itm.damage_expression),
-                "damage_type": str(itm.damage_type or ""),
-                "damage_type_display": library.localize_game_terms(str(itm.damage_type or "")),
-                "source": "inventory",
-            }
-        )
-        covered_names.add(itm.name.strip().casefold())
-        covered_names.add(_base_name_stem(itm.name).casefold())
-        if itm.rules_name:
-            covered_rules.add(itm.rules_name.strip().casefold())
-
-    if monster is None:
-        return attacks
-
-    for action in monster.actions:
-        parsed = _parse_monster_action(action.description)
-        if not parsed:
-            continue
-        aname = str(action.name or "").strip()
-        stem = _base_name_stem(aname)
-        if stem.casefold() in covered_names or aname.casefold() in covered_names:
-            continue
-        is_natural_or_spell = any(m in aname for m in _NATURAL_OR_SPELL_ATTACK_MARKERS)
-        act_defn = None if is_natural_or_spell else lookup_item_rules(stem)
-        act_rules = str((act_defn or {}).get("name") or "").strip().casefold()
-        is_manufactured_weapon = (not is_natural_or_spell) and (
-            bool(act_defn and act_defn.get("type") == "weapon")
-            or any(kw in stem for kw in _MANUFACTURED_WEAPON_KEYWORDS)
-        )
-        if act_rules and act_rules in covered_rules:
-            continue
-        # 若该单位已由权威物品栏追踪随身装备（如风味替换成『紫杉长弓』或已被缴械清空武器），不再展示已被替换/卸除的模板制式武器按钮；天生攻击/法术攻击始终保留
-        if has_tracked_inventory and is_manufactured_weapon:
-            continue
-        attacks.append(
-            {
-                "name": action.name,
-                "name_display": library.localize_game_terms(action.name),
-                **parsed,
-                "damage_type_display": library.localize_game_terms(parsed.get("damage_type", "")),
-            }
-        )
-    return attacks
-
-
-def _monster_feature_name(entry):
-    name = str(entry.name or "").strip()
-    if name and not re.fullmatch(r"Entry\s+\d+", name, re.IGNORECASE):
-        return name
-    description = str(entry.description or "").strip()
-    if not description:
-        return name or "Feature"
-    return description.split(".", 1)[0].strip()[:80] or name or "Feature"
+    return _view_derive_monster_attack_options(monster, actor=actor, library=library)
 
 
 def _action_cost_display(action_cost: str) -> str:
-    if action_cost == "bonus_action":
-        return library.localize_game_terms("Bonus Action")
-    if action_cost == "reaction":
-        return library.localize_game_terms("Reaction")
-    if action_cost == "free":
-        return "自由动作"
-    return library.localize_game_terms("Action")
+    return _view_action_cost_display(action_cost, library=library)
 
 
 def _derive_character_feature_options(character: Character):
-    features = []
-    for resource_name, pool in character.resources.items():
-        definition = GameLogic.feature_definition_for(resource_name)
-        action_cost = definition.get("action_cost", "action")
-        resource_cost = int(definition.get("resource_cost") or 0)
-        features.append(
-            {
-                "name": str(definition.get("name") or resource_name),
-                "name_display": pool.display_name or library.localize_game_terms(str(definition.get("name") or resource_name)),
-                "action_cost": action_cost,
-                "action_cost_display": _action_cost_display(action_cost),
-                "resource_name": resource_name,
-                "resource_cost": resource_cost,
-                "resource_current": pool.current_value,
-                "resource_max": pool.max_value,
-                "resource_recovery": pool.recovery,
-                "source": "character_resource",
-            }
-        )
-    return sorted(features, key=lambda item: (item["action_cost"], item["name"]))
+    return _view_derive_character_feature_options(character, library=library)
 
 
 def _derive_monster_feature_options(monster: MonsterTemplate):
-    features = []
-    groups = [
-        ("traits", "free"),
-        ("actions", "action"),
-        ("bonus_actions", "bonus_action"),
-        ("reactions", "reaction"),
-    ]
-    for source, action_cost in groups:
-        for entry in getattr(monster, source):
-            name = _monster_feature_name(entry)
-            features.append(
-                {
-                    "name": name,
-                    "name_display": library.localize_game_terms(name),
-                    "action_cost": action_cost,
-                    "action_cost_display": _action_cost_display(action_cost),
-                    "resource_name": "",
-                    "resource_cost": 0,
-                    "source": f"monster_{source}",
-                }
-            )
-    return features
+    return _view_derive_monster_feature_options(monster, library=library)
 
 
-def _add_display_fields(value):
-    if isinstance(value, list):
-        return [_add_display_fields(item) for item in value]
-    if not isinstance(value, dict):
-        return value
+def _collect_referenced_spells(payload: Any) -> Dict[str, Dict[str, Any]]:
+    return _view_collect_referenced_spells(payload, library=library)
 
-    if (
-        isinstance(value.get("character_id"), str)
-        and isinstance(value.get("class_name"), str)
-        and isinstance(value.get("stats"), dict)
-    ):
-        try:
-            from species_rules import compute_species_profile
 
-            char_preview = Character.model_validate(value)
-            sp_prof = compute_species_profile(char_preview, library=library)
-            merged_res = dict(value.get("resources") or {})
-            for rk, rspec in sp_prof["species_resources"].items():
-                merged_res.setdefault(rk, dict(rspec))
-            value = {
-                **value,
-                "species": sp_prof["canonical_species"],
-                "species_display": sp_prof["species_display"],
-                "subspecies_display": sp_prof["subspecies_display"],
-                "species_traits": sp_prof["species_traits"],
-                "darkvision_feet": sp_prof["darkvision_feet"],
-                "damage_resistances": sp_prof["damage_resistances"],
-                "damage_resistances_display": sp_prof["damage_resistances_display"],
-                "resources": merged_res,
-            }
-        except Exception:
-            pass
-
-    if isinstance(value.get("resources"), dict):
-        from resource_rule_text import project_resources
-        owner = value.get("class_name") or value.get("name") or ""
-        value = {**value, "resources": project_resources(value["resources"], owner, value.get("level", 1), value.get("subclass_id", ""))}
-
-    owner_class = str(value.get("class_name") or "")
-    for feat_list_key in ("class_features", "new_features", "all_features", "features"):
-        raw_feat_list = value.get(feat_list_key)
-        if (
-            isinstance(raw_feat_list, list)
-            and raw_feat_list
-            and all(isinstance(item, dict) and "level" in item and "name" in item for item in raw_feat_list)
-        ):
-            from level_creation import enrich_feature_entries
-            value = {**value, feat_list_key: enrich_feature_entries(raw_feat_list, library, class_name=owner_class)}
-
-    localized = {key: _add_display_fields(item) for key, item in value.items()}
-    display_keys = {
-        "name",
-        "label",
-        "description",
-        "rules_text",
-        "notes",
-        "title",
-        "summary",
-        "tone",
-        "difficulty",
-        "opening_scene",
-        "type",
-        "damage_type",
-        "creature_type",
-        "alignment",
-        "source",
-        "recovery",
-        "origin_feat",
-        "class_name",
-        "subclass_spell_variant",
-        "background_name",
-        "species",
-        "school",
-    }
-    from library import strip_bilingual_english
-
-    for key in display_keys:
-        raw = value.get(key)
-        if not isinstance(raw, str) or not raw.strip():
-            continue
-        existing_display = localized.get(f"{key}_display")
-        if isinstance(existing_display, str) and existing_display.strip() and existing_display != raw:
-            cleaned_existing = strip_bilingual_english(existing_display)
-            localized[f"{key}_display"] = cleaned_existing
-            continue
-        # 法术名称是整体标识，缺少中文译名时保留完整英文，避免“See 隐形术”式拼接。
-        spell = library.get_spell_details(raw) if key == "name" and ("school" in value or "nameEN" in value) else {}
-        display = spell.get("name", raw) if spell else library.localize_game_terms(raw)
-        if display != raw:
-            localized[f"{key}_display"] = display
-    for key in ("properties", "tags", "traits", "status_effects", "cantrips", "prepared", "feats", "expertise_skills", "spell_variants"):
-        raw_values = value.get(key)
-        if not isinstance(raw_values, list):
-            continue
-        display_values = [library.localize_game_terms(str(item)) for item in raw_values]
-        if display_values != raw_values:
-            localized[f"{key}_display"] = display_values
-    return localized
+def _add_display_fields(value: Any):
+    return _view_add_display_fields(value, library=library)
 
 
 def _build_spell_options(character: Character):
-    options = []
+    return _view_build_spell_options(character, library=library, rule_catalog=rule_catalog)
 
-    for spell_name in character.spells.cantrips:
-        details = library.get_spell_details(spell_name) or {}
-        display_name = details.get("name") or spell_name
-        options.append(
-            {
-                "name": display_name,
-                "nameEN": details.get("nameEN", ""),
-                "level": int(details.get("level", 0)),
-                "school": details.get("school", ""),
-                "requires_slot": False,
-                "available": True,
-                "available_slot_levels": [],
-            }
-        )
 
-    for spell_name in character.spells.prepared:
-        details = library.get_spell_details(spell_name) or {}
-        display_name = details.get("name") or spell_name
-        spell_level = int(details.get("level", 0))
-        available_slot_levels = [
-            int(level)
-            for level, slot in character.spells.slots.items()
-            if int(level) >= spell_level and slot.total - slot.used > 0
-        ]
-        options.append(
-            {
-                "name": display_name,
-                "nameEN": details.get("nameEN", ""),
-                "level": spell_level,
-                "school": details.get("school", ""),
-                "requires_slot": spell_level > 0,
-                "available": spell_level == 0 or bool(available_slot_levels),
-                "available_slot_levels": available_slot_levels,
-            }
-        )
+def _is_shield_item(item: InventoryItem, catalog_item: Optional[Dict[str, Any]] = None) -> bool:
+    return _view_is_shield_item(item, catalog_item, shop_item_lookup=get_shop_item_by_name)
 
-    for option in options:
-        details = library.get_spell_details(option["name"]) or {}
-        # 说明属于只读展示投影，复用同一法术目录；不把描述写进角色的权威法术列表。
-        option.update({
-            "description": details.get("desc") or details.get("description") or "",
-            "higher_levels": details.get("higherLevels") or details.get("higher_levels") or "",
-            "casting_time": details.get("castingTime") or details.get("casting_time") or "",
-            "range": details.get("range") or "",
-            "duration": details.get("duration") or "",
-            "components": details.get("components") or "",
-            "concentration": bool(details.get("concentration")),
-            "ritual": bool(details.get("ritual")),
-        })
-        option["action_cost"] = rule_catalog.spell_action_cost(details)
-        try:
-            profile = rule_catalog.get_spell_attack_profile(character, option["name"], option["level"])
-            option["requires_attack_target"] = bool(profile)
-            option["requires_effect_target"] = bool((rule_for(details) or {}).get("target_base", 0))
-            option["damage_types"] = profile["damage_types"] if profile else []
-            option["damage_type_labels"] = {kind: library.localize_game_terms(kind) for kind in option["damage_types"]}
-        except ValueError as exc:
-            option["available"] = False
-            option["resolution_error"] = str(exc)
-    return _add_display_fields(sorted(options, key=lambda item: (item["level"], item["name"])))
+
+def _is_equippable_item(item: InventoryItem, catalog_item: Optional[Dict[str, Any]] = None) -> bool:
+    return _view_is_equippable_item(
+        item,
+        catalog_item,
+        library=library,
+        shop_item_lookup=get_shop_item_by_name,
+    )
+
+
+def _apply_character_equip_toggle(
+    character: Character,
+    item_name: str,
+    is_equipped: bool,
+    *,
+    item_index: Optional[int] = None,
+    in_combat: bool = False,
+) -> InventoryItem:
+    return _view_apply_character_equip_toggle(
+        character,
+        item_name,
+        is_equipped,
+        item_index=item_index,
+        in_combat=in_combat,
+        library=library,
+        rule_catalog=rule_catalog,
+        shop_item_lookup=get_shop_item_by_name,
+    )
 
 
 def _build_item_options(character: Character):
-    from item_effects import effect_display
-    options = []
-    for raw_item in character.inventory:
-        if int(raw_item.quantity or 0) <= 0:
-            continue
-        item = rule_catalog.enrich_inventory_item(character, raw_item)
-        catalog_item = get_shop_item_by_name(item.rules_name or item.name) or {}
-        description = str(catalog_item.get("description") or catalog_item.get("desc") or "").strip()
-        notes = str(item.notes or catalog_item.get("notes") or "").strip()
-        effects = effect_display(item, library=library)
-        # 旧库存只读补全；保留拾取备注，不在GET中触发装备或使用效果。
-        options.append({**item.model_dump(mode="json"), **effects,
-            "description": "\n\n".join(dict.fromkeys(text for text in (description, effects["effect_description"], notes) if text)),
-        })
-    return _add_display_fields(options)
-
-
-_CHINESE_DAMAGE_TYPES = {
-    "钝击": "bludgeoning",
-    "穿刺": "piercing",
-    "挥砍": "slashing",
-    "火焰": "fire",
-    "寒冷": "cold",
-    "闪电": "lightning",
-    "雷鸣": "thunder",
-    "强酸": "acid",
-    "酸": "acid",
-    "毒素": "poison",
-    "毒性": "poison",
-    "黯蚀": "necrotic",
-    "坏死": "necrotic",
-    "光耀": "radiant",
-    "力场": "force",
-    "心灵": "psychic",
-    "精神": "psychic",
-}
-
-
-def _parse_monster_action(text: str):
-    normalized = re.sub(r"\s+", " ", text.strip())
-    if not normalized:
-        return None
-
-    attack_bonus = None
-    damage_expression = ""
-    damage_type = ""
-
-    match_bonus = re.search(r"([+-]\d+)\s*to hit", normalized, re.IGNORECASE)
-    if not match_bonus:
-        match_bonus = re.search(
-            r"(?:攻击检定|武器攻击|法术攻击|近战或远程攻击|近战攻击|远程攻击)[^。；;]*?([+-]\d+)",
-            normalized,
-        )
-    if not match_bonus:
-        match_bonus = re.search(r"命中\s*([+-]\d+)", normalized)
-    if match_bonus:
-        attack_bonus = int(match_bonus.group(1))
-
-    match_damage = re.search(r"(\d+d\d+(?:[+-]\d+)?)", normalized, re.IGNORECASE)
-    if match_damage:
-        damage_expression = match_damage.group(1)
-
-    match_type = re.search(r"(slashing|piercing|bludgeoning|fire|cold|lightning|thunder|acid|poison|necrotic|radiant|force|psychic)", normalized, re.IGNORECASE)
-    if match_type:
-        damage_type = match_type.group(1).lower()
-    else:
-        chinese_types = "|".join(re.escape(item) for item in sorted(_CHINESE_DAMAGE_TYPES, key=len, reverse=True))
-        match_chinese_type = re.search(rf"({chinese_types})\s*伤害", normalized)
-        if match_chinese_type:
-            damage_type = _CHINESE_DAMAGE_TYPES[match_chinese_type.group(1)]
-
-    if attack_bonus is None or not damage_expression:
-        return None
-
-    return {
-        "attack_bonus": attack_bonus,
-        "damage_expression": damage_expression,
-        "damage_type": damage_type,
-        "source": "monster_action",
-    }
+    return _view_build_item_options(
+        character,
+        library=library,
+        rule_catalog=rule_catalog,
+        shop_item_lookup=get_shop_item_by_name,
+    )
 
 
 def action_options_payload(state: GameState):
-    from adventure_service import ensure_selected_module_templates
-
-    ensure_selected_module_templates(state)
-    # The frontend consumes a normalized action menu instead of raw character JSON.
-    actors = []
-    current_combatant = state.encounter.get_current_combatant() if state.encounter and state.encounter.active else None
-    current_actor_ref = (
-        current_combatant.linked_character_id
-        if current_combatant and current_combatant.linked_character_id
-        else current_combatant.combatant_id
-        if current_combatant
-        else None
+    return _view_build_action_options_payload(
+        state,
+        library=library,
+        rule_catalog=rule_catalog,
+        shop_item_lookup=get_shop_item_by_name,
+        load_monster_template=_load_monster_template_for_state,
+        get_in_flight_snapshot=_get_in_flight_turn_snapshot,
+        in_flight_conflict_message=IN_FLIGHT_TURN_CONFLICT_MESSAGE,
     )
-    for character in state.characters.values():
-        from species_rules import compute_species_profile
-
-        sp_prof = compute_species_profile(character, library=library)
-        is_current_actor = bool(current_combatant and current_combatant.linked_character_id == character.character_id)
-        linked_combatant = GameLogic(state).get_combatant(character.character_id)
-        reaction_used = bool(state.encounter and linked_combatant and state.encounter.reactions_used.get(linked_combatant.combatant_id))
-        raw_res_map = {
-            name: {
-                "current_value": pool.current_value,
-                "max_value": pool.max_value,
-                "recovery": pool.recovery,
-                "description": pool.description,
-                "display_name": pool.display_name,
-                "short_rest_recovery": pool.short_rest_recovery,
-                **resource_tooltip_fields(character.class_name, name, character.level, character.subclass_id),
-            }
-            for name, pool in character.resources.items()
-        }
-        for sp_rk, sp_rspec in sp_prof["species_resources"].items():
-            raw_res_map.setdefault(sp_rk, dict(sp_rspec))
-        actors.append(
-            {
-                "ref": character.character_id,
-                "name": character.name,
-                "type": "character",
-                "species": sp_prof["canonical_species"],
-                "species_display": sp_prof["species_display"],
-                "subspecies_display": sp_prof["subspecies_display"],
-                "species_traits": sp_prof["species_traits"],
-                "darkvision_feet": sp_prof["darkvision_feet"],
-                "damage_resistances": sp_prof["damage_resistances"],
-                "damage_resistances_display": sp_prof["damage_resistances_display"],
-                "is_primary": character.character_id == state.get_primary_character_id(),
-                "combat_controller": "player" if state.is_player_controlled(character.character_id) else "dm",
-                "side": "party",
-                "is_current_actor": is_current_actor,
-                "can_act": character.hp_current > 0 and character.defeat_state == "active" and not GameLogic.is_incapacitated(character),
-                "reaction_available": not reaction_used,
-                "defeat_state": character.defeat_state,
-                "defeat_state_display": library.localize_game_terms(character.defeat_state.title()),
-                "starter_option_id": character.starter_option_id,
-                "hit_die_size": character.hit_die_size,
-                "hit_dice_remaining": character.hit_dice_remaining,
-                "exhaustion_level": character.exhaustion_level,
-                "inspiration": character.inspiration,
-                "pending_level_ups": character.pending_level_ups,
-                "pending_level_up_reasons": list(character.pending_level_up_reasons or []),
-                "feats": list(character.feats or []),
-                "feats_display": [library.localize_game_terms(f) for f in (character.feats or [])],
-                "expertise_skills": list(character.expertise_skills or []),
-                "death_save_successes": character.death_save_successes,
-                "death_save_failures": character.death_save_failures,
-                "is_stable": character.is_stable,
-                "spells": {
-                    "cantrips": library.normalize_spell_names(character.spells.cantrips),
-                    "prepared": library.normalize_spell_names(character.spells.prepared),
-                    "options": _build_spell_options(character),
-                    "slots": {
-                        level: {"total": slot.total, "used": slot.used}
-                        for level, slot in character.spells.slots.items()
-                    },
-                },
-                "items": _build_item_options(character),
-                "skills": sorted(k for k, v in character.skill_proficiencies.items() if int(v or 0) > 0),
-                "saves": sorted(k for k, v in character.save_proficiencies.items() if v),
-                "class_features": _add_display_fields(
-                    {
-                        "class_name": character.class_name,
-                        "class_features": character.class_features,
-                    }
-                ).get("class_features", []),
-                "resources": _add_display_fields(raw_res_map),
-                "attacks": _derive_character_attack_options(character),
-                "features": _derive_character_feature_options(character),
-            }
-        )
-
-    if state.encounter:
-        from actor_gear import qualitative_health_status
-
-        for combatant_id in state.encounter.initiative_order:
-            combatant = state.encounter.combatants.get(combatant_id)
-            if not combatant:
-                continue
-            if combatant.linked_character_id:
-                continue
-            scene_companion = state.scene_actors.get(combatant.combatant_id)
-            is_comp = bool(combatant.is_companion or (scene_companion and scene_companion.is_companion))
-            comp_role = combatant.companion_role or (scene_companion.companion_role if scene_companion else "")
-            concealed = bool(combatant.conceal_companion_stats or (scene_companion and scene_companion.conceal_companion_stats))
-            hide_details = (not is_comp) or concealed
-            h_band, h_label = qualitative_health_status(combatant.hp_current, combatant.hp_max, combatant.defeat_state)
-            reaction_used = bool(state.encounter and state.encounter.reactions_used.get(combatant.combatant_id))
-            inv_source = combatant if combatant.inventory else (scene_companion if (scene_companion and scene_companion.inventory) else combatant)
-            actors.append(
-                {
-                    "ref": combatant.combatant_id,
-                    "name": combatant.name,
-                    "type": "combatant",
-                    "side": combatant.side,
-                    "is_companion": is_comp,
-                    "companion_role": comp_role,
-                    "conceal_companion_stats": concealed,
-                    "combat_controller": ("player" if state.is_player_controlled(combatant.combatant_id) else "dm") if is_comp else "dm",
-                    "is_current_actor": bool(current_combatant and current_combatant.combatant_id == combatant.combatant_id),
-                    "can_act": combatant.hp_current > 0 and combatant.defeat_state == "active" and not GameLogic.is_incapacitated(combatant),
-                    "reaction_available": not reaction_used,
-                    "hp_current": None if hide_details else combatant.hp_current,
-                    "hp_max": None if hide_details else combatant.hp_max,
-                    "temp_hp": 0 if hide_details else combatant.temp_hp,
-                    "ac": None if hide_details else combatant.ac,
-                    "initiative_bonus": None if hide_details else combatant.initiative_bonus,
-                    "creature_type": ("humanoid" if is_comp else "") if hide_details else combatant.creature_type,
-                    "stats": None if hide_details else combatant.stats.model_dump(mode="json"),
-                    "status_effects": list(combatant.status_effects),
-                    "defeat_state": combatant.defeat_state,
-                    "defeat_state_display": library.localize_game_terms(combatant.defeat_state.title()),
-                    "health_band": h_band,
-                    "health_status": h_label,
-                    "initiative": combatant.initiative,
-                    "monster_template_id": None if hide_details else combatant.monster_template_id,
-                    "challenge_rating": "",
-                    "traits": [],
-                    "action_entries": [],
-                    "items": [] if hide_details else _build_item_options(inv_source),
-                    "skills": [] if hide_details else sorted(combatant.skills.keys()),
-                    "saves": [] if hide_details else sorted(combatant.saving_throws.keys()),
-                    "attacks": [],
-                    "features": [],
-                }
-            )
-
-            if not hide_details:
-                monster = _load_monster_template_for_state(state, combatant.monster_template_id) if combatant.monster_template_id else None
-                if monster:
-                    actors[-1]["challenge_rating"] = monster.challenge_rating
-                    actors[-1]["traits"] = [t.model_dump(mode="json") for t in monster.traits]
-                    actors[-1]["action_entries"] = [a.model_dump(mode="json") for a in monster.actions]
-                    actors[-1]["features"] = _derive_monster_feature_options(monster)
-                actors[-1]["attacks"] = _derive_monster_attack_options(monster, actor=inv_source)
-
-    for actor in actors:
-        actor["status_entries"] = combat_status_entries(state, actor["ref"])
-    known_refs = {entry["ref"] for entry in actors}
-    from actor_gear import qualitative_health_status as _scene_health_status
-
-    for value in state.scene_actors.values():
-        if value.combatant_id not in known_refs:
-            is_comp = bool(value.is_companion)
-            concealed = bool(value.conceal_companion_stats)
-            hide_details = (not is_comp) or concealed
-            h_band, h_label = _scene_health_status(value.hp_current, value.hp_max, value.defeat_state)
-            entry = {
-                "ref": value.combatant_id,
-                "name": value.name,
-                "type": "npc",
-                "side": value.side,
-                "scene_actor": True,
-                "is_companion": is_comp,
-                "companion_role": value.companion_role,
-                "conceal_companion_stats": concealed,
-                "combat_controller": ("player" if state.is_player_controlled(value.combatant_id) else "dm") if is_comp else "dm",
-                "is_current_actor": False,
-                "can_act": value.hp_current > 0 and value.defeat_state == "active" and not GameLogic.is_incapacitated(value),
-                "hp_current": None if hide_details else value.hp_current,
-                "hp_max": None if hide_details else value.hp_max,
-                "temp_hp": 0 if hide_details else value.temp_hp,
-                "ac": None if hide_details else value.ac,
-                "initiative_bonus": None if hide_details else value.initiative_bonus,
-                "creature_type": ("humanoid" if is_comp else "") if hide_details else value.creature_type,
-                "stats": None if hide_details else value.stats.model_dump(mode="json"),
-                "status_effects": list(value.status_effects),
-                "defeat_state": value.defeat_state,
-                "defeat_state_display": library.localize_game_terms(value.defeat_state.title()),
-                "health_band": h_band,
-                "health_status": h_label,
-                "monster_template_id": None if hide_details else value.monster_template_id,
-                "challenge_rating": "",
-                "traits": [],
-                "action_entries": [],
-                "status_entries": combat_status_entries(state, value.combatant_id),
-                "attacks": [],
-                "items": [] if hide_details else _build_item_options(value),
-                "features": [],
-                "spells": {"cantrips": [], "prepared": [], "slots": {}, "options": []},
-                "skills": [] if hide_details else list(value.skills),
-                "saves": [] if hide_details else list(value.saving_throws),
-            }
-            if not hide_details:
-                monster = _load_monster_template_for_state(state, value.monster_template_id) if value.monster_template_id else None
-                if monster:
-                    entry["challenge_rating"] = monster.challenge_rating
-                    entry["traits"] = [t.model_dump(mode="json") for t in monster.traits]
-                    entry["action_entries"] = [a.model_dump(mode="json") for a in monster.actions]
-                    entry["features"] = _derive_monster_feature_options(monster)
-                entry["attacks"] = _derive_monster_attack_options(monster, actor=value)
-            actors.append(entry)
-    in_flight = _get_in_flight_turn_snapshot(state.game_id) if state.game_id else None
-    if in_flight is not None and state.state_version != in_flight.base_state_version:
-        in_flight = None
-    local_actions_blocked_reason = (
-        IN_FLIGHT_TURN_CONFLICT_MESSAGE
-        if in_flight is not None
-        else (PENDING_TURN_ACTION_MESSAGE if state.pending_turn else "")
-    )
-    return {
-        "phase": state.campaign.phase,
-        "state_version": state.state_version,
-        "local_actions_allowed": state.pending_turn is None and in_flight is None,
-        "local_actions_block_reason": local_actions_blocked_reason,
-        "encounter": {
-            "active": bool(state.encounter and state.encounter.active),
-            "round_number": state.encounter.round_number if state.encounter else 0,
-            "current_combatant_id": current_combatant.combatant_id if current_combatant else None,
-            "current_actor_ref": current_actor_ref,
-            "current_actor_name": current_combatant.name if current_combatant else "",
-            "current_actor_side": current_combatant.side if current_combatant else "",
-        },
-        "actors": actors,
-    }
 
 
 def ensure_adventure_generation_option(state: GameState | PlayerGameSnapshot) -> bool:
@@ -1581,6 +1070,7 @@ class CharacterCreationOptionsRequest(BaseModel):
     species: str = "Human"
     origin_feat: str = ""
     species_choices: Dict[str, Any] = Field(default_factory=dict)
+    feat_choices: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     level: int = Field(default=1, ge=1, le=20, strict=True)
     subclass_id: str = ""
     subclass_spell_variant: str = ""
@@ -1699,6 +1189,28 @@ async def update_character_persona(identifier: str, req: CharacterPersonaUpdateR
     payload["spells"] = {**payload.get("spells", {}), "options": _build_spell_options(char)}
     payload["inventory"] = _build_item_options(char)
     return {"status": "updated", "character": payload, "summary": char.to_summary().model_dump(mode="json")}
+
+
+@app.post("/api/v1/characters/{identifier}/equip")
+async def toggle_standalone_character_equip(identifier: str, req: EquipItemRequest):
+    char = char_storage.load_character(identifier)
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found")
+    try:
+        _apply_character_equip_toggle(
+            char,
+            req.item_name,
+            req.is_equipped,
+            item_index=req.item_index,
+            in_combat=False,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    char_storage.save_character(char)
+    payload = _add_display_fields(char.model_dump(mode="json"))
+    payload["spells"] = {**payload.get("spells", {}), "options": _build_spell_options(char)}
+    payload["inventory"] = _build_item_options(char)
+    return {"status": "updated", "character": payload}
 
 
 @app.post("/api/v1/characters/{identifier}/delete")
@@ -1858,6 +1370,40 @@ async def update_combat_control(game_id: str, character_id: str, req: CombatCont
     state.combat_controllers[character_id] = req.controller
     game_storage.save_game(game_id, state)
     return {"game_state": state, "action_options": action_options_payload(state)}
+
+
+@app.post("/api/v1/games/{game_id}/characters/{character_id}/equip")
+async def toggle_game_character_equip(
+    game_id: str,
+    character_id: str,
+    req: EquipItemRequest,
+):
+    state = _load_mutable_game_or_404(game_id)
+    character = state.characters.get(character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在。")
+    if req.state_version and req.state_version != state.state_version:
+        raise HTTPException(status_code=409, detail="游戏状态已变化，请刷新后重试。")
+    in_combat = bool(state.encounter and state.encounter.active)
+    try:
+        _apply_character_equip_toggle(
+            character,
+            req.item_name,
+            req.is_equipped,
+            item_index=req.item_index,
+            in_combat=in_combat,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if in_combat:
+        GameLogic(state)._sync_combatant_from_character(character)
+    game_storage.save_game(game_id, state)
+    projected = PlayerGameSnapshot.model_validate(player_payload(state.model_dump(mode="json")))
+    return {
+        "status": "updated",
+        "game_state": projected,
+        "action_options": action_options_payload(state),
+    }
 
 
 @app.post("/api/v1/games/{game_id}/characters/{character_id}/level-up-options")

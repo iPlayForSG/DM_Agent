@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { commitCharacterLevelUp, previewCharacterLevelUp } from "../api";
-import DescriptionTooltip from "../DescriptionTooltip";
+import DescriptionTooltip, { TooltipSpellProvider } from "../DescriptionTooltip";
 import { SpellNames } from "./CharacterSheetDetail";
 import { IconD20, IconSpark } from "./Icons";
 import {
@@ -278,6 +278,14 @@ export default function LevelUpModal({
   }
 
   return (
+    <TooltipSpellProvider
+      spells={[
+        preview?.spells,
+        preview?.referenced_spells,
+        character?.spells?.options,
+        character?.referenced_spells,
+      ]}
+    >
     <div
       className="modal-overlay level-up-modal-overlay"
       role="dialog"
@@ -652,7 +660,7 @@ export default function LevelUpModal({
                                         : [feat.category === "epic_boon" ? "D&D 2024 传奇恩惠" : "D&D 2024 专长"]
                                     }
                                     description={
-                                      featTooltip.description || feat.description_display || feat.description
+                                      feat.description_display || feat.description || featTooltip.description
                                     }
                                   />
                                 </strong>
@@ -1025,5 +1033,6 @@ export default function LevelUpModal({
         </footer>
       </div>
     </div>
+    </TooltipSpellProvider>
   );
 }

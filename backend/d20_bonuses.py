@@ -121,7 +121,12 @@ def apply_failed_test(logic, ref, total, dc, detail, *, eligible=True, modifier=
                 'kind': 'heroic_inspiration',
             }
             handler = _decision.get()
-            use_heroic = handler(info) if handler and logic.state.is_player_controlled(char.character_id) else False
+            is_party_member = bool(char.character_id and char.character_id in logic.state.characters)
+            use_heroic = (
+                handler(info)
+                if handler and (logic.state.is_player_controlled(char.character_id) or is_party_member)
+                else False
+            )
             if use_heroic:
                 char.inspiration = False
                 with dice_context(kind='effect', actor=char.name, label='英雄激励重掷', dc=dc):

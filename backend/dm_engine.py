@@ -25,7 +25,7 @@ from langgraph.errors import GraphInterrupt
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
-from agent_tools import AgentToolExecution, AgentToolService, merge_patch
+from agent_tools import AgentToolExecution, AgentToolService, merge_patch, reconcile_state_delta
 from chronicle import compile_campaign_chronicle, compute_anchored_history_start, format_recalled_chapter_archives
 from combat_flow import after_tool as update_combat_flow, guidance as combat_guidance, handoff_ready, initial_flow, narrative_scope
 from context_compact import (
@@ -425,6 +425,8 @@ class DMEngine:
         ("擒抱", "擒抱 Grappled 徒手打击"),
         ("推撞", "推撞 Shove 徒手打击"),
         ("借机", "借机攻击 Opportunity Attack"),
+        ("包夹", "包夹 夹击 Flanking"),
+        ("夹击", "包夹 夹击 Flanking"),
         ("掩护", "掩护 Cover 半身 四分之三"),
         ("仪式", "仪式施法 Ritual"),
         ("力竭", "力竭 Exhaustion"),
@@ -622,6 +624,14 @@ class DMEngine:
     def _allowed_tools_for_state(self, state: GameState) -> List[str]:
         names = ToolCatalog.allowed_tool_names(state)
         if state.encounter and state.encounter.active:
+            logic = GameLogic(state)
+            started = bool(state.encounter.turn_order_started)
+            names = [
+                n
+                for n in names
+                if (spec := TOOL_SPECS.get(n)) is None
+                or (spec.allow_in_active_combat and (not started or spec.allow_after_initiative_started))
+            ]
             partial_attack_in_progress = bool(
                 int(state.encounter.turn_attacks_used or 0) > 0 and not state.encounter.turn_action_used
             )
@@ -629,7 +639,7 @@ class DMEngine:
                 spent_action_tools = {"hide_actor", "search_hidden", "roll_skill_check"}
                 if state.encounter.turn_bonus_action_used:
                     spent_action_tools.add("use_item")
-                if not state.pending_spell_attacks:
+                if not state.pending_spell_attacks and not logic.current_combatant_can_bonus_attack():
                     spent_action_tools.add("attack_target")
                 names = [n for n in names if n not in spent_action_tools]
             elif partial_attack_in_progress:
@@ -637,7 +647,6 @@ class DMEngine:
                 if state.encounter.turn_bonus_action_used:
                     non_attack_actions.add("use_item")
                 names = [n for n in names if n not in non_attack_actions]
-            logic = GameLogic(state)
             friendly_can_act = any(
                 c.side in {"party", "ally"} and logic._combatant_can_take_turn(c)
                 for c in state.encounter.combatants.values()
@@ -707,7 +716,7 @@ class DMEngine:
         merged = "\n".join([*head_lines, divider, *tail_lines]) if tail_lines else "\n".join([*head_lines, divider])
         return merged[:limit]
 
-    def _build_instruction_for_state(
+    def _compile_turn_context_bundle(
         self,
         state: GameState,
         user_input: str,
@@ -715,7 +724,9 @@ class DMEngine:
         rag_context: str = "",
         combat_flow: Optional[Dict[str, Any]] = None,
         initial_state_dict: Optional[Dict[str, Any]] = None,
-    ) -> tuple[str, str, List[str]]:
+        include_session_context: bool = True,
+    ) -> tuple[str, str, List[str], Dict[str, Any]]:
+        """单次编译本回合的指令提示词与会话增量元数据，消除每回合双倍计算状态摘要、编年史与战术指引。"""
         phase = ToolCatalog.effective_phase(state)
         allowed = self._allowed_tools_for_state(state)
         logic = GameLogic(state)
@@ -735,8 +746,12 @@ class DMEngine:
         focus_ids = state.world.focus_ids(user_input)
         world_focus_hint = "、".join(focus_ids) if focus_ids else ""
         agenda_ctx = agenda_context(state, can_advance=can_advance_clock, can_record=can_record_world)
-        scope = narrative_scope(state, combat_flow or initial_flow(state), initial_state_dict)
+        flow_obj = combat_flow or initial_flow(state)
+        scope = narrative_scope(state, flow_obj, initial_state_dict)
+        in_combat_flag = bool((state.encounter and state.encounter.active) or flow_obj.get("combat"))
+        full_combat_guide = combat_guidance(state, flow_obj, initial_state_dict) if in_combat_flag else ""
         rag_enabled = bool(self.rag_engine and getattr(self.rag_engine, "is_ready", lambda: False)())
+
         instruction = build_dm_instruction(
             state_summary=state_summary,
             recent_history=recent_history,
@@ -753,27 +768,26 @@ class DMEngine:
             world_focus_hint=world_focus_hint,
             recalled_chapter_context=recalled_chapters,
         )
-        flow_obj = combat_flow or initial_flow(state)
-        if flow_obj.get("combat") or (state.encounter and state.encounter.active):
-            instruction = instruction + "\n\n" + combat_guidance(state, flow_obj, initial_state_dict)
-        return phase, instruction, allowed
+        if full_combat_guide:
+            instruction = instruction + "\n\n" + full_combat_guide
 
-    def _build_session_context(
-        self,
-        state: GameState,
-        user_input: str,
-        *,
-        rag_context: str = "",
-        combat_flow: Optional[Dict[str, Any]] = None,
-        initial_state_dict: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        base_state = GameState.model_validate(initial_state_dict) if isinstance(initial_state_dict, dict) else state
-        visible = [
-            (str(m.role or ""), str(m.content or ""))
-            for m in (base_state.chat_history or [])
-            if m.kind != "tool_result"
-        ]
-        # 仅在发生真实上下文窗口水位压缩、大章归档、手动整编或玩家回档重写时才轮换云端 ACP 会话，确保云端会话在压缩后真正释放已折叠的旧上下文。
+        if not include_session_context:
+            return phase, instruction, allowed, {}
+
+        base_hist = (
+            (initial_state_dict.get("chat_history") or [])
+            if isinstance(initial_state_dict, dict)
+            else (state.chat_history or [])
+        )
+        visible: List[tuple[str, str]] = []
+        for m in base_hist:
+            mkind = m.get("kind") if isinstance(m, dict) else getattr(m, "kind", "")
+            if mkind == "tool_result":
+                continue
+            mrole = str((m.get("role") if isinstance(m, dict) else getattr(m, "role", "")) or "")
+            mcontent = str((m.get("content") if isinstance(m, dict) else getattr(m, "content", "")) or "")
+            visible.append((mrole, mcontent))
+
         comp_win = int(state.campaign.compaction.window_number or 0)
         curr_sig = f"w{comp_win}:" + hashlib.sha256(
             json.dumps(visible, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -787,32 +801,11 @@ class DMEngine:
             if has_prev_pair
             else ""
         )
-        phase = ToolCatalog.effective_phase(state)
-        allowed = self._allowed_tools_for_state(state)
-        logic = GameLogic(state)
-        state_summary = self._compact_state_summary(logic.get_state_summary(), PROMPT_CONTEXT_MAX_CHARS)
-        _, anchored_cutoff = render_anchored_recent_history(state)
-        chronicle = compile_campaign_chronicle(
-            state,
-            max_chars=CHRONICLE_CONTEXT_MAX_CHARS,
-            recent_chat_window=12,
-            anchored_cutoff=anchored_cutoff,
-        )
         chapter_archive_sig = "|".join(
             f"{arc.chapter_number}:{arc.archive_id}"
             for arc in (state.campaign.compaction.chapter_archives or [])
         )
-        recalled_chapters = format_recalled_chapter_archives(state, query_text=user_input)
-        clipped_rag = self._clip_head(str(rag_context or ""), PROMPT_CONTEXT_MAX_CHARS)
-        can_advance_clock = "advance_world_clock" in allowed
-        can_record_world = "record_world_entry" in allowed
-        world_ctx = state.world.context(user_input, max_chars=WORLD_CONTEXT_MAX_CHARS, separate_active_clocks=True)
         world_entries_map = state.world.entry_lines_snapshot(separate_active_clocks=True)
-        focus_ids = state.world.focus_ids(user_input)
-        world_focus_hint = "、".join(focus_ids) if focus_ids else ""
-        agenda_ctx = agenda_context(state, can_advance=can_advance_clock, can_record=can_record_world)
-        flow_obj = combat_flow or initial_flow(state)
-        scope = narrative_scope(state, flow_obj, initial_state_dict)
         turn_tail = build_dm_turn_tail(
             state_summary=state_summary,
             retrieved_context=clipped_rag,
@@ -825,10 +818,27 @@ class DMEngine:
             world_focus_hint=world_focus_hint,
             recalled_chapter_context=recalled_chapters,
         )
-        if flow_obj.get("combat") or (state.encounter and state.encounter.active):
-            turn_tail = turn_tail + "\n\n" + combat_guidance(state, flow_obj, initial_state_dict)
-        return {
-            "game_id": str(base_state.game_id or base_state.title or "default-game"),
+        if full_combat_guide:
+            turn_tail = turn_tail + "\n\n" + full_combat_guide
+
+        compact_combat_tail = ""
+        if in_combat_flag:
+            compact_parts = [logic.get_live_tactical_delta()]
+            if world_focus_hint:
+                compact_parts.append(f"本轮关联世界档案焦点：{world_focus_hint}")
+            if clipped_rag:
+                compact_parts.append(f"本回合已检索到的规则参考：\n{clipped_rag}")
+            compact_parts.append(combat_guidance(state, flow_obj, initial_state_dict, compact=True))
+            compact_combat_tail = "\n\n".join(p for p in compact_parts if p)
+
+        base_game_id = (
+            str(initial_state_dict.get("game_id") or initial_state_dict.get("title") or "")
+            if isinstance(initial_state_dict, dict)
+            else ""
+        ) or str(state.game_id or state.title or "default-game")
+
+        session_ctx = {
+            "game_id": base_game_id,
             "curr_history_sig": curr_sig,
             "has_prev_pair": has_prev_pair,
             "prev_history_sig": prev_sig,
@@ -840,8 +850,48 @@ class DMEngine:
             "world_context": world_ctx,
             "world_entries_map": world_entries_map,
             "turn_tail": turn_tail,
-            "in_combat": bool((state.encounter and state.encounter.active) or flow_obj.get("combat")),
+            "compact_combat_turn_tail": compact_combat_tail,
+            "in_combat": in_combat_flag,
         }
+        return phase, instruction, allowed, session_ctx
+
+    def _build_instruction_for_state(
+        self,
+        state: GameState,
+        user_input: str,
+        *,
+        rag_context: str = "",
+        combat_flow: Optional[Dict[str, Any]] = None,
+        initial_state_dict: Optional[Dict[str, Any]] = None,
+    ) -> tuple[str, str, List[str]]:
+        phase, instruction, allowed, _ = self._compile_turn_context_bundle(
+            state,
+            user_input,
+            rag_context=rag_context,
+            combat_flow=combat_flow,
+            initial_state_dict=initial_state_dict,
+            include_session_context=False,
+        )
+        return phase, instruction, allowed
+
+    def _build_session_context(
+        self,
+        state: GameState,
+        user_input: str,
+        *,
+        rag_context: str = "",
+        combat_flow: Optional[Dict[str, Any]] = None,
+        initial_state_dict: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        _, _, _, session_ctx = self._compile_turn_context_bundle(
+            state,
+            user_input,
+            rag_context=rag_context,
+            combat_flow=combat_flow,
+            initial_state_dict=initial_state_dict,
+            include_session_context=True,
+        )
+        return session_ctx
 
     @staticmethod
     def _clip_tail(text: str, limit: int = PROMPT_CONTEXT_MAX_CHARS) -> str:
@@ -971,34 +1021,6 @@ class DMEngine:
                 valid_actor_keys.add(linked_char.name.strip().casefold())
         valid_actor_keys.discard("")
 
-        actor_arg_by_tool = {
-            "attack_target": "attacker_ref",
-            "cast_spell": "caster_ref",
-            "end_concentration": "caster_ref",
-            "use_item": "user_ref",
-            "use_feature": "actor_ref",
-            "hide_actor": "actor_ref",
-            "search_hidden": "actor_ref",
-            "roll_skill_check": "actor_ref",
-            "end_hiding": "actor_ref",
-            "roll_death_save": "character_ref",
-        }
-        combat_prep_tools = {"lookup_rules", "lookup_world_entry", "end_hiding", "end_concentration"}
-        combat_action_tools = {
-            "use_feature",
-            "use_item",
-            "attack_target",
-            "roll_saving_throw",
-            "cast_spell",
-            "add_status",
-            "remove_status",
-            "hide_actor",
-            "search_hidden",
-            "roll_skill_check",
-            "roll_death_save",
-        }
-        stop_unless_advance_tools = {"roll_skill_check", "search_hidden", "hide_actor", "roll_death_save"}
-
         selected: List[Dict[str, Any]] = []
         cast_count = 0
         save_count = 0
@@ -1010,15 +1032,17 @@ class DMEngine:
                 break
             name = str(tc.get("name") or "")
             args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            spec = TOOL_SPECS.get(name)
+            role = spec.combat_batch_role if spec is not None else "none"
 
-            if name in {"advance_turn", "end_encounter"}:
+            if role == "turn_end":
                 selected.append(tc)
                 break
 
             if must_end_or_advance:
                 break
 
-            if name == "adjust_hp":
+            if role == "hp_followup":
                 prev_name = str(selected[-1].get("name") or "") if selected else ""
                 # 允许本行动者回合内已知数值的 HP 结算（如紧随 use_feature 圣疗，或紧接上一轮伤害骰返回后的 [adjust_hp, remove_status, end_encounter] 收尾）
                 if adjust_hp_count >= 2 or prev_name in {"roll_saving_throw", "roll_skill_check"}:
@@ -1027,8 +1051,14 @@ class DMEngine:
                 selected.append(tc)
                 continue
 
-            if name not in combat_prep_tools and name not in combat_action_tools:
+            if role not in {"prep", "action", "stop_check"}:
                 break
+
+            if name == "add_inventory_item":
+                c_ref = str(args.get("character_ref") or "").strip().casefold()
+                from_ref = str(args.get("transfer_from_ref") or "").strip().casefold()
+                if (c_ref and c_ref not in valid_actor_keys) and (not from_ref or from_ref not in valid_actor_keys):
+                    break
 
             if name == "roll_saving_throw":
                 raw_src = str(args.get("source_ref") or "").strip().casefold()
@@ -1038,7 +1068,7 @@ class DMEngine:
                     break
                 save_count += 1
 
-            actor_field = actor_arg_by_tool.get(name)
+            actor_field = spec.combat_actor_arg if spec is not None else ""
             if actor_field:
                 raw_ref = str(args.get(actor_field) or "").strip().casefold()
                 if not raw_ref or raw_ref not in valid_actor_keys:
@@ -1050,7 +1080,7 @@ class DMEngine:
                 cast_count += 1
 
             selected.append(tc)
-            if name in stop_unless_advance_tools:
+            if role == "stop_check":
                 must_end_or_advance = True
 
         return selected
@@ -1252,19 +1282,13 @@ class DMEngine:
 
         rag_context, rag_meta = self._retrieve_rules(user_input, state=state)
         flow = initial_flow(state)
-        phase, instruction, allowed = self._build_instruction_for_state(
+        phase, instruction, allowed, session_context = self._compile_turn_context_bundle(
             state,
             user_input,
             rag_context=rag_context,
             combat_flow=flow,
             initial_state_dict=graph_state.get("initial_game_state"),
-        )
-        session_context = self._build_session_context(
-            state,
-            user_input,
-            rag_context=rag_context,
-            combat_flow=flow,
-            initial_state_dict=graph_state.get("initial_game_state"),
+            include_session_context=True,
         )
         prep_meta: Dict[str, Any] = {
             "phase": phase,
@@ -1395,19 +1419,13 @@ class DMEngine:
             instruction = cached_instruction
             session_context = dict(graph_state.get("session_context") or {})
         else:
-            phase, instruction, allowed = self._build_instruction_for_state(
+            phase, instruction, allowed, session_context = self._compile_turn_context_bundle(
                 state,
                 user_input,
                 rag_context=str(graph_state.get("rag_context") or ""),
                 combat_flow=graph_state.get("combat_flow"),
                 initial_state_dict=graph_state.get("initial_game_state"),
-            )
-            session_context = self._build_session_context(
-                state,
-                user_input,
-                rag_context=str(graph_state.get("rag_context") or ""),
-                combat_flow=graph_state.get("combat_flow"),
-                initial_state_dict=graph_state.get("initial_game_state"),
+                include_session_context=True,
             )
         at_step_cap = bool(graph_state.get("narration_cap_nudge_sent"))
         structured_tools = (
@@ -1763,8 +1781,12 @@ class DMEngine:
                             )
                     if execution.timeline_event is not None:
                         timeline_events.append(execution.timeline_event.model_dump(mode="json"))
-                    if execution.state_patch:
-                        state_delta = merge_patch(state_delta, execution.state_patch)
+                    state_delta = reconcile_state_delta(
+                        state_delta,
+                        before_state,
+                        state,
+                        execution.state_patch,
+                    )
                     payload_out: Dict[str, Any] = {"ok": True}
                     if execution.payload:
                         if cur_name == "lookup_rules" and isinstance(execution.payload.get("snippets"), list):
@@ -1794,6 +1816,8 @@ class DMEngine:
                     if execution.tool_result is not None:
                         payload_out["summary"] = execution.tool_result.summary
                 else:
+                    # 工具执行失败时原子回滚 before_state，彻底杜绝部分原地修改残留脏状态
+                    state = before_state
                     batch_had_error = True
                     if cur_name in PRE_CHECK_PREP_TOOLS:
                         batch_prep_failed = True

@@ -8,6 +8,7 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "backend"))
 os.environ.setdefault("DM_AGENT_SKIP_DOTENV", "1")
 os.environ.setdefault("LANGGRAPH_CHECKPOINT_MODE", "memory")
@@ -134,6 +135,102 @@ class HeroicInspirationAndChapterRolloverTests(unittest.TestCase):
         self.assertEqual(state.campaign.completed_chapters[0].title, "哈欠门与错绑之客")
         self.assertEqual(state.campaign.current_chapter_number, 2)
         self.assertEqual(state.campaign.current_chapter_title, "巨魔头骨巷的旧宅与暗流")
+
+    def test_dm_hosted_party_teammate_prompts_player_for_heroic_inspiration_on_failed_d20_and_death_save(self) -> None:
+        from unittest.mock import patch
+        from langchain_core.messages import AIMessage
+        from dm_engine import DMEngine
+        from models import InventoryItem, Stats
+
+        state = build_test_state(True)
+        bard = state.get_active_char()
+        bard.name = "沐瑞安"
+        bard.inspiration = False
+        paladin = Character(
+            name="沐诗雨",
+            species="Elf",
+            class_name="Paladin",
+            level=2,
+            hp_current=12,
+            hp_max=18,
+            ac=18,
+            inspiration=True,
+            stats=Stats(strength=16, dexterity=10, constitution=14, intelligence=10, wisdom=12, charisma=14),
+            inventory=[InventoryItem(name="Mace", type="weapon", is_equipped=True, quantity=1)],
+        )
+        state.characters[paladin.character_id] = paladin
+        state.combat_controllers[bard.character_id] = "player"
+        state.combat_controllers[paladin.character_id] = "dm"
+        self.assertFalse(state.is_player_controlled(paladin.character_id))
+
+        logic = GameLogic(state)
+        enc = logic.start_encounter(["骷髅"], enemy_hp=20, enemy_ac=13)
+        skel = next(c for c in enc.combatants.values() if c.side == "enemy")
+        pal_cmb = next(c for c in enc.combatants.values() if c.linked_character_id == paladin.character_id)
+        bard_cmb = next(c for c in enc.combatants.values() if c.linked_character_id == bard.character_id)
+        logic.set_initiative(paladin.character_id, 20)
+        logic.set_initiative(bard.character_id, 15)
+        logic.set_initiative(skel.combatant_id, 10)
+        enc.current_combatant_id = pal_cmb.combatant_id
+        enc.turn_order_started = True
+
+        class SeqModel:
+            def __init__(self, replies):
+                self.replies = list(replies)
+
+            def bind_tools(self, _tools):
+                return self
+
+            def bind(self, **_kwargs):
+                return self
+
+            def invoke(self, _messages):
+                return self.replies.pop(0)
+
+        engine = DMEngine(DummyRAGEngine(), tool_service=self.service, enable_model=True, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+        engine._model = SeqModel([
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "atk1", "name": "attack_target", "args": {"attacker_ref": "沐诗雨", "target_ref": skel.combatant_id, "attack_name": "Mace"}},
+                    {"id": "adv1", "name": "advance_turn", "args": {}},
+                ],
+            ),
+            AIMessage(content="沐诗雨借英雄激励重整锤势，一锤砸裂骷髅胸骨！"),
+        ])
+
+        # 首掷天然 1（大失败）-> 即使是 DM 托管的正式队友沐诗雨，也应暂停询问玩家是否消耗她的英雄激励重掷
+        with patch("game_logic.random.randint", return_value=1):
+            paused = engine.run_turn(state, "让诗雨挥锤猛击骷髅")
+        self.assertEqual(paused.turn_status, "input_required")
+        self.assertIn("沐诗雨", paused.response)
+        self.assertIn("英雄激励", paused.response)
+        self.assertEqual(paused.pending_input["details"]["options"], ["使用英雄激励", "保留英雄激励"])
+
+        # 玩家选择“使用英雄激励” -> 重掷 d20=16 (+5=21 vs AC 13 命中)，消耗沐诗雨英雄激励并推进至沐瑞安
+        with patch("game_logic.random.randint", side_effect=[16, 4]):
+            resumed = engine.resume_turn(paused.game_state, "使用英雄激励")
+        self.assertEqual(resumed.turn_status, "completed")
+        self.assertFalse(resumed.game_state.characters[paladin.character_id].inspiration)
+        self.assertLess(resumed.game_state.encounter.combatants[skel.combatant_id].hp_current, 20)
+        self.assertEqual(resumed.game_state.encounter.current_combatant_id, bard_cmb.combatant_id)
+
+        # 验证死亡豁免失败（如天然 1）同样允许正式队员消耗英雄激励重掷救场
+        dying_state = build_test_state(False)
+        dying_char = dying_state.get_active_char()
+        dying_char.hp_current = 0
+        dying_char.defeat_state = "unconscious"
+        dying_char.inspiration = True
+        from d20_bonuses import decision_context
+        with decision_context(lambda info: info.get("kind") == "heroic_inspiration"), patch(
+            "game_logic.random.randint", side_effect=[1, 15]
+        ):
+            ds_out = GameLogic(dying_state).roll_death_save(dying_char.character_id)
+        self.assertEqual(ds_out["outcome"], "success")
+        self.assertEqual(dying_char.death_save_failures, 0)
+        self.assertEqual(dying_char.death_save_successes, 1)
+        self.assertFalse(dying_char.inspiration)
 
 
 if __name__ == "__main__":

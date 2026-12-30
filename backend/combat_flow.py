@@ -113,8 +113,13 @@ def needs_advance(state, flow):
 
 
 def finishing_tools(state):
-    # 主动作后仍可结算玩家在同一条输入中声明的合法附赠动作；规则层继续审核槽位和资源。
-    return ["advance_turn", "end_concentration"] + ([] if state.encounter.turn_bonus_action_used else ["use_feature", "cast_spell", "use_item"])
+    # 主动作后仍可结算玩家在同一条输入中声明的合法附赠动作（含 2024 轻型双持副手攻击）；规则层继续审核槽位和资源。
+    extra = []
+    if not state.encounter.turn_bonus_action_used:
+        extra.extend(["use_feature", "cast_spell", "use_item"])
+        if GameLogic(state).current_combatant_can_bonus_attack():
+            extra.append("attack_target")
+    return ["advance_turn", "end_concentration"] + extra
 
 
 def after_tool(before, after, flow, tool_name):
@@ -126,8 +131,8 @@ def after_tool(before, after, flow, tool_name):
     if current and player_actor(before, current) and actor_ref(current) == flow.get("input_actor_id"):
         if tool_name == "advance_turn" and before.encounter.turn_order_started:
             result["stop_at_player"] = True
-        elif after.encounter and after.encounter.turn_action_used:
-            result["action_done"] = True
+        elif after.encounter:
+            result["action_done"] = bool(after.encounter.turn_action_used)
     if (
         tool_name == "advance_turn"
         and not result.get("started_with_capable_player", True)
@@ -175,13 +180,18 @@ def _character_has_weapon_mastery(character) -> bool:
 _NON_TACTICAL_FLUFF_ITEMS = {
     "backpack",
     "bedroll",
+    "bell",
     "blanket",
     "clothes, fine",
     "clothes, traveler's",
     "costume",
+    "flute",
     "ink",
     "ink pen",
+    "lute",
+    "lyre",
     "mess kit",
+    "mirror, steel",
     "paper",
     "parchment",
     "perfume",
@@ -190,16 +200,22 @@ _NON_TACTICAL_FLUFF_ITEMS = {
     "robes",
     "sack",
     "soap",
+    "steel mirror",
     "waterskin",
     "背包",
     "铺盖",
+    "铃铛",
     "毯子",
     "高档服装",
     "旅行服装",
     "戏服",
+    "长笛",
     "墨水",
     "墨水笔",
+    "鲁特琴",
+    "竖琴",
     "餐具盒",
+    "钢镜",
     "纸张",
     "羊皮纸",
     "香水",
@@ -209,6 +225,18 @@ _NON_TACTICAL_FLUFF_ITEMS = {
     "麻袋",
     "肥皂",
     "水袋",
+}
+
+_NON_TACTICAL_ITEM_TYPES = {
+    "armor",
+    "currency",
+    "document",
+    "evidence",
+    "focus",
+    "key",
+    "quest",
+    "tool",
+    "treasure",
 }
 
 
@@ -248,7 +276,15 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
     encounter = state.encounter
     current = encounter.get_current_combatant() if encounter and encounter.active else None
     character = state.characters.get(current.linked_character_id) if (current and current.linked_character_id) else None
-    if character:
+    skip_spent_sheet = bool(
+        compact
+        and encounter
+        and encounter.active
+        and needs_advance(state, flow)
+        and encounter.turn_bonus_action_used
+        and not state.pending_spell_attacks
+    )
+    if character and not skip_spent_sheet:
         # 主持上下文最初只装配一次；轮到托管队友时必须提供它此刻的装备/法术，不能沿用主角或臆造攻击。
         from library import Library
         from rules_catalog import RuleCatalog
@@ -282,6 +318,14 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             if raw_item.type in {"armor", "currency", "focus"}:
                 continue
             enriched = catalog.enrich_inventory_item(character, raw_item)
+            has_tactical_effect = bool(
+                enriched.healing_expression
+                or enriched.damage_expression
+                or getattr(enriched, "spell_name", "")
+                or enriched.effect_description
+            )
+            if raw_item.type in _NON_TACTICAL_ITEM_TYPES and not has_tactical_effect:
+                continue
             disp_name = lib.localize_game_terms(enriched.name)
             if (
                 str(enriched.rules_name or enriched.name or "").strip().casefold() in _NON_TACTICAL_FLUFF_ITEMS
@@ -318,8 +362,25 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             compact_spells["slots"] = compact_slots
         is_dm_controlled_char = not state.is_player_controlled(character.character_id)
         if (not compact or is_dm_controlled_char) and (character.spells.cantrips or character.spells.prepared):
+            has_any_slot = any(
+                max(0, int(slot.total or 0) - int(slot.used or 0)) > 0
+                for slot in character.spells.slots.values()
+            )
+            cantrip_set = set(character.spells.cantrips or [])
             spell_briefs = {}
             for sp_name in dict.fromkeys([*(character.spells.cantrips or []), *(character.spells.prepared or [])]):
+                if compact and not has_any_slot and sp_name not in cantrip_set:
+                    has_free_cast = any(
+                        int(pool.current_value or 0) > 0
+                        and (
+                            sp_name.casefold() in rname.casefold()
+                            or sp_name.casefold() in str(pool.display_name or "").casefold()
+                            or (sp_name in {"至圣斩", "Divine Smite"} and "divine smite" in rname.casefold())
+                        )
+                        for rname, pool in character.resources.items()
+                    )
+                    if not has_free_cast:
+                        continue
                 one_liner = _compact_spell_one_liner(lib, sp_name)
                 if one_liner:
                     spell_briefs[sp_name] = one_liner
@@ -340,10 +401,16 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             if character.character_id in {e.caster_id, e.target_id}
         ]
         max_atks = GameLogic(state).max_attacks_per_action(current)
+        lw_info = catalog.character_light_weapon_info(character)
+        can_dual_wield_bonus = bool(
+            (lw_info["light_count"] >= 2 and not lw_info["has_nick_dual_wield"])
+            or (lw_info["light_count"] >= 1 and catalog.character_has_dual_wielder(character))
+        )
         sheet = {
             "actor_ref": character.character_id,
             "name": character.name,
             "weapons": weapons,
+            **({"can_dual_wield_bonus": True} if can_dual_wield_bonus else {}),
             **({"usable_items": usable_items} if usable_items else {}),
             **({"spells": compact_spells} if compact_spells else {}),
             **({"concentration_spell": character.concentration_spell} if character.concentration_spell else {}),
@@ -351,6 +418,7 @@ def guidance(state, flow, initial_payload=None, *, compact: bool = False):
             **({"ongoing_spell_effects": ongoing_effects} if ongoing_effects else {}),
             **({"resources": compact_resources} if compact_resources else {}),
             **({"attacks_used": encounter.turn_attacks_used, "attacks_max": max_atks} if (max_atks > 1 or encounter.turn_attacks_used > 0) else {}),
+            **({"actions_used": encounter.turn_actions_used, "actions_max": encounter.turn_actions_max} if int(encounter.turn_actions_max or 1) > 1 else {}),
             "action_used": encounter.turn_action_used,
             "bonus_action_used": encounter.turn_bonus_action_used,
         }

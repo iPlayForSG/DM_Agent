@@ -17,7 +17,9 @@ from models import (
     random_id,
     stable_id,
 )
+from campaign_ledger import CampaignLedgerMixin
 from library import Library
+from prompt_views import PromptViewMixin
 from rules_catalog import ABILITY_ALIAS, SKILL_TO_ABILITY, proficiency_bonus_for_level
 from roll_capture import dice_context, record_roll, annotate_last_roll
 
@@ -84,7 +86,7 @@ class DiceRoller:
         return natural, total, detail
 
 
-class GameLogic:
+class GameLogic(CampaignLedgerMixin, PromptViewMixin):
     _library = Library()
     FEATURE_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "second wind": {
@@ -112,6 +114,12 @@ class GameLogic:
             "resource_cost": 1,
         },
         "action surge": {
+            "name": "Action Surge",
+            "action_cost": "free",
+            "resource_name": "Action Surge",
+            "resource_cost": 1,
+        },
+        "动作如潮": {
             "name": "Action Surge",
             "action_cost": "free",
             "resource_name": "Action Surge",
@@ -463,7 +471,7 @@ class GameLogic:
         with dice_context(kind="save", actor=character.name, label="死亡豁免", dc=10):
             natural, total, detail = DiceRoller.roll_d20(penalty, roll_mode=roll_mode)
         from species_rules import maybe_halfling_luck_reroll
-        natural, total, detail, _ = maybe_halfling_luck_reroll(
+        natural, total, detail, luck_events = maybe_halfling_luck_reroll(
             character,
             natural,
             total,
@@ -474,6 +482,20 @@ class GameLogic:
             label="死亡豁免",
             dc=10,
         )
+        from d20_bonuses import apply_failed_test
+        total, detail, bonus_events = apply_failed_test(
+            self,
+            character.character_id,
+            total,
+            10,
+            detail,
+            eligible=(natural != 20),
+            modifier=penalty,
+            roll_mode=roll_mode,
+            natural=natural,
+        )
+        bonus_events = [*luck_events, *bonus_events]
+        natural = next((ev["natural"] for ev in reversed(bonus_events) if "natural" in ev), natural)
 
         outcome = "failure"
         if natural == 20:
@@ -749,11 +771,20 @@ class GameLogic:
         if current and current.linked_character_id in self.state.characters:
             self.state.active_character_id = current.linked_character_id
         turn_key = self._turn_action_key(encounter)
+        is_hasted = self._combatant_is_hasted(current)
         encounter.turn_action_key = turn_key
         encounter.turn_action_used = False
         encounter.turn_action_tool = ""
+        encounter.turn_actions_max = 1 + (1 if is_hasted else 0)
+        encounter.turn_actions_used = 0
+        encounter.turn_base_action_used = False
+        encounter.turn_action_surge_actions = 0
+        encounter.turn_action_surge_used = False
+        encounter.turn_haste_actions = 1 if is_hasted else 0
+        encounter.turn_active_action_kind = ""
         encounter.turn_attacks_used = 0
         encounter.turn_attacks_max = 0
+        encounter.turn_light_attack_used = False
         encounter.turn_bonus_action_key = turn_key
         encounter.turn_bonus_action_used = False
         encounter.turn_bonus_action_tool = ""
@@ -765,21 +796,117 @@ class GameLogic:
             encounter.reactions_used.pop(encounter.current_combatant_id, None)
         return {
             "active_character_id": self.state.active_character_id,
-            "encounter": {
-                "turn_action_key": encounter.turn_action_key,
-                "turn_action_used": encounter.turn_action_used,
-                "turn_action_tool": encounter.turn_action_tool,
-                "turn_attacks_used": encounter.turn_attacks_used,
-                "turn_attacks_max": encounter.turn_attacks_max,
-                "turn_bonus_action_key": encounter.turn_bonus_action_key,
-                "turn_bonus_action_used": encounter.turn_bonus_action_used,
-                "turn_bonus_action_tool": encounter.turn_bonus_action_tool,
-                "turn_reaction_key": encounter.turn_reaction_key,
-                "turn_reaction_used": encounter.turn_reaction_used,
-                "turn_reaction_tool": encounter.turn_reaction_tool,
-                "reactions_used": dict(encounter.reactions_used),
-            }
+            "encounter": self._encounter_action_state_patch(encounter),
         }
+
+    @staticmethod
+    def _encounter_action_state_patch(encounter: EncounterState) -> Dict[str, Any]:
+        return {
+            "turn_action_key": encounter.turn_action_key,
+            "turn_action_used": encounter.turn_action_used,
+            "turn_action_tool": encounter.turn_action_tool,
+            "turn_actions_max": encounter.turn_actions_max,
+            "turn_actions_used": encounter.turn_actions_used,
+            "turn_base_action_used": encounter.turn_base_action_used,
+            "turn_action_surge_actions": encounter.turn_action_surge_actions,
+            "turn_action_surge_used": encounter.turn_action_surge_used,
+            "turn_haste_actions": encounter.turn_haste_actions,
+            "turn_active_action_kind": encounter.turn_active_action_kind,
+            "turn_attacks_used": encounter.turn_attacks_used,
+            "turn_attacks_max": encounter.turn_attacks_max,
+            "turn_light_attack_used": encounter.turn_light_attack_used,
+            "turn_bonus_action_key": encounter.turn_bonus_action_key,
+            "turn_bonus_action_used": encounter.turn_bonus_action_used,
+            "turn_bonus_action_tool": encounter.turn_bonus_action_tool,
+            "turn_reaction_key": encounter.turn_reaction_key,
+            "turn_reaction_used": encounter.turn_reaction_used,
+            "turn_reaction_tool": encounter.turn_reaction_tool,
+            "reactions_used": dict(encounter.reactions_used),
+        }
+
+    def _combatant_is_hasted(self, combatant: Optional[Combatant]) -> bool:
+        if combatant is None:
+            return False
+        haste_keys = {"haste", "hasted", "加速", "加速术"}
+        for cond in combatant.status_effects or []:
+            if str(cond or "").strip().casefold() in haste_keys:
+                return True
+        target_ids = {str(combatant.combatant_id or "").strip()}
+        if combatant.linked_character_id:
+            target_ids.add(str(combatant.linked_character_id).strip())
+            linked_char = self.state.characters.get(combatant.linked_character_id)
+            if linked_char:
+                for cond in linked_char.status_effects or []:
+                    if str(cond or "").strip().casefold() in haste_keys:
+                        return True
+        target_ids.discard("")
+        for eff in self.state.active_spell_effects or []:
+            if str(eff.target_id or "").strip() in target_ids and str(eff.spell_name or "").strip().casefold() in haste_keys:
+                return True
+        return False
+
+    def _sync_haste_action_grant(self, encounter: EncounterState) -> bool:
+        current = encounter.get_current_combatant()
+        if not current or not self._combatant_is_hasted(current):
+            return False
+        expected_min_max = 1 + (1 if encounter.turn_action_surge_used else 0) + 1
+        if int(encounter.turn_actions_max or 1) >= expected_min_max:
+            return False
+        encounter.turn_actions_max = expected_min_max
+        encounter.turn_haste_actions = int(encounter.turn_haste_actions or 0) + 1
+        if encounter.turn_action_used:
+            encounter.turn_action_used = False
+            encounter.turn_action_tool = ""
+            encounter.turn_attacks_used = 0
+            encounter.turn_attacks_max = 0
+            encounter.turn_active_action_kind = ""
+        return True
+
+    def _select_available_main_action_kind(self, encounter: EncounterState, action_name: str) -> str:
+        """为当前主动作工具挑选合规的动作来源（base -> action_surge / haste），并执行 D&D 2024 限制校验。"""
+        current = encounter.get_current_combatant()
+        actor_name = current.name if current else "当前行动者"
+        if encounter.turn_active_action_kind:
+            if action_name == "attack_target":
+                return encounter.turn_active_action_kind
+            raise ValueError(
+                f"{actor_name} has already committed their action to Attack this turn "
+                f"({encounter.turn_attacks_used}/{max(1, int(encounter.turn_attacks_max or 1))})"
+            )
+
+        # 兼容测试直接设置 encounter.turn_action_used = True 的情况
+        if (
+            encounter.turn_action_used
+            and int(encounter.turn_action_surge_actions or 0) <= 0
+            and int(encounter.turn_haste_actions or 0) <= 0
+        ):
+            return ""
+
+        if not encounter.turn_base_action_used and not encounter.turn_action_used:
+            return "base"
+
+        is_magic_action = action_name == "cast_spell"
+        has_surge = int(encounter.turn_action_surge_actions or 0) > 0
+        has_haste = int(encounter.turn_haste_actions or 0) > 0
+
+        if is_magic_action:
+            if has_surge or has_haste:
+                src_label = "动作如潮" if has_surge else "加速术"
+                raise ValueError(f"{actor_name} 当前剩余的额外动作来自【{src_label}】，按 D&D 2024 规则不能用于施法（魔法动作）。")
+            return ""
+
+        # 若同时拥有动作如潮与加速术额外动作：非攻击类合法动作优先消耗加速术动作，为多段额外攻击保留动作如潮
+        if action_name in {"hide_actor", "use_item"} and has_haste:
+            return "haste"
+        if has_surge:
+            return "action_surge"
+        if has_haste:
+            if action_name in {"attack_target", "hide_actor", "use_item"}:
+                return "haste"
+            raise ValueError(
+                f"{actor_name} 当前剩余的额外动作来自【加速术】，按 D&D 2024 规则仅可用于攻击（限 1 次）、疾走、撤离、躲藏或利用物件。"
+            )
+        return ""
 
     @staticmethod
     def _normalize_turn_action_cost(action_cost: str) -> str:
@@ -942,26 +1069,252 @@ class GameLogic:
         slot_key = getattr(encounter, key_field)
         if slot_key and slot_key != turn_key:
             self._reset_turn_action_state(encounter)
+        if normalized_cost == "action":
+            self._sync_haste_action_grant(encounter)
+            if (
+                encounter.turn_action_key == turn_key
+                and int(encounter.turn_attacks_used or 0) > 0
+                and not encounter.turn_action_used
+                and action_name != "attack_target"
+            ):
+                raise ValueError(
+                    f"{current.name} has already committed their action to Attack this turn "
+                    f"({encounter.turn_attacks_used}/{max(1, int(encounter.turn_attacks_max or 1))})"
+                )
+            chosen_kind = self._select_available_main_action_kind(encounter, action_name)
+            if not chosen_kind:
+                used_tool = getattr(encounter, tool_field) or "an action"
+                raise ValueError(
+                    f"{current.name} has already used their action this turn: {used_tool}"
+                )
+            return
         if getattr(encounter, used_field) and getattr(encounter, key_field) == turn_key:
             used_tool = getattr(encounter, tool_field) or f"a {self._turn_slot_label(normalized_cost)}"
             raise ValueError(
                 f"{current.name} has already used their {self._turn_slot_label(normalized_cost)} this turn: {used_tool}"
             )
-        if (
-            normalized_cost == "action"
-            and encounter.turn_action_key == turn_key
-            and int(encounter.turn_attacks_used or 0) > 0
-            and action_name != "attack_target"
-        ):
-            raise ValueError(
-                f"{current.name} has already committed their action to Attack this turn "
-                f"({encounter.turn_attacks_used}/{max(1, int(encounter.turn_attacks_max or 1))})"
-            )
 
     def require_turn_action_available(self, action_name: str) -> None:
         self.require_turn_slot_available("action", action_name)
 
-    def mark_current_turn_slot_used(self, action_cost: str, action_name: str) -> Dict[str, Any]:
+    def _character_base_extra_attacks(self, character: Character) -> int:
+        base = 1
+        cls_low = str(character.class_name or "").strip().casefold()
+        lvl = int(character.level or 1)
+        if cls_low in {"fighter", "战士"}:
+            if lvl >= 20:
+                base = 4
+            elif lvl >= 11:
+                base = 3
+            elif lvl >= 5:
+                base = 2
+        for feat in getattr(character, "class_features", None) or []:
+            fname = str((feat.get("name") if isinstance(feat, dict) else getattr(feat, "name", "")) or "").strip().casefold()
+            if "three extra attacks" in fname:
+                base = max(base, 4)
+            elif "two extra attacks" in fname:
+                base = max(base, 3)
+            elif any(k in fname for k in ("extra attack", "额外攻击", "thirsting blade", "渴血魔刃")):
+                base = max(base, 2)
+        return base
+
+    def current_combatant_can_bonus_attack(self) -> bool:
+        """判断当前行动者在主动作耗尽后，是否仍具备通过附赠动作调用 attack_target 的合法规则资格。"""
+        encounter = self.state.encounter
+        if not encounter or not encounter.active:
+            return False
+        current = encounter.get_current_combatant()
+        if not current:
+            return False
+        turn_key = self._turn_action_key(encounter)
+        if encounter.turn_bonus_action_used and encounter.turn_bonus_action_key == turn_key:
+            return False
+
+        from rules_catalog import RuleCatalog
+        catalog = RuleCatalog()
+
+        attacker_char = (
+            self.state.characters.get(current.linked_character_id)
+            if current.linked_character_id
+            else None
+        )
+        if attacker_char is not None:
+            lw_info = catalog.character_light_weapon_info(attacker_char)
+            has_dw = catalog.character_has_dual_wielder(attacker_char)
+            light_attack_done = bool(
+                encounter.turn_light_attack_used and encounter.turn_action_key == turn_key
+            )
+            if light_attack_done and (
+                (lw_info["light_count"] >= 2 and not lw_info["has_nick_dual_wield"])
+                or has_dw
+            ):
+                return True
+            feat_pool = []
+            for raw in [*(getattr(attacker_char, "feats", None) or []), *(getattr(attacker_char, "class_features", None) or [])]:
+                r_name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", raw)
+                r_disp = raw.get("name_display") if isinstance(raw, dict) else getattr(raw, "name_display", "")
+                if r_name:
+                    feat_pool.append(str(r_name).strip().casefold())
+                if r_disp:
+                    feat_pool.append(str(r_disp).strip().casefold())
+            if any(
+                any(k in fn for k in ("martial arts", "武艺", "great weapon master", "巨武器大师", "polearm master", "长柄武器大师", "war priest", "战争祭司"))
+                for fn in feat_pool
+            ):
+                return True
+
+        mid = str(getattr(current, "monster_template_id", "") or "").strip()
+        if mid:
+            tmpl = self.state.monster_templates.get(mid)
+            if tmpl is None:
+                from storage import MonsterStorage
+                tmpl = MonsterStorage().load_monster(mid)
+            if tmpl is not None and getattr(tmpl, "bonus_actions", None):
+                for ba in tmpl.bonus_actions:
+                    ba_text = f"{getattr(ba, 'name', '')} {getattr(ba, 'description', '')}".casefold()
+                    if any(k in ba_text for k in ("攻击", "attack", "近战", "远程", "挥砍", "穿刺", "钝击", "命中")):
+                        return True
+        return False
+
+    def resolve_attack_action_slot(
+        self,
+        attacker: Optional[Character],
+        requested_cost: str = "auto",
+        *,
+        is_light_weapon: bool = False,
+        is_two_handed: bool = False,
+        is_ranged: bool = False,
+    ) -> Tuple[str, bool]:
+        """判定本次武器攻击应消耗 action 还是 bonus_action，以及是否按 2024 轻型双持副手规则结算伤害。"""
+        encounter = self.state.encounter
+        if not encounter or not encounter.active:
+            return "action", False
+        current = encounter.get_current_combatant()
+        if not current:
+            return "action", False
+
+        turn_key = self._turn_action_key(encounter)
+        if encounter.turn_action_key and encounter.turn_action_key != turn_key:
+            self._reset_turn_action_state(encounter)
+
+        req = str(requested_cost or "auto").strip().lower()
+        if req in {"bonus", "bonus-action", "bonus_action"}:
+            req = "bonus_action"
+        elif req != "action":
+            req = "auto"
+
+        self._sync_haste_action_grant(encounter)
+        has_available_main_action = False
+        try:
+            has_available_main_action = bool(self._select_available_main_action_kind(encounter, "attack_target"))
+        except ValueError:
+            has_available_main_action = False
+        action_blocked = not has_available_main_action
+
+        from rules_catalog import RuleCatalog
+        catalog = RuleCatalog()
+
+        if req in {"auto", "action"} and not action_blocked:
+            is_nick_offhand = False
+            if attacker is not None and is_light_weapon:
+                lw_info = catalog.character_light_weapon_info(attacker)
+                base_atks = self._character_base_extra_attacks(attacker)
+                used_so_far = int(encounter.turn_attacks_used or 0) if encounter.turn_action_key == turn_key else 0
+                if lw_info["has_nick_dual_wield"] and used_so_far >= base_atks:
+                    is_nick_offhand = True
+            if req == "action":
+                self.require_turn_slot_available("action", "attack_target")
+            return "action", is_nick_offhand
+
+        if req == "action":
+            self.require_turn_slot_available("action", "attack_target")
+            return "action", False
+
+        # 主动作已满（req == "auto"）或显式指定 bonus_action：校验附赠动作攻击资格
+        if attacker is not None:
+            lw_info = catalog.character_light_weapon_info(attacker)
+            has_dw = catalog.character_has_dual_wielder(attacker)
+            light_dual_ok = bool(
+                encounter.turn_light_attack_used
+                and is_light_weapon
+                and lw_info["light_count"] >= 2
+                and not lw_info["has_nick_dual_wield"]
+            )
+            dual_wielder_ok = bool(
+                encounter.turn_light_attack_used
+                and has_dw
+                and not is_two_handed
+                and not is_ranged
+            )
+            if light_dual_ok or dual_wielder_ok:
+                self.require_turn_slot_available("bonus_action", "attack_target")
+                return "bonus_action", True
+
+            if req == "bonus_action":
+                feat_Pool = []
+                for r in [*(getattr(attacker, "feats", None) or []), *(getattr(attacker, "class_features", None) or [])]:
+                    r_name = r.get("name") if isinstance(r, dict) else getattr(r, "name", r)
+                    r_disp = r.get("name_display") if isinstance(r, dict) else getattr(r, "name_display", "")
+                    if r_name:
+                        feat_Pool.append(str(r_name).strip().casefold())
+                    if r_disp:
+                        feat_Pool.append(str(r_disp).strip().casefold())
+                has_other_ba_attack = any(
+                    any(k in fn for k in ("martial arts", "武艺", "great weapon master", "巨武器大师", "polearm master", "长柄武器大师", "war priest", "战争祭司"))
+                    for fn in feat_Pool
+                )
+                if has_other_ba_attack:
+                    self.require_turn_slot_available("bonus_action", "attack_target")
+                    return "bonus_action", False
+                if is_light_weapon and lw_info["light_count"] < 2:
+                    raise ValueError(f"{attacker.name} 仅持有 1 把轻型武器，无法发动双持附赠动作攻击。")
+                if not encounter.turn_light_attack_used:
+                    raise ValueError(f"{attacker.name} 本回合尚未以轻型武器执行主动作攻击，不能直接触发轻型双持附赠攻击。")
+                if lw_info["has_nick_dual_wield"]:
+                    raise ValueError(f"{attacker.name} 已通过【迅击】将轻型副手追击并入主动作攻击次数中，不能重复消耗附赠动作挥砍。")
+                raise ValueError(f"{attacker.name} 当前不具备发动附赠动作武器攻击的特性或轻型双持条件。")
+
+            # req == "auto" 且不满足双持附赠条件：按原主动作耗尽提示报错
+            self.require_turn_slot_available("action", "attack_target")
+            return "action", False
+
+        if req == "bonus_action":
+            self.require_turn_slot_available("bonus_action", "attack_target")
+            return "bonus_action", False
+
+        self.require_turn_slot_available("action", "attack_target")
+        return "action", False
+
+    def _complete_one_main_action(self, encounter: EncounterState, action_kind: str, action_name: str) -> None:
+        if action_kind == "base":
+            encounter.turn_base_action_used = True
+        elif action_kind == "action_surge":
+            encounter.turn_action_surge_actions = max(0, int(encounter.turn_action_surge_actions or 0) - 1)
+        elif action_kind == "haste":
+            encounter.turn_haste_actions = max(0, int(encounter.turn_haste_actions or 0) - 1)
+        encounter.turn_actions_used = int(encounter.turn_actions_used or 0) + 1
+        encounter.turn_active_action_kind = ""
+        encounter.turn_action_tool = action_name
+        self._sync_haste_action_grant(encounter)
+        more_actions_left = bool(
+            not encounter.turn_base_action_used
+            or int(encounter.turn_action_surge_actions or 0) > 0
+            or int(encounter.turn_haste_actions or 0) > 0
+        )
+        if more_actions_left:
+            encounter.turn_action_used = False
+            encounter.turn_attacks_used = 0
+            encounter.turn_attacks_max = 0
+        else:
+            encounter.turn_action_used = True
+
+    def mark_current_turn_slot_used(
+        self,
+        action_cost: str,
+        action_name: str,
+        *,
+        is_light_weapon: bool = False,
+    ) -> Dict[str, Any]:
         encounter = self.state.encounter
         if not encounter or not encounter.active:
             return {}
@@ -971,40 +1324,41 @@ class GameLogic:
         normalized_cost = self._normalize_turn_action_cost(action_cost)
         self.require_turn_slot_available(normalized_cost, action_name)
         turn_key = self._turn_action_key(encounter)
-        if normalized_cost == "action" and action_name == "attack_target":
-            max_atks = (
-                int(encounter.turn_attacks_max)
-                if encounter.turn_action_key == turn_key and int(encounter.turn_attacks_max or 0) > 0
-                else self.max_attacks_per_action(current)
-            )
-            max_atks = max(1, max_atks)
-            used_atks = (int(encounter.turn_attacks_used or 0) if encounter.turn_action_key == turn_key else 0) + 1
+        if normalized_cost == "action":
+            action_kind = self._select_available_main_action_kind(encounter, action_name)
             encounter.turn_action_key = turn_key
-            encounter.turn_action_tool = "attack_target"
-            encounter.turn_attacks_max = max_atks
-            encounter.turn_attacks_used = used_atks
-            encounter.turn_action_used = bool(used_atks >= max_atks)
-            return {
-                "encounter": {
-                    "turn_action_key": encounter.turn_action_key,
-                    "turn_action_used": encounter.turn_action_used,
-                    "turn_action_tool": encounter.turn_action_tool,
-                    "turn_attacks_used": encounter.turn_attacks_used,
-                    "turn_attacks_max": encounter.turn_attacks_max,
-                }
-            }
+            if action_name == "attack_target":
+                encounter.turn_active_action_kind = action_kind
+                if action_kind == "haste":
+                    max_atks = 1
+                else:
+                    max_atks = (
+                        int(encounter.turn_attacks_max)
+                        if encounter.turn_action_key == turn_key and int(encounter.turn_attacks_max or 0) > 0
+                        else self.max_attacks_per_action(current)
+                    )
+                max_atks = max(1, max_atks)
+                used_atks = (int(encounter.turn_attacks_used or 0) if encounter.turn_action_key == turn_key else 0) + 1
+                encounter.turn_action_tool = "attack_target"
+                encounter.turn_attacks_max = max_atks
+                encounter.turn_attacks_used = used_atks
+                if is_light_weapon:
+                    encounter.turn_light_attack_used = True
+                if used_atks >= max_atks:
+                    self._complete_one_main_action(encounter, action_kind, "attack_target")
+                else:
+                    encounter.turn_action_used = False
+                return {"encounter": self._encounter_action_state_patch(encounter)}
+
+            self._complete_one_main_action(encounter, action_kind, action_name)
+            return {"encounter": self._encounter_action_state_patch(encounter)}
 
         key_field, used_field, tool_field = self._turn_slot_fields(normalized_cost)
         setattr(encounter, key_field, turn_key)
         setattr(encounter, used_field, True)
         setattr(encounter, tool_field, action_name)
-        return {
-            "encounter": {
-                key_field: getattr(encounter, key_field),
-                used_field: getattr(encounter, used_field),
-                tool_field: getattr(encounter, tool_field),
-            }
-        }
+        self._sync_haste_action_grant(encounter)
+        return {"encounter": self._encounter_action_state_patch(encounter)}
 
     def mark_current_action_used(self, action_name: str) -> Dict[str, Any]:
         return self.mark_current_turn_slot_used("action", action_name)
@@ -1698,6 +2052,40 @@ class GameLogic:
             }
 
         existing = next((entry for entry in owner.inventory if entry.name == normalized_name), None)
+        if (
+            existing is None
+            and not notes
+            and not effect_description
+            and not spell_name
+            and attack_bonus is None
+            and not damage_expression
+            and not healing_expression
+        ):
+            catalog_hit = lookup_item_rules(rules_name.strip() if rules_name else normalized_name) or {}
+            canonical_en = str(catalog_hit.get("name") or "").strip()
+            if canonical_en:
+                standard_aliases = {
+                    canonical_en.casefold(),
+                    str(self._library.localize_game_terms(canonical_en) or "").strip().casefold(),
+                }
+                standard_aliases.discard("")
+                if normalized_name.casefold() in standard_aliases:
+                    existing = next(
+                        (
+                            entry
+                            for entry in owner.inventory
+                            if int(entry.quantity or 0) > 0
+                            and not entry.notes
+                            and not entry.effect_description
+                            and not entry.spell_name
+                            and (
+                                str(entry.name or "").strip().casefold() in standard_aliases
+                                or str(entry.rules_name or "").strip().casefold() == canonical_en.casefold()
+                                and str(entry.name or "").strip().casefold() in standard_aliases
+                            )
+                        ),
+                        None,
+                    )
         previous = existing
         if existing:
             existing = existing.model_copy(deep=True)
@@ -1960,6 +2348,15 @@ class GameLogic:
         patch: Dict[str, Any] = {}
         resource_payload: Dict[str, Any] = {}
 
+        if feature_definition.get("name") == "Action Surge" and self.state.encounter and self.state.encounter.active:
+            self.require_current_actor(actor_ref)
+            enc = self.state.encounter
+            t_key = self._turn_action_key(enc)
+            if enc.turn_action_key and enc.turn_action_key != t_key:
+                self._reset_turn_action_state(enc)
+            if enc.turn_action_surge_used and enc.turn_action_key == t_key:
+                raise ValueError("动作如潮每回合至多只能使用一次。")
+
         if normalized_action_cost != "free":
             self.require_actor_slot_available(actor_ref, normalized_action_cost, "use_feature")
 
@@ -2010,6 +2407,21 @@ class GameLogic:
                 self.mark_actor_slot_used(actor_ref, normalized_action_cost, "use_feature"),
             )
 
+        if feature_definition.get("name") == "Action Surge" and self.state.encounter and self.state.encounter.active:
+            enc = self.state.encounter
+            t_key = self._turn_action_key(enc)
+            enc.turn_action_key = t_key
+            enc.turn_action_surge_used = True
+            enc.turn_action_surge_actions = int(enc.turn_action_surge_actions or 0) + 1
+            enc.turn_actions_max = max(1, int(enc.turn_actions_max or 1)) + 1
+            if enc.turn_action_used:
+                enc.turn_action_used = False
+                enc.turn_action_tool = ""
+                enc.turn_attacks_used = 0
+                enc.turn_attacks_max = 0
+                enc.turn_active_action_kind = ""
+            patch = self._merge_patches(patch, {"encounter": self._encounter_action_state_patch(enc)})
+
         if granted:
             from d20_bonuses import expire
             expire(self.state)
@@ -2030,260 +2442,6 @@ class GameLogic:
             "feature_definition": feature_definition,
             "patch": self._route_actor_patch(patch),
         }
-
-    def record_evidence(
-        self,
-        title: str,
-        summary: str,
-        holder_ref: str = "",
-        source_ref: str = "",
-        location: str = "",
-        tags: Optional[List[str]] = None,
-        add_to_inventory: bool = True,
-    ) -> Dict[str, Any]:
-        normalized_title = title.strip()
-        normalized_summary = summary.strip()
-        resolved_source = self.resolve_display_label(source_ref)
-        resolved_location = self.resolve_display_label(location)
-        record = EvidenceRecord(
-            title=normalized_title,
-            summary=normalized_summary,
-            source_ref=resolved_source,
-            location=resolved_location,
-            tags=list(tags or []),
-        )
-
-        patch: Dict[str, Any] = {}
-        character = None
-        if holder_ref:
-            character = self.get_character(holder_ref)
-            if not character:
-                raise ValueError(f"Character not found for evidence holder: {holder_ref}")
-            record.holder_character_id = character.character_id
-            if add_to_inventory:
-                inventory_result = self.add_inventory_item(
-                    character_ref=character.character_id,
-                    item_name=record.title,
-                    quantity=1,
-                    item_type="evidence",
-                    notes=record.summary,
-                    source=record.source_ref or record.location,
-                    tags=record.tags,
-                )
-                if inventory_result:
-                    patch = self._merge_patches(patch, inventory_result["patch"])
-
-        self.state.evidence_records = [
-            existing for existing in self.state.evidence_records if existing.evidence_id != record.evidence_id
-        ]
-        self.state.evidence_records.append(record)
-        self.state.evidence_records.sort(key=lambda item: item.evidence_id)
-        patch = self._merge_patches(
-            patch,
-            {"evidence_records": [item.model_dump(mode="json") for item in self.state.evidence_records]},
-        )
-        return {"evidence": record, "character": character, "patch": self._route_actor_patch(patch)}
-
-    def record_search_outcome(
-        self,
-        searcher_ref: str,
-        target_ref: str,
-        summary: str,
-        location: str = "",
-        recovered_items: Optional[List[str]] = None,
-        recovered_evidence_ids: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
-        searcher = self.get_character(searcher_ref)
-        if not searcher:
-            raise ValueError(f"Character not found for search: {searcher_ref}")
-
-        resolved_target = self.resolve_display_label(target_ref)
-        resolved_location = self.resolve_display_label(location)
-        record = SearchRecord(
-            searcher_character_id=searcher.character_id,
-            target_ref=resolved_target,
-            location=resolved_location,
-            summary=summary.strip(),
-            recovered_items=list(recovered_items or []),
-            recovered_evidence_ids=[
-                self._resolve_evidence_ref(
-                    evidence_ref,
-                    holder_character_id=searcher.character_id,
-                    location=resolved_location,
-                )
-                for evidence_ref in (recovered_evidence_ids or [])
-            ],
-        )
-        self.state.search_records.append(record)
-        self.state.search_records = self.state.search_records[-50:]
-        self.append_adventure_log(
-            f"{searcher.name} 搜查了 {record.target_ref or record.location or '现场'}：{record.summary}"
-        )
-        patch = {
-            "search_records": [item.model_dump(mode="json") for item in self.state.search_records],
-            "adventure_log": list(self.state.adventure_log),
-        }
-        return {"search_record": record, "character": searcher, "patch": self._route_actor_patch(patch)}
-
-    def add_major_experience(self, character_ref: str, entry: str) -> Optional[Dict[str, Any]]:
-        character = self.get_character(character_ref)
-        if not character:
-            return None
-
-        text = entry.strip()
-        if not text:
-            return None
-
-        is_new = text not in character.major_experiences
-        if is_new:
-            character.major_experiences.append(text)
-            character.major_experiences = character.major_experiences[-20:]
-            from chronicle import append_chronicle_entry
-            append_chronicle_entry(self.state, "milestone", f"人物里程碑 · {character.name}", text)
-
-        patch = {
-            "characters": {
-                character.character_id: {
-                    "major_experiences": list(character.major_experiences)
-                }
-            },
-            "campaign": {
-                "chronicle_entries": list(self.state.campaign.chronicle_entries),
-            },
-        }
-        return {"character": character, "entry": text, "patch": self._route_actor_patch(patch)}
-
-    @staticmethod
-    def _clean_chapter_title(raw_title: str, adventure_title: str = "") -> str:
-        text = " ".join(str(raw_title or "").split()).strip()
-        if not text:
-            return text
-        text = re.sub(
-            r"^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节幕篇]|Chapter\s*\d+)\s*[:：·\-—]?\s*",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        ).strip()
-        adv_clean = " ".join(str(adventure_title or "").split()).strip()
-        if adv_clean and text.startswith(adv_clean):
-            rest = re.sub(r"^[\s:：·\-—]+", "", text[len(adv_clean) :]).strip()
-            if rest:
-                text = rest
-        text = re.sub(
-            r"^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节幕篇]|Chapter\s*\d+)\s*[:：·\-—]?\s*",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        ).strip()
-        return text or " ".join(str(raw_title or "").split()).strip()
-
-    def _lookup_module_chapter_title(self, chapter_number: int) -> str:
-        adv_id = str(self.state.campaign.selected_adventure_id or "").strip()
-        if not adv_id or chapter_number <= 0:
-            return ""
-        try:
-            from adventure_service import load_adventure_modules
-            mod = load_adventure_modules().get(adv_id) or {}
-            titles = mod.get("chapter_titles")
-            if isinstance(titles, dict):
-                return str(titles.get(str(chapter_number)) or titles.get(chapter_number) or "").strip()
-        except Exception:
-            return ""
-        return ""
-
-    def record_chapter_progress(
-        self,
-        title: str,
-        summary: str,
-        chapter_number: int = 0,
-        completed: bool = True,
-        next_chapter_title: str = "",
-        next_chapter_summary: str = "",
-    ) -> Dict[str, Any]:
-        resolved_number = int(chapter_number) if int(chapter_number or 0) > 0 else len(self.state.campaign.completed_chapters) + 1
-        selected_adv = self.state.campaign.selected_adventure()
-        adv_title = selected_adv.title if selected_adv else ""
-        cleaned_title = self._clean_chapter_title(title, adv_title)
-        cleaned_summary = str(summary or "").strip()
-        record = ChapterRecord(
-            chapter_number=resolved_number,
-            title=cleaned_title,
-            summary=cleaned_summary,
-            status="completed" if completed else "in_progress",
-        )
-
-        if completed:
-            remaining = [
-                existing
-                for existing in self.state.campaign.completed_chapters
-                if existing.chapter_number != record.chapter_number
-            ]
-            remaining.append(record)
-            remaining.sort(key=lambda item: item.chapter_number)
-            self.state.campaign.completed_chapters = remaining
-            log_entry = f"完成第 {record.chapter_number} 章《{record.title}》：{record.summary}"
-            self.append_adventure_log(log_entry)
-            from chronicle import append_chronicle_entry
-            append_chronicle_entry(self.state, "chapter", f"完结第 {record.chapter_number} 章：{record.title}", record.summary)
-            for character in self.state.characters.values():
-                experience_entry = f"完成第 {record.chapter_number} 章《{record.title}》：{record.summary}"
-                if experience_entry not in character.major_experiences:
-                    character.major_experiences.append(experience_entry)
-                    character.major_experiences = character.major_experiences[-20:]
-
-            # 完结本章后自动推进当前章节槽位至下一章，避免编年史顶部继续停留在已完结旧章
-            next_num = record.chapter_number + 1
-            resolved_next_title = (
-                self._clean_chapter_title(next_chapter_title, adv_title)
-                if str(next_chapter_title or "").strip()
-                else self._lookup_module_chapter_title(next_num)
-            )
-            resolved_next_summary = str(next_chapter_summary or "").strip()
-            self.state.campaign.current_chapter_number = next_num
-            self.state.campaign.current_chapter_title = resolved_next_title or "新篇章待揭幕"
-            self.state.campaign.current_chapter_summary = (
-                resolved_next_summary
-                or f"已完成第 {record.chapter_number} 章《{record.title}》，冒险正式迈入第 {next_num} 章。"
-            )
-            if resolved_next_title:
-                append_chronicle_entry(
-                    self.state,
-                    "chapter",
-                    f"推进第 {next_num} 章：{resolved_next_title}",
-                    self.state.campaign.current_chapter_summary,
-                )
-        else:
-            self.state.campaign.current_chapter_number = record.chapter_number
-            self.state.campaign.current_chapter_title = record.title
-            self.state.campaign.current_chapter_summary = record.summary
-            from chronicle import append_chronicle_entry
-            in_prog_title = f"推进第 {record.chapter_number} 章：{record.title}"
-            last_entry = self.state.campaign.chronicle_entries[-1] if self.state.campaign.chronicle_entries else None
-            if last_entry and last_entry.get("kind") == "chapter" and last_entry.get("title") == in_prog_title:
-                last_entry["summary"] = record.summary[:320]
-            else:
-                append_chronicle_entry(self.state, "chapter", in_prog_title, record.summary)
-
-        patch = {
-            "campaign": {
-                "current_chapter_number": self.state.campaign.current_chapter_number,
-                "current_chapter_title": self.state.campaign.current_chapter_title,
-                "current_chapter_summary": self.state.campaign.current_chapter_summary,
-                "completed_chapters": [
-                    chapter.model_dump(mode="json") for chapter in self.state.campaign.completed_chapters
-                ],
-                "chronicle_entries": list(self.state.campaign.chronicle_entries),
-            },
-            "adventure_log": list(self.state.adventure_log),
-        }
-        if completed:
-            patch["characters"] = {
-                character.character_id: {
-                    "major_experiences": list(character.major_experiences)
-                }
-                for character in self.state.characters.values()
-            }
-        return {"chapter": record, "patch": self._route_actor_patch(patch)}
 
     @staticmethod
     def _lookup_enemy_custom_gear(
@@ -2553,6 +2711,91 @@ class GameLogic:
         modifier = match.group(3) or ""
         return f"{dice_count}d{sides}{modifier}"
 
+    _DAMAGE_TYPE_CANONICAL_MAP = {
+        "acid": "acid", "强酸": "acid", "酸": "acid",
+        "bludgeoning": "bludgeoning", "钝击": "bludgeoning",
+        "cold": "cold", "寒冷": "cold",
+        "fire": "fire", "火焰": "fire",
+        "force": "force", "力场": "force",
+        "lightning": "lightning", "闪电": "lightning",
+        "necrotic": "necrotic", "暗蚀": "necrotic", "黯蚀": "necrotic", "坏死": "necrotic",
+        "piercing": "piercing", "穿刺": "piercing",
+        "poison": "poison", "毒素": "poison", "毒性": "poison",
+        "psychic": "psychic", "心灵": "psychic", "精神": "psychic",
+        "radiant": "radiant", "光耀": "radiant",
+        "slashing": "slashing", "挥砍": "slashing",
+        "thunder": "thunder", "雷鸣": "thunder",
+    }
+
+    @classmethod
+    def _normalize_damage_types_from_entries(cls, entries: List[str]) -> set[str]:
+        from taxonomy import DAMAGE_TYPE_ZH, normalize_damage_type
+
+        out: set[str] = set()
+        for raw in entries or []:
+            text = str(raw or "").strip().lower()
+            if not text:
+                continue
+            direct = cls._DAMAGE_TYPE_CANONICAL_MAP.get(text) or normalize_damage_type(text)
+            if direct in DAMAGE_TYPE_ZH:
+                out.add(direct)
+                continue
+            for token in re.split(r"[,，、;/\s]+", text):
+                mapped = cls._DAMAGE_TYPE_CANONICAL_MAP.get(token.strip()) or normalize_damage_type(token.strip())
+                if mapped in DAMAGE_TYPE_ZH:
+                    out.add(mapped)
+        return out
+
+    def _apply_target_damage_modifiers(self, target: Any, raw_damage: int, damage_type: str) -> Tuple[int, str]:
+        from taxonomy import DAMAGE_TYPE_ZH, normalize_damage_type
+
+        if isinstance(target, str):
+            target = self.get_combatant(target) or self.get_character(target)
+        raw_dt = str(damage_type or "").strip().lower()
+        clean_type = self._DAMAGE_TYPE_CANONICAL_MAP.get(raw_dt) or normalize_damage_type(raw_dt)
+        if clean_type not in DAMAGE_TYPE_ZH:
+            clean_type = ""
+        if not clean_type or raw_damage <= 0 or target is None:
+            return raw_damage, ""
+
+        immunities: set[str] = set()
+        resistances: set[str] = set()
+        vulnerabilities: set[str] = set()
+
+        char_obj = target if hasattr(target, "character_id") else (
+            self.state.characters.get(target.linked_character_id)
+            if getattr(target, "linked_character_id", None)
+            else None
+        )
+        if char_obj is not None:
+            resistances.update(self._normalize_damage_types_from_entries(getattr(char_obj, "damage_resistances", []) or []))
+            for eff in getattr(char_obj, "status_effects", []) or []:
+                if str(eff).strip().casefold() in {"rage", "狂暴"} and clean_type in {"bludgeoning", "piercing", "slashing"}:
+                    resistances.add(clean_type)
+        else:
+            mid = str(getattr(target, "monster_template_id", "") or "").strip()
+            if mid:
+                tmpl = self.state.monster_templates.get(mid)
+                if tmpl is None:
+                    from storage import MonsterStorage
+                    tmpl = MonsterStorage().load_monster(mid)
+                if tmpl is not None:
+                    immunities.update(self._normalize_damage_types_from_entries(tmpl.damage_immunities))
+                    resistances.update(self._normalize_damage_types_from_entries(tmpl.damage_resistances))
+                    vulnerabilities.update(self._normalize_damage_types_from_entries(tmpl.damage_vulnerabilities))
+
+        if clean_type in immunities:
+            return 0, "伤害免疫"
+        adjusted = int(raw_damage)
+        notes: List[str] = []
+        if clean_type in resistances:
+            adjusted = adjusted // 2
+            notes.append("抗性减半")
+        if clean_type in vulnerabilities:
+            adjusted = adjusted * 2
+            notes.append("易伤翻倍")
+        return max(0, adjusted), "·".join(notes)
+
     def resolve_attack(self, attacker_ref: str, target_ref: str, attack_bonus: int,
                        damage_expression: str, damage_type: str = "", resolution_mode: str = "normal",
                        roll_mode: str = "normal", attacker_sees_invisible: bool = False,
@@ -2649,6 +2892,7 @@ class GameLogic:
         damage_total = 0
         damage_detail = ""
         damage_roll = damage_expression
+        damage_modifier_note = ""
         patch: Dict[str, Any] = hiding_patch
         concentration_check: Optional[Dict[str, Any]] = None
         if hit and damage_expression:
@@ -2657,6 +2901,7 @@ class GameLogic:
             with dice_context(kind="damage", actor=self.get_actor_name(attacker_ref), target=target.name, label="攻击伤害", dc=None, critical=critical):
                 damage_total, damage_detail = DiceRoller.roll(damage_roll)
             damage_total = max(0, damage_total)
+            damage_total, damage_modifier_note = self._apply_target_damage_modifiers(target, damage_total, damage_type)
             # 先确定致死/非致死的最终败北状态，再触发持续法术的受伤事件。
             hp_result = self._update_target_hp_base(target_ref, -damage_total, critical=critical)
             if hp_result:
@@ -2695,6 +2940,7 @@ class GameLogic:
             "damage_total": damage_total,
             "damage_detail": damage_detail,
             "damage_type": damage_type,
+            "damage_modifier_note": damage_modifier_note,
             "resolution_mode": resolution_mode,
             "roll_mode": effective_mode,
             "target_hp_current": target.hp_current,
@@ -3138,365 +3384,10 @@ class GameLogic:
         encounter.active = False
         encounter.current_combatant_id = None
         encounter.turn_order_started = False
+        from scene_actors import archive_inactive_encounter
+
+        archive_inactive_encounter(self.state)
         self.state.scene = "exploration"
         self.state.campaign.phase = "exploration"
         return encounter
 
-    def get_recent_history(self, limit: int = 12, *, anchored: bool = False) -> str:
-        if anchored:
-            from context_compact import render_anchored_recent_history
-
-            rendered, _ = render_anchored_recent_history(self.state)
-            return rendered
-
-        raw_visible = [msg for msg in self.state.chat_history if msg.kind != "tool_result"]
-        visible_history = raw_visible[-limit:]
-        if not visible_history:
-            return "No previous visible conversation."
-
-        lines = []
-        for message in visible_history:
-            role = message.role.upper()
-            lines.append(f"{role}: {message.content}")
-        return "\n".join(lines)
-
-    def get_live_tactical_delta(self) -> str:
-        """为回合内工具步生成紧凑的尾部实时战术快照，避免重写首部 SystemMessage 破坏 KV Cache。"""
-        from chronicle import format_campaign_time
-
-        parts = [f"场景={self.state.scene} | 时间={format_campaign_time(self.state.rules_time_seconds)}"]
-        for char in self.state.characters.values():
-            conds = ", ".join(self._library.localize_game_terms(s) for s in char.status_effects) if char.status_effects else "正常"
-            if char.hiding:
-                conds += f", 躲藏(DC {char.hiding.stealth_total})"
-            if char.concentration_spell:
-                conds += f", 专注:{char.concentration_spell}"
-            slots = ",".join(
-                f"{lvl}环:{max(0, s.total - s.used)}/{s.total}"
-                for lvl, s in sorted(char.spells.slots.items(), key=lambda x: int(x[0]))
-                if s.total > 0
-            )
-            slot_str = f" | 法术位[{slots}]" if slots else ""
-            parts.append(f"- {char.name}: HP {char.hp_current}/{char.hp_max}, AC {char.ac}, 状态[{conds}]{slot_str}")
-        for comp in self.state.scene_actors.values():
-            if not comp.is_companion:
-                continue
-            comp_conds = ", ".join(self._library.localize_game_terms(s) for s in comp.status_effects) if comp.status_effects else "正常"
-            parts.append(f"- 同行盟友 {comp.name}[{comp.combatant_id}]: HP {comp.hp_current}/{comp.hp_max}, AC {comp.ac}, 状态[{comp_conds}]")
-        if self.state.encounter and self.state.encounter.active:
-            enc = self.state.encounter
-            cur = enc.get_current_combatant()
-            cur_label = f"{cur.name}({cur.side})" if cur else "未定"
-            max_atks = self.max_attacks_per_action(cur) if cur else 1
-            atk_progress = (
-                f" | 本回合攻击次数={enc.turn_attacks_used}/{max(max_atks, int(enc.turn_attacks_max or 1))}"
-                if (max_atks > 1 or int(enc.turn_attacks_used or 0) > 0)
-                else ""
-            )
-            parts.append(
-                f"- 战斗第 {enc.round_number} 轮 | 当前行动者={cur_label} | 本回合主动作已用={enc.turn_action_used}{atk_progress}"
-            )
-            for cid in enc.initiative_order:
-                c = enc.combatants.get(cid)
-                if c and not c.linked_character_id:
-                    c_cond = ",".join(c.status_effects) if c.status_effects else "正常"
-                    parts.append(
-                        f"  · {c.name}[{c.combatant_id}]({c.side}): HP {c.hp_current}/{c.hp_max}, AC {c.ac}, 先攻 {c.initiative}, {c.defeat_state}, {c_cond}"
-                    )
-        return "\n".join(parts)
-
-    def _format_character_inventory_summary(self, character: Character) -> str:
-        from rules_catalog import RuleCatalog
-
-        catalog = RuleCatalog()
-        parts: List[str] = []
-        for raw_item in character.inventory:
-            qty = int(raw_item.quantity or 0)
-            if qty <= 0:
-                continue
-            item = catalog.enrich_inventory_item(character, raw_item)
-            label = self._library.localize_game_terms(item.name)
-            qty_suffix = f"×{qty}" if (qty > 1 or item.type == "currency") else ""
-            meta: List[str] = []
-            if item.is_equipped:
-                meta.append("已装备")
-            if item.damage_expression:
-                dmg_type = self._library.localize_game_terms(item.damage_type) if item.damage_type else ""
-                meta.append(f"{item.damage_expression}{dmg_type}")
-            elif item.healing_expression:
-                meta.append(f"治疗{item.healing_expression}")
-            elif item.type == "scroll" and item.spell_name:
-                lvl = f"{item.spell_level}环:" if item.spell_level is not None else ""
-                meta.append(f"{lvl}{item.spell_name}")
-            meta_suffix = f"({'/'.join(meta)})" if meta else ""
-            parts.append(f"{label}{qty_suffix}{meta_suffix}")
-        return ", ".join(parts) if parts else "无"
-
-    def get_state_summary(self) -> str:
-        # The DM prompt gets a compact but stateful snapshot instead of raw JSON.
-        from chronicle import format_campaign_time
-        active = self.state.get_active_char()
-        controller_entries = [
-            f"{c.name}: {'player' if self.state.is_player_controlled(c.character_id) else 'DM'}"
-            for c in self.state.characters.values()
-        ]
-        for comp in self.state.scene_actors.values():
-            if comp.is_companion:
-                controller_entries.append(
-                    f"{comp.name}(同行盟友): {'player' if self.state.is_player_controlled(comp.combatant_id) else 'DM'}"
-                )
-        lines = [
-            f"Scene: {self.state.scene}",
-            f"Campaign Time: {format_campaign_time(self.state.rules_time_seconds)}",
-            f"Turn: {self.state.turn_number}",
-            f"Title: {self.state.title or self.state.game_id or 'Untitled Adventure'}",
-            "Party combat controllers: " + ", ".join(controller_entries),
-        ]
-
-        for bonus in self.state.granted_dice:
-            if bonus.expires_at_seconds > self.state.rules_time_seconds:
-                lines.append(f"Granted die: {self.get_actor_name(bonus.target_id)} holds {bonus.expression} Bardic Inspiration from {self.get_actor_name(bonus.source_id)}; expires in {bonus.expires_at_seconds-self.state.rules_time_seconds}s. Failed D20 tests handle consumption automatically or pause for the player's decision.")
-        selected_adventure = self.state.campaign.selected_adventure()
-        if selected_adventure:
-            lines.append(f"Selected Adventure: {selected_adventure.title}")
-            if selected_adventure.summary and self.state.turn_number == 0:
-                lines.append(f"Adventure Summary: {selected_adventure.summary}")
-            if selected_adventure.opening_scene and self.state.turn_number == 0:
-                lines.append(f"Opening Scene Cue: {selected_adventure.opening_scene}")
-        if self.state.campaign.current_chapter_title:
-            lines.append(
-                f"Current Chapter: {self.state.campaign.current_chapter_number or '?'} - "
-                f"{self.state.campaign.current_chapter_title}"
-            )
-            if self.state.campaign.current_chapter_summary:
-                lines.append(f"Chapter Summary: {self.state.campaign.current_chapter_summary}")
-        if self.state.campaign.completed_chapters:
-            lines.append(f"Completed Chapters: {len(self.state.campaign.completed_chapters)}")
-
-        if active:
-            from species_rules import compute_species_profile
-
-            active_sp = compute_species_profile(active, library=self._library)
-            active_sp_label = (
-                f"{active_sp['species_display']}（{active_sp['subspecies_display']}）"
-                if active_sp["subspecies_display"]
-                else active_sp["species_display"]
-            )
-            active_class = self._library.localize_game_terms(active.class_name)
-            active_gender = f"{active.gender} · " if active.gender else ""
-            lines.append(f"Active Character: {active.name} ({active_gender}{active_sp_label} · {active_class} Lv.{active.level})")
-
-        if self.state.monster_templates:
-            from actor_gear import format_template_gear_brief
-
-            lines.append("Game-scoped monster templates:")
-            for monster in list(self.state.monster_templates.values())[:8]:
-                gear_brief = format_template_gear_brief(monster)
-                gear_part = f" | 默认装备(可微调): {gear_brief}" if gear_brief else ""
-                lines.append(
-                    (
-                        f"- {monster.name} [{monster.monster_id}] | "
-                        f"{monster.creature_type} | CR {monster.challenge_rating} | "
-                        f"HP {monster.hp_max} | AC {monster.ac}{gear_part}"
-                    )
-                )
-
-        if not self.state.characters:
-            lines.append("Party: none")
-        else:
-            lines.append("Party:")
-            for character in self.state.characters.values():
-                statuses = (
-                    ", ".join(self._library.localize_game_terms(status) for status in character.status_effects)
-                    if character.status_effects
-                    else "正常"
-                )
-                class_name = self._library.localize_game_terms(character.class_name)
-                if character.hiding:
-                    statuses += f", 躲藏（发现DC {character.hiding.stealth_total}，{character.hiding.cover}）"
-                prepared_spell_names = self._library.normalize_spell_names(character.spells.prepared[:8])
-                prepared_spells = ", ".join(prepared_spell_names) if prepared_spell_names else "无"
-                hit_dice_rem = character.level if character.hit_dice_remaining is None else character.hit_dice_remaining
-                extra_bits = [f"Hit Dice {hit_dice_rem}/{character.level}d{character.hit_die_size}"]
-                if character.exhaustion_level > 0:
-                    extra_bits.append(f"Exhaustion Lv.{character.exhaustion_level} (-{2 * character.exhaustion_level} D20)")
-                if character.inspiration:
-                    extra_bits.append("Heroic Inspiration: Available")
-                if int(character.pending_level_ups or 0) > 0:
-                    extra_bits.append(f"Pending Level-Ups: {character.pending_level_ups}")
-                from species_rules import character_all_feat_names, compute_species_profile
-
-                sp_prof = compute_species_profile(character, library=self._library)
-                sp_label = (
-                    f"{sp_prof['species_display']}（{sp_prof['subspecies_display']}）"
-                    if sp_prof["subspecies_display"]
-                    else sp_prof["species_display"]
-                )
-                if sp_prof["darkvision_feet"] > 0:
-                    extra_bits.append(f"黑暗视觉 {sp_prof['darkvision_feet']}尺")
-                if sp_prof["damage_resistances_display"]:
-                    extra_bits.append(f"抗性: {'、'.join(sp_prof['damage_resistances_display'])}")
-                all_feats = character_all_feat_names(character)
-                if all_feats:
-                    extra_bits.append(
-                        "Feats: " + ", ".join(self._library.localize_game_terms(f) for f in all_feats)
-                    )
-                if character.defeat_state == "unconscious" and character.hp_current <= 0:
-                    if character.is_stable:
-                        extra_bits.append("Death Saves: Stable")
-                    else:
-                        extra_bits.append(f"Death Saves: {character.death_save_successes}/3 succ, {character.death_save_failures}/3 fail")
-                gender_part = f"性别 {character.gender} | " if character.gender else ""
-                lines.append(
-                    (
-                        f"- {character.name} [{character.character_id}] | "
-                        f"{gender_part}种族 {sp_label} | {class_name} Lv.{character.level} | "
-                        f"HP {character.hp_current}/{character.hp_max} | AC {character.ac} | Speed {character.speed}ft | "
-                        f"Init Bonus {character.initiative_bonus:+d} | "
-                        f"{' | '.join(extra_bits)} | "
-                        f"Defeat State: {character.defeat_state} | "
-                        f"Status: {statuses} | Concentration: {self._library.normalize_spell_name(character.concentration_spell) if character.concentration_spell else 'none'} | Prepared Spells: {prepared_spells}"
-                    )
-                )
-                trait_labels = [
-                    str(t.get("name_display") or t.get("name") or "")
-                    for t in sp_prof["species_traits"]
-                    if not t.get("pending_choice")
-                ]
-                if trait_labels:
-                    lines.append(f"  Species Traits ({character.name}): {' | '.join(trait_labels)}")
-                persona_bits = [
-                    label_val
-                    for label_val in (
-                        f"外貌: {character.appearance}" if character.appearance else "",
-                        f"性格/口癖: {character.personality}" if character.personality else "",
-                        f"背景/执念: {character.backstory}" if character.backstory else "",
-                    )
-                    if label_val
-                ]
-                if persona_bits:
-                    lines.append(f"  Persona ({character.name}): {' | '.join(persona_bits)}")
-                lines.append(f"  Inventory ({character.name}): {self._format_character_inventory_summary(character)}")
-
-        for character in self.state.characters.values():
-            if character.class_features:
-                lines.append(f"{character.name} subclass: {character.subclass_name or 'none'}; class features: "
-                             + "; ".join(f"Lv.{feature['level']} {feature['name']}" for feature in character.class_features))
-
-        active_companions = [v for v in self.state.scene_actors.values() if v.is_companion]
-        non_companion_actors = [v for v in self.state.scene_actors.values() if not v.is_companion]
-        if active_companions:
-            lines.append("Active Companions (temporary allies travelling with party; automatically join combat as side='ally'):")
-            for comp in active_companions:
-                ctrl = "player" if self.state.is_player_controlled(comp.combatant_id) else "DM"
-                role_part = f" | role: {comp.companion_role}" if comp.companion_role else ""
-                tmpl_part = f" | template: {comp.monster_template_id}" if comp.monster_template_id else ""
-                inv_summary = self._format_character_inventory_summary(comp)
-                lines.append(
-                    f"- {comp.name} [{comp.combatant_id}] | controller={ctrl} | {comp.creature_type}{tmpl_part}{role_part} | "
-                    f"HP {comp.hp_current}/{comp.hp_max} | AC {comp.ac} | Init {comp.initiative_bonus:+d} | "
-                    f"saves {comp.saving_throws} | conditions {comp.status_effects} | Inventory: {inv_summary}"
-                )
-        if non_companion_actors:
-            lines.append("Established scene actors (not automatically in combat; inventory hidden from player UI):")
-            for value in non_companion_actors:
-                inv_summary = self._format_character_inventory_summary(value)
-                lines.append(
-                    f"- {value.name} [{value.combatant_id}] | {value.creature_type} | HP {value.hp_current}/{value.hp_max} | "
-                    f"AC {value.ac} | saves {value.saving_throws} | conditions {value.status_effects} | Inventory: {inv_summary}"
-                )
-
-        if self.state.encounter and self.state.encounter.combatants:
-            encounter = self.state.encounter
-            lines.append(
-                f"Encounter: active={encounter.active} round={encounter.round_number} "
-                f"id={encounter.encounter_id} started={encounter.turn_order_started}"
-            )
-            current = encounter.get_current_combatant()
-            if current and encounter.active:
-                lines.append(f"Current Combatant: {current.name} ({current.side})")
-            elif encounter.active:
-                lines.append("Current Combatant: none yet (initiative not finalized)")
-            else:
-                lines.append("Previous encounter ended; retained references below are not an active turn order.")
-            for combatant_id in encounter.initiative_order or list(encounter.combatants.keys()):
-                combatant = encounter.combatants.get(combatant_id)
-                if not combatant:
-                    continue
-                statuses = ", ".join(combatant.status_effects) if combatant.status_effects else "Normal"
-                if combatant.hiding:
-                    statuses += f", Hide (detection DC {combatant.hiding.stealth_total})"
-                if combatant.surprised_at_start:
-                    statuses += ", surprised at combat start (initiative only; no skipped turn)"
-                initiative = combatant.initiative if combatant.initiative is not None else "?"
-                inv_part = (
-                    f" | Inventory: {self._format_character_inventory_summary(combatant)}"
-                    if not combatant.linked_character_id and combatant.inventory
-                    else ""
-                )
-                lines.append(
-                    (
-                        f"- Combatant {combatant.name} [{combatant.combatant_id}] | "
-                        f"{combatant.side} | HP {combatant.hp_current}/{combatant.hp_max} | "
-                        f"AC {combatant.ac} | Initiative {initiative} | "
-                        f"Defeat State: {combatant.defeat_state} | Status: {statuses}{inv_part}"
-                    )
-                )
-            if encounter.active:
-                seen_template_ids: set[str] = set()
-                monster_store = None
-                for combatant in encounter.combatants.values():
-                    if combatant.linked_character_id or combatant.defeat_state != "active" or combatant.hp_current <= 0:
-                        continue
-                    mid = str(combatant.monster_template_id or "").strip()
-                    if not mid or mid in seen_template_ids:
-                        continue
-                    seen_template_ids.add(mid)
-                    tmpl = self.state.monster_templates.get(mid)
-                    if tmpl is None:
-                        if monster_store is None:
-                            from storage import MonsterStorage
-                            monster_store = MonsterStorage()
-                        tmpl = monster_store.load_monster(mid)
-                    if tmpl is None:
-                        continue
-                    sec_parts: List[str] = []
-                    for label_cn, field_name in (("动作", "actions"), ("附赠", "bonus_actions"), ("特性", "traits")):
-                        entries = getattr(tmpl, field_name, None) or []
-                        if entries:
-                            brief = "; ".join(
-                                f"{e.name}({str(e.description).strip()[:90]})" if getattr(e, "description", "") else e.name
-                                for e in entries[:3]
-                            )
-                            sec_parts.append(f"{label_cn}[{brief}]")
-                    if sec_parts:
-                        lines.append(f"  Statblock [{tmpl.monster_id}] ({tmpl.name}): {' | '.join(sec_parts)}")
-
-        if self.state.active_spell_effects:
-            lines.append("Authoritative ongoing spell effects (repeat saves are automatic):")
-            for effect in self.state.active_spell_effects:
-                repeat = ', '.join(f'{event}={mode}' for event, mode in effect.repeat_saves.items()) or 'none'
-                initial_save = f'initial {effect.save_name} save already resolved (DC {effect.save_dc})' if effect.save_name else 'no initial saving throw required'
-                lines.append(f"- {effect.spell_name} [{effect.effect_id}]: {self.get_actor_name(effect.caster_id)} [{effect.caster_id}] -> {self.get_actor_name(effect.target_id)} [{effect.target_id}]; {', '.join(effect.conditions)}; concentration={'required' if effect.requires_concentration else 'not required'}; remaining {max(0, effect.expires_at_seconds-self.state.rules_time_seconds)}s; {initial_save}; repeat saves: {repeat}; end events: {effect.end_events}; game-time {self.state.rules_time_seconds}s.")
-        if self.state.adventure_log:
-            lines.append("Recent adventure log:")
-            for entry in self.state.adventure_log[-5:]:
-                lines.append(f"- {entry}")
-
-        if self.state.evidence_records:
-            lines.append("Recent evidence:")
-            for record in self.state.evidence_records[-5:]:
-                lines.append(
-                    f"- {record.title} [{record.evidence_id}] | holder={record.holder_character_id or 'none'} | "
-                    f"source={record.source_ref or record.location or 'unknown'}"
-                )
-
-        if self.state.search_records:
-            lines.append("Recent searches:")
-            for record in self.state.search_records[-5:]:
-                lines.append(
-                    f"- search {record.search_id} | searcher={record.searcher_character_id or 'none'} | "
-                    f"target={record.target_ref or 'unknown'} | items={', '.join(record.recovered_items) or 'none'}"
-                )
-
-        return "\n".join(lines)

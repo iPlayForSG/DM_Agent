@@ -208,6 +208,52 @@ class GenericSpellTests(unittest.TestCase):
         result = self.service.check_spell_sequence(self.state, self.hero, casts[:1])
         self.assertFalse(result.payload['valid'])
 
+    def test_declarative_save_damage_direct_healing_and_enemy_hp_fog_in_summaries(self):
+        hero = self.state.get_active_char()
+        hero.spells.cantrips = ['恶言相加', '亡者丧钟']
+        hero.spells.prepared = ['不谐低语', '治愈真言', '塔莎狂笑术']
+        hero.hp_max = 20
+        hero.hp_current = 10
+
+        # 1) 恶言相加豁免失败：包含伤害、骰式、下次攻击劣势，且对敌方不泄露精确 HP x/y
+        with patch('game_logic.random.randint', side_effect=[5, 5]):
+            vm_fail = self.service.cast_spell(self.state, self.hero, '恶言相加', target_ref=self.ids[0])
+        self.assertTrue(vm_fail.ok, vm_fail.error)
+        self.assertIn('伤害 5 心灵（1d6）', vm_fail.tool_result.summary)
+        self.assertIn('附加下次攻击劣势', vm_fail.tool_result.summary)
+        self.assertNotIn('HP ', vm_fail.tool_result.summary)
+
+        # 2) 恶言相加豁免成功：标出免受伤害
+        with patch('game_logic.random.randint', return_value=18):
+            vm_save = self.service.cast_spell(self.state, self.hero, '恶言相加', target_ref=self.ids[0])
+        self.assertTrue(vm_save.ok, vm_save.error)
+        self.assertIn('免受伤害', vm_save.tool_result.summary)
+
+        # 3) 亡者丧钟：对已受伤目标自动改投 1d12，5级角色升级为 2d12，致死时追加 目标死亡
+        self.state.get_active_char().level = 5
+        self.state.scene_actors[self.ids[0]].hp_current = 8
+        with patch('game_logic.random.randint', side_effect=[3, 6, 5]):
+            toll_kill = self.service.cast_spell(self.state, self.hero, '亡者丧钟', target_ref=self.ids[0])
+        self.assertTrue(toll_kill.ok, toll_kill.error)
+        self.assertIn('伤害 11 暗蚀（2d12）', toll_kill.tool_result.summary)
+        self.assertIn('目标死亡', toll_kill.tool_result.summary)
+        self.assertNotIn('HP ', toll_kill.tool_result.summary)
+
+        # 4) 不谐低语豁免成功减半伤害
+        with patch('game_logic.random.randint', side_effect=[18, 4, 4, 3]):
+            dw_half = self.service.cast_spell(self.state, self.hero, '不谐低语', target_ref=self.ids[1])
+        self.assertTrue(dw_half.ok, dw_half.error)
+        self.assertIn('减半伤害 5 心灵（3d6）', dw_half.tool_result.summary)
+        self.assertNotIn('HP ', dw_half.tool_result.summary)
+
+        # 5) 治愈真言无豁免直效治疗友方：直接并入主摘要 `|` 之前，并向友方展示 HP x/y
+        with patch('game_logic.random.randint', side_effect=[3, 2]):
+            hw = self.service.cast_spell(self.state, self.hero, '治愈真言', target_ref=self.hero)
+        self.assertTrue(hw.ok, hw.error)
+        main_clause = hw.tool_result.summary.split(' | ')[0]
+        self.assertIn('-> ', main_clause)
+        self.assertIn('恢复 8 生命（2d4+3）（HP 18/20）', main_clause)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -309,6 +309,83 @@ class Species2024TraitsTests(unittest.TestCase):
         self.assertIn("魔法伎俩", elf_profile["forced_cantrips"])
         self.assertIn("Perception", elf_profile["species_preview"]["granted_skills"])
 
+    def test_background_magic_initiate_cleric_syncs_cantrips_free_spell_and_survives_level_up(self):
+        client = TestClient(main.app)
+        builder_resp = client.get("/api/v1/rules/character-builder")
+        self.assertEqual(builder_resp.status_code, 200)
+        mi_opts = builder_resp.json().get("magic_initiate_options") or {}
+        self.assertIn("Magic Initiate (Cleric)", mi_opts)
+        cleric_c0 = {s["name"] for s in mi_opts["Magic Initiate (Cleric)"]["cantrips"]}
+        cleric_c1 = {s["name"] for s in mi_opts["Magic Initiate (Cleric)"]["level1_spells"]}
+        self.assertTrue({"神导术", "亡者丧钟"}.issubset(cleric_c0))
+        self.assertIn("光导箭", cleric_c1)
+
+        paladin = Character(
+            character_id="char-shiyu-mi",
+            name="沐诗雨",
+            gender="女",
+            species="Elf",
+            species_choices={"lineage": "high_elf", "keen_senses_skill": "Perception", "spellcasting_ability": "CHA"},
+            background_name="Acolyte",
+            origin_feat="Magic Initiate (Cleric)",
+            feat_choices={
+                "origin": {
+                    "feat_id": "Magic Initiate (Cleric)",
+                    "spellcasting_ability": "CHA",
+                    "cantrips": ["神导术", "亡者丧钟"],
+                    "spell": "光导箭",
+                }
+            },
+            class_name="Paladin",
+            level=1,
+            stats=Stats(strength=15, dexterity=10, constitution=13, intelligence=8, wisdom=12, charisma=14),
+            skill_proficiencies={"Athletics": 1, "Medicine": 1, "Perception": 1},
+            spells={"cantrips": [], "prepared": ["炽焰斩", "至圣斩"]},
+            starter_option_id="package_a",
+            starter_choice_ids={"holy_symbol": "amulet"},
+        )
+        self.rules.apply_builder_defaults(paladin)
+        self.assertEqual(self.rules.validate_character(paladin, for_creation=True), [])
+        self.assertEqual(set(paladin.spells.cantrips), {"魔法伎俩", "神导术", "亡者丧钟"})
+        self.assertIn("光导箭", paladin.spells.prepared)
+        self.assertIn("Species Spell: 光导箭", paladin.resources)
+        self.assertEqual(paladin.resources["Species Spell: 光导箭"].current_value, 1)
+
+        # Save DC & Spell Attack Bonus both use chosen CHA (+2) + PB (+2) -> DC 12, Attack +4
+        toll_save = self.rules.get_spell_save_profile(paladin, "亡者丧钟")
+        self.assertEqual(toll_save["casting_ability"], "charisma")
+        self.assertEqual(toll_save["dc"], 12)
+        bolt_atk = self.rules.get_spell_attack_profile(paladin, "光导箭", 1)
+        self.assertEqual(bolt_atk["attack_bonus"], 4)
+
+        # First Guiding Bolt cast (even with slot_level=1) consumes free 1/LR pool before Paladin slots!
+        state = GameState(
+            game_id="test-shiyu-mi-cast",
+            active_character_id=paladin.character_id,
+            characters={paladin.character_id: paladin},
+        )
+        payload1, _ = cast_spell(state, self.rules, paladin.character_id, "光导箭", slot_level=1)
+        self.assertEqual(payload1["resolved_slot_level"], 0)
+        self.assertEqual(payload1["free_cast_resource"], "Species Spell: 光导箭")
+        self.assertEqual(state.characters[paladin.character_id].resources["Species Spell: 光导箭"].current_value, 0)
+        self.assertEqual(state.characters[paladin.character_id].spells.slots["1"].used, 0)
+
+        # Second Guiding Bolt cast consumes 1st-level Paladin spell slot
+        payload2, _ = cast_spell(state, self.rules, paladin.character_id, "光导箭", slot_level=1)
+        self.assertEqual(payload2["resolved_slot_level"], 1)
+        self.assertEqual(state.characters[paladin.character_id].spells.slots["1"].used, 1)
+
+        # Leveling up to Lv.2 preserves Magic Initiate cantrips, spell, and spent free-cast state
+        state.characters[paladin.character_id].pending_level_ups = 1
+        apply_character_level_up(self.rules, state, state.characters[paladin.character_id], hp_method="average")
+        leveled = state.characters[paladin.character_id]
+        self.assertEqual(leveled.level, 2)
+        for c_name in ("魔法伎俩", "神导术", "亡者丧钟"):
+            self.assertIn(c_name, leveled.spells.cantrips)
+        self.assertIn("光导箭", leveled.spells.prepared)
+        self.assertEqual(leveled.resources["Species Spell: 光导箭"].current_value, 0)
+        self.assertEqual(leveled.resources["Species Spell: 光导箭"].max_value, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

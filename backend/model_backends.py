@@ -431,13 +431,15 @@ class CodingAgentCLIChatModel(BaseChatModel):
             raise RuntimeError(f"Coding-agent CLI was not found: {requested}")
 
         tools = list(kwargs.get("tools") or [])
-        prompt = self._build_prompt(messages, tools, kwargs.get("tool_choice"))
+        tool_choice = kwargs.get("tool_choice")
         turn_envelope = self._build_turn_envelope(
             messages,
             tools,
-            kwargs.get("tool_choice"),
+            tool_choice,
             session_context=kwargs.get("session_context"),
         )
+        turn_envelope["lazy_cold_start_prompt"] = lambda: self._build_prompt(messages, tools, tool_choice)
+        prompt = ""
         final_agent_text = ""
         streamed_structured_text = ""
         streamed_content = ""

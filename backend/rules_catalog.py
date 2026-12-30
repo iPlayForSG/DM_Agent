@@ -142,18 +142,61 @@ class RuleCatalog:
             )
             class_copy["custom_purchase_option_id"] = custom_purchase_option.get("id", "") if custom_purchase_option else ""
             classes.append(class_copy)
-        from species_rules import species_builder_option_schemas
+        from species_rules import MAGIC_INITIATE_DEFAULTS, ORIGIN_FEAT_ZH, species_builder_option_schemas
         sp_schemas = species_builder_option_schemas()
         species_entries: List[Dict[str, Any]] = []
         for sp_def in self.data.get("species", []):
             sp_copy = deepcopy(sp_def)
             sp_copy["choice_schema"] = sp_schemas.get(sp_def.get("name"), {"requires_choices": False, "fields": []})
             species_entries.append(sp_copy)
+        magic_initiate_options: Dict[str, Dict[str, Any]] = {}
+        for feat_name, mi_cfg in MAGIC_INITIATE_DEFAULTS.items():
+            cls_key = self.resolve_spell_library_key(mi_cfg["class_name"])
+            raw_spells = self.library.get_spells_by_class(cls_key) or []
+            c0 = sorted([s for s in raw_spells if int(s.get("level", 0)) == 0], key=lambda x: x.get("name", ""))
+            c1 = sorted([s for s in raw_spells if int(s.get("level", 0)) == 1], key=lambda x: x.get("name", ""))
+            magic_initiate_options[feat_name] = {
+                "feat_name": feat_name,
+                "feat_display": ORIGIN_FEAT_ZH.get(feat_name, feat_name),
+                "class_name": mi_cfg["class_name"],
+                "default_ability": mi_cfg["default_ability"],
+                "default_cantrips": list(mi_cfg["default_cantrips"]),
+                "default_spell": mi_cfg["default_spell"],
+                "cantrips": [
+                    {
+                        "name": s.get("name", ""),
+                        "level": 0,
+                        "school": s.get("school", ""),
+                        "casting_time": s.get("castingTime") or s.get("casting_time") or "",
+                        "range": s.get("range", ""),
+                        "duration": s.get("duration", ""),
+                        "concentration": bool(s.get("concentration")),
+                        "ritual": bool(s.get("ritual")),
+                        "description": s.get("desc") or s.get("description") or "",
+                    }
+                    for s in c0
+                ],
+                "level1_spells": [
+                    {
+                        "name": s.get("name", ""),
+                        "level": 1,
+                        "school": s.get("school", ""),
+                        "casting_time": s.get("castingTime") or s.get("casting_time") or "",
+                        "range": s.get("range", ""),
+                        "duration": s.get("duration", ""),
+                        "concentration": bool(s.get("concentration")),
+                        "ritual": bool(s.get("ritual")),
+                        "description": s.get("desc") or s.get("description") or "",
+                    }
+                    for s in c1
+                ],
+            }
         return {
             "ability_generation": self.data.get("ability_generation", {}),
             "species": species_entries,
             "backgrounds": self.data.get("backgrounds", []),
             "origin_feats": self.data.get("origin_feats", []),
+            "magic_initiate_options": magic_initiate_options,
             "classes": classes,
             "equipment_shop_items": get_shop_catalog(),
         }
@@ -325,12 +368,12 @@ class RuleCatalog:
         canonical_name = str(details.get("name") or spell_name).strip()
 
         class_def = self.get_class_def(character.class_name)
+        innate_ab = resolve_innate_spellcasting_ability(character, canonical_name, self.library)
         casting_ability = (
-            resolve_innate_spellcasting_ability(character, canonical_name, self.library)
+            innate_ab
             or str((class_def or {}).get("spellcasting_ability") or "").strip()
+            or str(character.spells.ability or "").strip()
         )
-        if class_def and class_def.get("spellcasting_ability") and not resolve_innate_spellcasting_ability(character, canonical_name, self.library):
-            casting_ability = str(class_def.get("spellcasting_ability") or "").strip()
         if not casting_ability:
             raise ValueError(f"{character.name} has no authoritative spellcasting ability")
 
@@ -379,7 +422,7 @@ class RuleCatalog:
         canonical_name = str(details.get("name") or spell_name).strip()
         class_def = self.get_class_def(character.class_name) or {}
         innate_ab = resolve_innate_spellcasting_ability(character, canonical_name, self.library)
-        ability = str(class_def.get("spellcasting_ability") or innate_ab or character.spells.ability or "")
+        ability = str(innate_ab or class_def.get("spellcasting_ability") or character.spells.ability or "")
         if not ability:
             raise ValueError("Character has no authoritative spellcasting ability")
         damage = re.search(r"(\d+)d(\d+)", description, re.IGNORECASE)
@@ -514,19 +557,128 @@ class RuleCatalog:
         # 拾取和读取不自动装备护甲，不改变金币、数量、属性或当前动作。
         return enriched
 
-    def _character_weapon_attack_profile(self, character: Character, item: InventoryItem) -> Dict[str, Any]:
+    def character_has_two_weapon_fighting(self, character: Any) -> bool:
+        feats = getattr(character, "feats", None) or []
+        class_features = getattr(character, "class_features", None) or []
+        for raw in [*feats, *class_features]:
+            raw_name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", raw)
+            raw_disp = raw.get("name_display") if isinstance(raw, dict) else getattr(raw, "name_display", "")
+            name = str(raw_name or "").strip().casefold()
+            disp = str(raw_disp or "").strip()
+            if "two-weapon fighting" in name or "two weapon fighting" in name or "双武器战斗" in name or "双武器战斗" in disp:
+                return True
+        return False
+
+    def character_has_dual_wielder(self, character: Any) -> bool:
+        for raw in getattr(character, "feats", None) or []:
+            name = str(raw or "").strip().casefold()
+            if "dual wielder" in name or "dual-wielder" in name or "双持客" in name:
+                return True
+        return False
+
+    def character_light_weapon_info(self, character: Character) -> Dict[str, Any]:
+        has_weapon_mastery = False
+        for feat in getattr(character, "class_features", None) or []:
+            fname = str((feat.get("name") if isinstance(feat, dict) else getattr(feat, "name", "")) or "").strip().casefold()
+            if "weapon mastery" in fname or "武器精通" in fname:
+                has_weapon_mastery = True
+        for feat_name in getattr(character, "feats", None) or []:
+            fl = str(feat_name or "").strip().casefold()
+            if "weapon master" in fl or "武器大师" in fl:
+                has_weapon_mastery = True
+        light_count = 0
+        has_nick = False
+        for item in character.inventory:
+            qty = int(item.quantity or 0)
+            if qty <= 0 or item.type != "weapon":
+                continue
+            shop_def = get_shop_item_by_name(item.rules_name or item.name) or {}
+            props = set(shop_def.get("properties") or item.properties or [])
+            if "Light" in props or "轻型" in props:
+                light_count += qty
+                if "精通词条：迅击" in str(shop_def.get("description") or ""):
+                    has_nick = True
+        return {
+            "light_count": light_count,
+            "has_weapon_mastery": has_weapon_mastery,
+            "has_nick_dual_wield": bool(has_weapon_mastery and light_count >= 2 and has_nick),
+        }
+
+    def recompute_character_ac(self, character: Character) -> int:
+        ac = self._calculate_starting_ac(character)
+        wearing_body_armor = False
+        wielding_shield = False
+        shield_bonus = 0
+        for item in character.inventory:
+            if not (item.is_equipped and item.type == "armor" and int(item.quantity or 0) > 0):
+                continue
+            cat = get_shop_item_by_name(item.rules_name or item.name) or {}
+            kind = cat.get("armor_kind", "")
+            if kind == "shield" or item.name.strip().casefold() in {"shield", "盾牌"}:
+                wielding_shield = True
+                shield_bonus += int(item.armor_class_bonus or cat.get("armor_class_bonus", 2) or 2)
+            else:
+                wearing_body_armor = True
+        dex_mod = self.get_ability_modifier(character, "dexterity")
+        has_mam = any(
+            str(f or "").strip().casefold() in {"medium armor master", "medium-armor-master", "中甲大师"}
+            for f in (character.feats or [])
+        )
+        if has_mam and dex_mod >= 3:
+            for item in character.inventory:
+                if item.type == "armor" and item.is_equipped and int(item.quantity or 0) > 0:
+                    cat = get_shop_item_by_name(item.rules_name or item.name) or {}
+                    if cat.get("armor_kind") == "medium":
+                        ac += 1
+                        break
+        has_defense_style = any(
+            str((raw.get("name") if isinstance(raw, dict) else raw) or "").strip().casefold()
+            in {"defense", "fighting style: defense", "防御"}
+            for raw in [*(character.feats or []), *(character.class_features or [])]
+        )
+        if wearing_body_armor and has_defense_style:
+            ac += 1
+        from taxonomy import canonical_class_name
+
+        canon_cls = canonical_class_name(character.class_name)
+        if not wearing_body_armor:
+            if canon_cls == "Barbarian":
+                ac = max(ac, 10 + dex_mod + self.get_ability_modifier(character, "constitution") + shield_bonus)
+            elif not wielding_shield:
+                if canon_cls == "Monk":
+                    ac = max(ac, 10 + dex_mod + self.get_ability_modifier(character, "wisdom"))
+                if character.subclass_id in {"draconic-sorcery", "college-of-dance"}:
+                    ac = max(ac, 10 + dex_mod + self.get_ability_modifier(character, "charisma"))
+        return ac
+
+    def _character_weapon_attack_profile(
+        self,
+        character: Character,
+        item: InventoryItem,
+        *,
+        offhand_light: bool = False,
+    ) -> Dict[str, Any]:
         item = self.enrich_inventory_item(character, item)
         catalog_item = lookup_item_rules(item.rules_name or item.name) or {}
         item_data = {**item.model_dump(mode="python"), **catalog_item}
         ability_modifier = self._weapon_ability_modifier(character, item_data)
+        damage_mod = (
+            min(0, ability_modifier)
+            if (offhand_light and not self.character_has_two_weapon_fighting(character))
+            else ability_modifier
+        )
         attack_bonus = (
             int(item.attack_bonus)
             if item.attack_bonus is not None
-            else ability_modifier + proficiency_bonus_for_level(character.level)
+            else ability_modifier + proficiency_bonus_for_level(int(getattr(character, "level", 1) or 1))
         )
         damage_die = str(catalog_item.get("damage_die") or "").strip()
+        if not damage_die and item.damage_expression:
+            m_die = re.match(r"^(\d+d\d+)", str(item.damage_expression).strip())
+            if m_die:
+                damage_die = m_die.group(1)
         damage_expression = (
-            self._format_damage_expression(damage_die, ability_modifier)
+            self._format_damage_expression(damage_die, damage_mod)
             if damage_die
             else str(item.damage_expression or "").strip()
         )
@@ -535,10 +687,59 @@ class RuleCatalog:
         return {
             "attack_name": item.name,
             "attack_bonus": attack_bonus,
+            "damage_die": damage_die,
             "damage_expression": damage_expression,
             "damage_type": str(catalog_item.get("damage_type") or item.damage_type or ""),
+            "properties": list(item_data.get("properties") or []),
+            "offhand_light": bool(offhand_light),
             "source": "character_sheet",
         }
+
+    def _weapon_profile_signature(self, profile: Dict[str, Any]) -> tuple:
+        norm_props = tuple(
+            sorted(
+                {
+                    re.sub(
+                        r"\s*[（(].*?[）)]",
+                        "",
+                        str(self.library.localize_game_terms(prop) or prop),
+                    )
+                    .strip()
+                    .casefold()
+                    for prop in (profile.get("properties") or [])
+                    if str(prop or "").strip()
+                }
+            )
+        )
+        raw_dtype = str(profile.get("damage_type") or "").strip()
+        norm_dtype = str(self.library.localize_game_terms(raw_dtype) or raw_dtype).strip().casefold()
+        return (
+            int(profile.get("attack_bonus") or 0),
+            str(profile.get("damage_expression") or "").strip().casefold(),
+            norm_dtype,
+            norm_props,
+        )
+
+    def _match_requested_weapon_profile(
+        self,
+        profiles: List[Dict[str, Any]],
+        requested_attack_bonus: Optional[int],
+        requested_damage_expression: str,
+    ) -> Optional[Dict[str, Any]]:
+        requested_expression = str(requested_damage_expression or "").strip().casefold()
+        if requested_attack_bonus is None or not requested_expression:
+            return None
+        matching_profiles = [
+            profile
+            for profile in profiles
+            if int(profile["attack_bonus"]) == int(requested_attack_bonus)
+            and str(profile["damage_expression"]).casefold() == requested_expression
+        ]
+        if len(matching_profiles) == 1:
+            return matching_profiles[0]
+        if matching_profiles and len({self._weapon_profile_signature(p) for p in matching_profiles}) == 1:
+            return matching_profiles[0]
+        return None
 
     def resolve_character_attack_profile(
         self,
@@ -546,6 +747,8 @@ class RuleCatalog:
         attack_name: str = "",
         requested_attack_bonus: Optional[int] = None,
         requested_damage_expression: str = "",
+        *,
+        offhand_light: bool = False,
     ) -> Dict[str, Any]:
         weapons = [
             enriched
@@ -568,36 +771,59 @@ class RuleCatalog:
                     str(item.name or "").strip().casefold(),
                     str(item.rules_name or "").strip().casefold(),
                     str(self.library.localize_game_terms(item.name) or "").strip().casefold(),
+                    str(self.library.localize_game_terms(item.rules_name) or "").strip().casefold()
+                    if item.rules_name
+                    else "",
                 }
             ]
+            if not matching:
+                raise ValueError(f"Weapon attack is not present on the character sheet: {attack_name}")
             if len(matching) == 1:
                 selected = matching[0]
-            elif not matching:
-                raise ValueError(f"Weapon attack is not present on the character sheet: {attack_name}")
             else:
-                raise ValueError(f"Weapon attack name is ambiguous on the character sheet: {attack_name}")
+                equipped_matching = [item for item in matching if item.is_equipped]
+                pool = equipped_matching if equipped_matching else matching
+                if len(pool) == 1:
+                    selected = pool[0]
+                else:
+                    pool_profiles = [
+                        self._character_weapon_attack_profile(character, item, offhand_light=offhand_light)
+                        for item in pool
+                    ]
+                    matched_req = self._match_requested_weapon_profile(
+                        pool_profiles, requested_attack_bonus, requested_damage_expression
+                    )
+                    if matched_req is not None:
+                        return matched_req
+                    if len({self._weapon_profile_signature(prof) for prof in pool_profiles}) == 1:
+                        return pool_profiles[0]
+                    raise ValueError(f"Weapon attack name is ambiguous on the character sheet: {attack_name}")
         elif len(weapons) == 1:
             selected = weapons[0]
         else:
-            profiles = [self._character_weapon_attack_profile(character, item) for item in weapons]
-            requested_expression = str(requested_damage_expression or "").strip().casefold()
-            matching_profiles = [
-                profile
-                for profile in profiles
-                if requested_attack_bonus is not None
-                and int(profile["attack_bonus"]) == int(requested_attack_bonus)
-                and requested_expression
-                and str(profile["damage_expression"]).casefold() == requested_expression
+            profiles = [
+                self._character_weapon_attack_profile(character, item, offhand_light=offhand_light)
+                for item in weapons
             ]
-            if len(matching_profiles) == 1:
-                return matching_profiles[0]
+            matched_req = self._match_requested_weapon_profile(
+                profiles, requested_attack_bonus, requested_damage_expression
+            )
+            if matched_req is not None:
+                return matched_req
             equipped = [item for item in weapons if item.is_equipped]
-            if len(equipped) == 1:
-                selected = equipped[0]
+            pool = equipped if equipped else weapons
+            if len(pool) == 1:
+                selected = pool[0]
             else:
+                pool_profiles = [
+                    self._character_weapon_attack_profile(character, item, offhand_light=offhand_light)
+                    for item in pool
+                ]
+                if len({self._weapon_profile_signature(prof) for prof in pool_profiles}) == 1:
+                    return pool_profiles[0]
                 raise ValueError("attack_name is required when a character has multiple available weapon attacks")
 
-        return self._character_weapon_attack_profile(character, selected)
+        return self._character_weapon_attack_profile(character, selected, offhand_light=offhand_light)
 
     @staticmethod
     def _solo_level_one_party(state: GameState) -> List[Character]:
@@ -869,7 +1095,7 @@ class RuleCatalog:
         if character.species and not self.get_species(character.species):
             errors.append(f"Unknown species: {character.species}")
 
-        from species_rules import compute_species_profile, validate_species_choices
+        from species_rules import compute_species_profile, validate_origin_feat_choices, validate_species_choices
 
         if getattr(character, "species_choices", None):
             errors.extend(
@@ -880,6 +1106,7 @@ class RuleCatalog:
                     valid_origin_feats=[f["name"] for f in self.data.get("origin_feats", [])],
                 )
             )
+        errors.extend(validate_origin_feat_choices(character, library=self.library))
         sp_profile = compute_species_profile(character, library=self.library)
         species_granted_skills = set(sp_profile["granted_skills"])
         species_granted_cantrips = set(sp_profile["granted_cantrips"])
@@ -1155,46 +1382,35 @@ class RuleCatalog:
 
 
         if class_def:
-            character.ac = self._calculate_starting_ac(character)
+            from taxonomy import canonical_class_name
+
+            canon_cls = canonical_class_name(character.class_name)
             wearing_body_armor = False
             wearing_heavy_armor = False
             wielding_shield = False
-            shield_bonus = 0
             for item in character.inventory:
-                if not (item.is_equipped and item.type == "armor"):
+                if not (item.is_equipped and item.type == "armor" and int(item.quantity or 0) > 0):
                     continue
-                catalog_item = get_shop_item_by_name(item.name) or {}
+                catalog_item = get_shop_item_by_name(item.rules_name or item.name) or {}
                 armor_kind = catalog_item.get("armor_kind", "")
                 if armor_kind == "shield" or item.name.strip().casefold() in {"shield", "盾牌"}:
                     wielding_shield = True
-                    shield_bonus += int(item.armor_class_bonus or catalog_item.get("armor_class_bonus", 2) or 2)
                 else:
                     wearing_body_armor = True
                     if armor_kind == "heavy":
                         wearing_heavy_armor = True
-            if character.class_name == "Barbarian":
-                if not wearing_body_armor:
-                    character.ac = max(
-                        character.ac,
-                        10
-                        + self.get_ability_modifier(character, "dexterity")
-                        + self.get_ability_modifier(character, "constitution")
-                        + shield_bonus,
-                    )
-                if character.level >= 5 and not wearing_heavy_armor:
-                    base_speed = int((self.get_species(character.species) or {}).get("speed") or character.speed or 30)
-                    character.speed = max(character.speed, base_speed + 10)
-            elif level_profile and character.class_name == "Monk" and not wearing_body_armor and not wielding_shield:
-                character.ac = max(character.ac, 10 + self.get_ability_modifier(character, "dexterity") + self.get_ability_modifier(character, "wisdom"))
+            if canon_cls == "Barbarian" and character.level >= 5 and not wearing_heavy_armor:
+                base_speed = int((self.get_species(character.species) or {}).get("speed") or character.speed or 30)
+                character.speed = max(character.speed, base_speed + 10)
+            elif level_profile and canon_cls == "Monk" and not wearing_body_armor and not wielding_shield:
                 character.speed = 30 + int(level_profile["metrics"].get("Unarmored Movement", 0) or 0)
 
         if character.level > 1:
-            wearing_any_armor_or_shield = any(i.is_equipped and i.type == "armor" for i in character.inventory)
-            if character.subclass_id in {"draconic-sorcery", "college-of-dance"} and not wearing_any_armor_or_shield:
-                character.ac = max(character.ac, 10 + self.get_ability_modifier(character, "dexterity") + self.get_ability_modifier(character, "charisma"))
             for skill in character.expertise_skills:
                 if character.skill_proficiencies.get(skill):
                     character.skill_proficiencies[skill] = 2
+        if class_def or character.level > 1:
+            character.ac = self.recompute_character_ac(character)
         apply_species_to_character(
             character,
             library=self.library,
@@ -1234,7 +1450,7 @@ class RuleCatalog:
         from species_rules import find_free_species_spell_resource
 
         free_res_key = find_free_species_spell_resource(character, canonical_name, self.library)
-        if free_res_key and (slot_level is None or int(slot_level) == 0):
+        if free_res_key and (slot_level is None or int(slot_level) in (0, spell_level)):
             return {
                 "ok": True,
                 "spell": details,

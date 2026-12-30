@@ -120,6 +120,10 @@ class DMAgent:
     def dm_engine(self, value: Any) -> None:
         self._dm_engine = value
 
+    @dm_engine.deleter
+    def dm_engine(self) -> None:
+        self._dm_engine = getattr(self, "_base_dm_engine", None)
+
     @property
     def dm_graph_runner(self) -> DMEngine:
         return self._dm_engine
@@ -127,6 +131,10 @@ class DMAgent:
     @dm_graph_runner.setter
     def dm_graph_runner(self, value: Any) -> None:
         self._dm_engine = value
+
+    @dm_graph_runner.deleter
+    def dm_graph_runner(self) -> None:
+        self._dm_engine = getattr(self, "_base_dm_engine", None)
 
     @property
     def backend_name(self) -> str:
@@ -383,7 +391,7 @@ class DMAgent:
             if self.model_provider == OPENAI_COMPATIBLE_PROVIDER
             else self.model_provider in SUPPORTED_MODEL_PROVIDERS
         )
-        return DMEngine(
+        engine = DMEngine(
             rag_engine=self.rag_engine,
             tool_service=self.tool_service,
             model_name=self.model_name,
@@ -396,6 +404,8 @@ class DMAgent:
             enable_model=model_enabled,
             world_prep=WorldPrepQueue(),
         )
+        self._base_dm_engine = engine
+        return engine
 
     def schedule_adventure_preparation(self, committed: GameState, *, milestone: bool = False) -> None:
         engine = self.dm_engine

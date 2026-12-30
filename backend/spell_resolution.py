@@ -96,6 +96,7 @@ def _cast_spell_bookkeeping(state: GameState, rules: RuleCatalog, caster_ref: st
         "caster_id": caster.character_id, "caster_name": caster.name, "spell_name": canonical_name,
         "requested_spell_name": spell_name, "spell_level": int(details.get("level") or 0),
         "resolved_slot_level": resolved_slot, "action_cost": cost,
+        "free_cast_resource": free_cast_resource,
         "concentration": bool(details.get("concentration")),
         "desc": str(details.get("desc") or details.get("description") or ""),
         "previous_concentration_spell": previous, "current_concentration_spell": caster.concentration_spell,
@@ -163,7 +164,7 @@ def cast_spell(state: GameState, rules: RuleCatalog, caster_ref: str, spell_name
 
     class_def = rules.get_class_def(caster.class_name) or {}
     innate_ab = resolve_innate_spellcasting_ability(caster, canonical, rules.library)
-    ability = class_def.get("spellcasting_ability") or innate_ab or caster.spells.ability
+    ability = innate_ab or class_def.get("spellcasting_ability") or caster.spells.ability
     modifier = rules.get_ability_modifier(caster, ability)
     prof = proficiency_bonus_for_level(caster.level)
     save_dc = 8 + prof + modifier

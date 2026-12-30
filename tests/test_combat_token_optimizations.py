@@ -484,6 +484,129 @@ class CombatTokenOptimizationsTests(unittest.TestCase):
             self.assertEqual([r.get("method") for r in fake_proc.requests].count("session/new"), 2)
             self.assertEqual(warm_sess._active_accumulated_tool_steps, 0)
 
+    def test_mid_combat_tool_pruning_undead_fortitude_disarm_batching_and_compact_combat_tail(self) -> None:
+        from models import SpellSlot
+
+        state = build_test_state(True)
+        bard = state.get_active_char()
+        bard.name = "沐瑞安"
+        bard.inventory = [
+            InventoryItem(name="Dagger", type="weapon", is_equipped=True, quantity=2),
+            InventoryItem(name="Oil Flask", type="consumable", quantity=3),
+            InventoryItem(name="Lyre", type="tool", quantity=1),
+            InventoryItem(name="巨魔头骨巷旧酒馆正式地契", type="document", quantity=1),
+            InventoryItem(name="黑网残笺", type="evidence", quantity=1),
+            InventoryItem(name="旧宅铁钥匙", type="key", quantity=1),
+        ]
+        paladin = Character(
+            name="沐诗雨",
+            class_name="Paladin",
+            level=2,
+            hp_current=12,
+            hp_max=18,
+            ac=18,
+            resources={"Divine Smite": ResourcePool(current_value=1, max_value=1, display_name="至圣斩（免费施法）")},
+            inventory=[InventoryItem(name="Longsword", type="weapon", is_equipped=True, quantity=1)],
+        )
+        paladin.spells.slots = {"1": SpellSlot(total=2, used=2)}
+        paladin.spells.prepared = ["炽焰斩", "雷鸣斩", "至圣斩"]
+        state.characters[paladin.character_id] = paladin
+        state.combat_controllers[bard.character_id] = "player"
+        state.combat_controllers[paladin.character_id] = "dm"
+
+        logic = GameLogic(state)
+        enc = logic.start_encounter(["骷髅", "丧尸"], enemy_hp=10, enemy_ac=10)
+        enemies = [c for c in enc.combatants.values() if c.side == "enemy"]
+        skel, zomb = enemies[0], enemies[1]
+        logic.set_initiative(bard.character_id, 20)
+        logic.set_initiative(paladin.character_id, 15)
+        logic.set_initiative(skel.combatant_id, 10)
+        logic.set_initiative(zomb.combatant_id, 5)
+        enc.turn_order_started = True
+        zomb.hp_current = 0
+        zomb.defeat_state = "dead"
+
+        engine = DMEngine(DummyRAGEngine(), enable_model=False, checkpoint_mode="memory")
+        self.addCleanup(engine.close)
+
+        # 1) 活跃先攻轮次内剥离非战术建档/招募/先攻工具，显著缩减冷启动工具表体积
+        allowed = set(engine._allowed_tools_for_state(state))
+        for non_tactical in ("record_world_entry", "save_monster_template", "recruit_companion", "register_scene_actor", "roll_initiative", "set_initiative"):
+            self.assertNotIn(non_tactical, allowed)
+
+        # 2) 已死亡尸体在每步实时快照中折叠为单行，且 compact guidance 剔除地契/钥匙/乐器与无槽位不可施放的法术摘要
+        delta = logic.get_live_tactical_delta()
+        self.assertIn(f"{zomb.name}[{zomb.combatant_id}](enemy): 已死亡", delta)
+        bard_cmb = next(c for c in enc.combatants.values() if c.linked_character_id == bard.character_id)
+        pal_cmb = next(c for c in enc.combatants.values() if c.linked_character_id == paladin.character_id)
+        enc.current_combatant_id = bard_cmb.combatant_id
+        bard_compact = guidance(state, initial_flow(state), compact=True)
+        self.assertIn("Oil Flask", bard_compact)
+        self.assertNotIn("正式地契", bard_compact)
+        self.assertNotIn("黑网残笺", bard_compact)
+        self.assertNotIn("旧宅铁钥匙", bard_compact)
+        self.assertNotIn("Lyre", bard_compact)
+
+        enc.current_combatant_id = pal_cmb.combatant_id
+        pal_compact = guidance(state, initial_flow(state), compact=True)
+        self.assertIn("至圣斩", pal_compact)  # 仍有免费施法次数，保留摘要
+        self.assertNotIn("雷鸣斩: 1环", pal_compact)  # 1环法术位 0/2 且无免费次数，compact 步不再重复刷长描述
+
+        # 3) 不死坚韧 [set_defeat_state, adjust_hp, advance_turn] 与 命令术：丢 [add_inventory_item, advance_turn] 单步合批不截断
+        enc.current_combatant_id = skel.combatant_id
+        disarm_batch = [
+            {"id": "d1", "name": "add_inventory_item", "args": {"character_ref": skel.combatant_id, "item_name": "短弓", "quantity": -1}},
+            {"id": "d2", "name": "advance_turn", "args": {}},
+        ]
+        self.assertEqual([c["id"] for c in engine._select_executable_tool_batch(disarm_batch, state=state)], ["d1", "d2"])
+        undead_fort_batch = [
+            {"id": "u1", "name": "set_defeat_state", "args": {"target_ref": zomb.combatant_id, "defeat_state": "active"}},
+            {"id": "u2", "name": "adjust_hp", "args": {"target_ref": zomb.combatant_id, "amount": 1}},
+            {"id": "u3", "name": "advance_turn", "args": {}},
+        ]
+        self.assertEqual([c["id"] for c in engine._select_executable_tool_batch(undead_fort_batch, state=state)], ["u1", "u2", "u3"])
+
+        # 4) 连续战斗轮次复用热 ACP 会话时采用 compact_combat_turn_tail，避免每轮重灌整份探索 state_summary
+        fake_proc = FakeAcpProcess()
+        with patch("antigravity_transport.subprocess.Popen", return_value=fake_proc), patch(
+            "antigravity_transport._stop_process"
+        ), patch("antigravity_transport._cleanup_conversations_async"), patch(
+            "model_backends.resolve_cli_command", return_value="/fake/agy"
+        ):
+            cli_model = CodingAgentCLIChatModel(
+                provider=ANTIGRAVITY_CLI_PROVIDER,
+                command="agy",
+                model_name="gemini-4-hydrogen",
+                reasoning_effort="high",
+                timeout_s=30,
+            )
+            c1 = {
+                "game_id": "c-tail",
+                "has_prev_pair": False,
+                "curr_history_sig": "s1",
+                "curr_user_input": "第一轮攻击",
+                "turn_tail": "FULL_EXPLORATION_SUMMARY_" + ("X" * 5000),
+                "compact_combat_turn_tail": "COMPACT_TACTICAL_DELTA_ONLY",
+                "in_combat": True,
+            }
+            _ = cli_model.bind(session_context=c1).invoke([SystemMessage(content="规则"), HumanMessage(content="第一轮攻击")])
+            c2 = {
+                "game_id": "c-tail",
+                "has_prev_pair": True,
+                "prev_history_sig": "s1",
+                "prev_user_input": "第一轮攻击",
+                "prev_assistant_reply": "海雾笼罩着旧码头。",
+                "curr_history_sig": "s2",
+                "curr_user_input": "第二轮继续攻击",
+                "turn_tail": "FULL_EXPLORATION_SUMMARY_" + ("X" * 5000),
+                "compact_combat_turn_tail": "COMPACT_TACTICAL_DELTA_ONLY",
+                "in_combat": True,
+            }
+            _ = cli_model.bind(session_context=c2).invoke([SystemMessage(content="规则"), HumanMessage(content="第二轮继续攻击")])
+            prompt_2 = [r["params"]["prompt"][0]["text"] for r in fake_proc.requests if r.get("method") == "session/prompt"][-1]
+            self.assertIn("COMPACT_TACTICAL_DELTA_ONLY", prompt_2)
+            self.assertNotIn("FULL_EXPLORATION_SUMMARY_", prompt_2)
+
 
 if __name__ == "__main__":
     unittest.main()

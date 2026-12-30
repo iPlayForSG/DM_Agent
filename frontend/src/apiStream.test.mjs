@@ -73,4 +73,17 @@ test("明确未提交错误携带回滚骰点，不能退化为连接未知", as
     assert.match(error.message,/原剧情已保留/);
     return true;
   });
+
+  const detailedPayload = {
+    code: "turn_not_committed",
+    detail: "连续工具调用失败，本回合已回滚：武器名称存在歧义",
+    branch_preserved: true,
+    roll_records: [],
+  };
+  t.mock.method(globalThis,"fetch",async()=>new Response(`event: turn.error\ndata: ${JSON.stringify(detailedPayload)}\n\n`));
+  await assert.rejects(streamTurn("synthetic","action"), error => {
+    assert.match(error.message, /规则工具结算冲突：武器名称存在歧义/);
+    assert.match(error.message, /原剧情已保留/);
+    return true;
+  });
 });

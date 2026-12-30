@@ -7,16 +7,37 @@ from roll_capture import dice_context
 from scene_actors import creature_type
 from spell_rules import RuleConflict, RulesUnavailable
 
-ALIASES = {"失能":"Incapacitated", "倒地":"Prone", "魅惑":"Charmed", "麻痹":"Paralyzed",
-           "隐形":"Invisible", "恐慌":"Frightened", "昏迷":"Unconscious", "中毒":"Poisoned",
-           "目盲":"Blinded", "耳聋":"Deafened", "束缚":"Restrained", "震慑":"Stunned"}
-CONDITIONS = tuple(ALIASES.values()) + ("Heroism",)
+from taxonomy import CONDITION_ZH, DAMAGE_TYPE_ZH, canonical_condition_name
+
+ALIASES = {v: k for k, v in CONDITION_ZH.items()}
+ALIASES["受擒"] = "Grappled"
+CONDITION_LABELS = dict(CONDITION_ZH)
+CONDITIONS = tuple(CONDITION_ZH.keys()) + ("Heroism",)
 SAVE_LABELS = {"strength":"力量", "dexterity":"敏捷", "constitution":"体质", "intelligence":"智力", "wisdom":"感知", "charisma":"魅力"}
+DAMAGE_TYPE_LABELS = dict(DAMAGE_TYPE_ZH)
+DEFEAT_LABELS = {
+    "dead": "死亡",
+    "unconscious": "昏迷",
+    "dying": "濒死",
+    "defeated": "倒下",
+    "captured": "被俘",
+}
 EVENT_NAMES = {"受到伤害":"target_damaged", "回合结束":"target_turn_end"}
 
 
+def _is_player_visible_hp(logic, target) -> bool:
+    if target is None:
+        return False
+    if hasattr(target, "character_id"):
+        return True
+    linked_id = str(getattr(target, "linked_character_id", "") or "")
+    if linked_id and linked_id in logic.state.characters:
+        return True
+    return bool(getattr(target, "is_companion", False) and not getattr(target, "conceal_companion_stats", False))
+
+
 def canonical_condition(name):
-    return ALIASES.get(name, next((value for value in CONDITIONS if value.casefold() == str(name).casefold()), name))
+    return canonical_condition_name(name)
 
 
 def actor(logic, ref):
@@ -278,15 +299,22 @@ def validate_targets(logic, caster, references, slot, rule):
     return ids
 
 
-def amount_expression(operation, slot, modifier):
-    base = operation.get('dice', '')
+def amount_expression(operation, slot, modifier, *, caster_level=1, target_injured=False):
+    base = (
+        operation.get('injured_dice', '')
+        if (target_injured and operation.get('injured_dice'))
+        else operation.get('dice', '')
+    )
     if not base:
         return str(max(0, modifier))
     match = re.fullmatch(r'(\d+)d(\d+)([+-]\d+)?', base)
     if not match:
         raise RulesUnavailable('法术效果骰式不受支持')
     count, sides, fixed = int(match[1]), int(match[2]), int(match[3] or 0)
-    if operation.get('upcast_dice'):
+    if operation.get('cantrip_scale'):
+        lvl = max(1, int(caster_level or 1))
+        count *= 1 + sum(lvl >= threshold for threshold in (5, 11, 17))
+    elif operation.get('upcast_dice'):
         increase = re.fullmatch(r'(\d+)d(\d+)', operation['upcast_dice'])
         if not increase or int(increase[2]) != sides:
             raise RulesUnavailable('升环骰式不受支持')
@@ -299,8 +327,10 @@ def amount_expression(operation, slot, modifier):
 def apply_rule(logic, caster, spell_name, target_ids, slot, rule, save_dc, modifier):
     from game_logic import DiceRoller
     cast_id = uuid4().hex
+    caster_lvl = max(1, int(getattr(caster, 'level', 1) or 1))
     for target_id in target_ids:
         target = actor(logic, target_id)
+        target_was_injured = int(getattr(target, 'hp_current', 0)) < int(getattr(target, 'hp_max', 0))
         has_ticks = 'target_turn_end' in rule.get('repeat_saves', {}) or bool(rule.get('ongoing'))
         effect = ActiveSpellEffect(effect_id=uuid4().hex, cast_id=cast_id, spell_name=spell_name, rule_id=rule['id'],
             caster_id=caster.character_id, target_id=target_id, save_name=rule.get('save', ''), save_dc=save_dc,
@@ -310,6 +340,10 @@ def apply_rule(logic, caster, spell_name, target_ids, slot, rule, save_dc, modif
             expires_at_seconds=logic.state.rules_time_seconds + int(rule.get('duration', 0)),
             next_save_at_seconds=logic.state.rules_time_seconds + 6 if has_ticks else 0)
         saved = False
+        save_event = None
+        save_clauses = []
+        direct_clauses = []
+        tail_tags = []
         if rule.get('save'):
             automatic = None
             target_type = 'humanoid' if hasattr(target, 'character_id') else creature_type(target.creature_type)
@@ -323,25 +357,99 @@ def apply_rule(logic, caster, spell_name, target_ids, slot, rule, save_dc, modif
                     automatic = (True, reasons[condition]); break
             mode = 'advantage' if any(checks.get(condition) for condition in rule.get('save_advantage', [])) else 'normal'
             saved = _save(logic, effect, '初次施法', mode, automatic)['success']
+            save_event = logic.effect_events[-1]
         for operation in rule.get('effects', []):
             if operation['kind'] == 'conditions' and not saved:
                 immunities = immunity_conditions(logic, target)
-                effect.conditions.extend(canonical_condition(value) for value in operation['values'] if canonical_condition(value) not in immunities)
-                if immunities & {canonical_condition(value) for value in operation['values']}:
+                raw_conds = [canonical_condition(value) for value in operation['values']]
+                applied_conds = [c for c in raw_conds if c not in immunities]
+                immune_conds = [c for c in raw_conds if c in immunities]
+                effect.conditions.extend(applied_conds)
+                if immune_conds:
                     logic.effect_events.append({'type':'effect_immunity','spell_name':spell_name,'target_name':target.name,'conditions_applied':effect.conditions})
+                applied_zh = [CONDITION_LABELS.get(c, c) for c in dict.fromkeys(applied_conds)]
+                immune_zh = [CONDITION_LABELS.get(c, c) for c in dict.fromkeys(immune_conds)]
+                cond_text = ""
+                if applied_zh:
+                    cond_text = f"附加状态：{'、'.join(applied_zh)}"
+                if immune_zh:
+                    cond_text = f"{cond_text}（免疫：{'、'.join(immune_zh)}）" if cond_text else f"免疫：{'、'.join(immune_zh)}"
+                if cond_text:
+                    if save_event is not None:
+                        save_clauses.append(cond_text)
+                    else:
+                        direct_clauses.append(f"{target.name} {cond_text}")
             elif operation['kind'] in {'damage', 'healing'}:
                 if saved and not operation.get('save_multiplier'):
+                    if operation['kind'] == 'damage' and save_event is not None:
+                        save_clauses.append('免受伤害')
                     continue
-                expression = amount_expression(operation, slot, modifier)
+                expression = amount_expression(
+                    operation,
+                    slot,
+                    modifier,
+                    caster_level=caster_lvl,
+                    target_injured=target_was_injured,
+                )
                 with dice_context(kind='damage' if operation['kind'] == 'damage' else 'healing', actor=caster.name, target=target.name,
                                   label='法术伤害' if operation['kind'] == 'damage' else '法术治疗', reason=spell_name, dc=None):
                     total, detail = DiceRoller.roll(expression)
                 amount = max(0, int(total * (operation.get('save_multiplier', 0) if saved else 1)))
-                result = logic.update_target_hp(target_id, -amount if operation['kind'] == 'damage' else amount)
+                dmg_mod_note = ""
+                if operation['kind'] == 'damage' and amount > 0:
+                    amount, dmg_mod_note = logic._apply_target_damage_modifiers(
+                        target_id,
+                        amount,
+                        str(operation.get('damage_type') or ''),
+                    )
+                hp_result = logic.update_target_hp(target_id, -amount if operation['kind'] == 'damage' else amount)
+                target = actor(logic, target_id) or target
+                hp_suffix = f"（HP {target.hp_current}/{target.hp_max}）" if _is_player_visible_hp(logic, target) else ""
+                ev_direct = ""
                 if operation['kind'] == 'damage':
                     dispatch(logic, 'damage', caster.character_id, target_id, amount)
+                    dmg_zh = DAMAGE_TYPE_LABELS.get(str(operation.get('damage_type') or '').lower(), str(operation.get('damage_type') or ''))
+                    type_part = f" {dmg_zh}" if dmg_zh else ""
+                    mod_part = f"（{dmg_mod_note}）" if dmg_mod_note else ""
+                    if amount > 0:
+                        verb = '减半伤害' if (saved and operation.get('save_multiplier')) else '伤害'
+                        clause = f"{verb} {amount}{type_part}{mod_part}（{expression}）{hp_suffix}"
+                    elif dmg_mod_note:
+                        clause = f"免受伤害（{dmg_mod_note}）"
+                    else:
+                        clause = '免受伤害'
+                    if save_event is not None:
+                        save_clauses.append(clause)
+                    else:
+                        ev_direct = f"{target.name} 受到 {amount}{type_part}伤害（{expression}）{hp_suffix}"
+                        direct_clauses.append(ev_direct)
+                    conc = (hp_result or {}).get('concentration_check')
+                    if isinstance(conc, dict):
+                        if conc.get('broken'):
+                            prev_sp = conc.get('previous_spell') or ''
+                            tail_tags.append(f"专注打断：{prev_sp}" if prev_sp else '专注打断')
+                        elif conc.get('total') is not None:
+                            tail_tags.append(f"维持专注 {conc['total']} vs DC {conc['dc']} 成功")
+                    def_state = str(getattr(target, 'defeat_state', 'active') or 'active')
+                    if def_state != 'active':
+                        tail_tags.append(f"目标{DEFEAT_LABELS.get(def_state, def_state)}")
+                else:
+                    clause = f"恢复 {amount} 生命（{expression}）{hp_suffix}"
+                    if save_event is not None:
+                        save_clauses.append(clause)
+                    else:
+                        ev_direct = f"{target.name} {clause}"
+                        direct_clauses.append(ev_direct)
                 logic.effect_events.append({'type':operation['kind'], 'spell_name':spell_name, 'target_name':target.name,
-                    'expression':expression, 'total':amount, 'detail':detail, 'damage_type':operation.get('damage_type', '')})
+                    'expression':expression, 'total':amount, 'detail':detail, 'damage_type':operation.get('damage_type', ''),
+                    **({'direct_summary': ev_direct} if ev_direct else {})})
+        if not saved and rule.get('fail_note'):
+            note = str(rule['fail_note']).strip()
+            if note:
+                if save_event is not None:
+                    save_clauses.append(note)
+                else:
+                    direct_clauses.append(f"{target.name} {note}")
         if not saved and (effect.conditions or effect.immunities or effect.ongoing or effect.modifiers):
             existing = {canonical_condition(value) for value in target.status_effects}
             effect.added_conditions = [value for value in effect.conditions if value not in existing]
@@ -351,7 +459,36 @@ def apply_rule(logic, caster, spell_name, target_ids, slot, rule, save_dc, modif
             sync(logic, target)
             target_caster = logic._concentration_character(target_id)
             if target_caster:
+                prev_conc = str(getattr(target_caster, 'concentration_spell', '') or '')
                 logic._clear_incapacitated_concentration(target_caster)
+                if prev_conc and not getattr(target_caster, 'concentration_spell', ''):
+                    tail_tags.append(f"专注打断：{prev_conc}")
+        if save_event is not None and (save_clauses or tail_tags):
+            raw_sum = str(save_event.get('summary') or '')
+            if ' | ' in raw_sum:
+                head_part, reason_part = raw_sum.split(' | ', 1)
+            else:
+                head_part, reason_part = raw_sum, ''
+            if save_clauses:
+                head_part = f"{head_part}，{'，'.join(save_clauses)}"
+            merged_parts = [head_part, *dict.fromkeys(t for t in tail_tags if t)]
+            if reason_part:
+                merged_parts.append(reason_part)
+            save_event['summary'] = ' | '.join(merged_parts)
+        elif save_event is None and direct_clauses:
+            joined_direct = '，'.join(direct_clauses)
+            if tail_tags:
+                joined_direct += '（' + '，'.join(dict.fromkeys(t for t in tail_tags if t)) + '）'
+            if not any(
+                ev.get('direct_summary') and ev.get('target_name') == target.name
+                for ev in logic.effect_events
+            ):
+                logic.effect_events.append({
+                    'type': 'direct_effect',
+                    'spell_name': spell_name,
+                    'target_name': target.name,
+                    'direct_summary': joined_direct,
+                })
         logic.state.spell_cast_history.append({'rule_id':rule['id'], 'caster_id':caster.character_id, 'target_id':target_id, 'at':logic.state.rules_time_seconds})
     logic.state.spell_cast_history = [entry for entry in logic.state.spell_cast_history if entry['at'] >= logic.state.rules_time_seconds - 86400]
     cleanup(logic)

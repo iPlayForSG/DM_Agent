@@ -116,6 +116,7 @@ class AtomicSavesAndCombatBatchingTests(unittest.TestCase):
         logic = GameLogic(state)
         enc = logic.start_encounter(["铁魔像守卫"], enemy_hp=30, enemy_ac=17)
         golem = next(c for c in enc.combatants.values() if c.side == "enemy")
+        golem.monster_template_id = None
         golem.condition_immunities = ["Poisoned"]
         with patch("game_logic.random.randint", side_effect=[3, 6]):
             exec_immune = service.roll_saving_throw(

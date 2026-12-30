@@ -608,38 +608,7 @@ def _canonical_skill_map(skill_proficiencies: Dict[str, int]) -> Dict[str, int]:
 
 
 def _compute_formula_ac(rules, character: Character) -> int:
-    from starter_shop import get_shop_item_by_name
-    ac = rules._calculate_starting_ac(character)
-    wearing_body_armor = False
-    wielding_shield = False
-    shield_bonus = 0
-    for item in character.inventory:
-        if not (item.is_equipped and item.type == "armor"):
-            continue
-        cat = get_shop_item_by_name(item.name) or {}
-        kind = cat.get("armor_kind", "")
-        if kind == "shield" or item.name.strip().casefold() in {"shield", "盾牌"}:
-            wielding_shield = True
-            shield_bonus += int(item.armor_class_bonus or cat.get("armor_class_bonus", 2) or 2)
-        else:
-            wearing_body_armor = True
-    dex_mod = rules.get_ability_modifier(character, "dexterity")
-    if _character_has_feat(character, "Medium Armor Master") and dex_mod >= 3:
-        for item in character.inventory:
-            if item.type == "armor" and item.is_equipped:
-                cat = get_shop_item_by_name(item.name) or {}
-                if cat.get("armor_kind") == "medium":
-                    ac += 1
-                    break
-    if not wearing_body_armor:
-        if character.class_name == "Barbarian":
-            ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "constitution") + shield_bonus)
-        elif not wielding_shield:
-            if character.class_name == "Monk":
-                ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "wisdom"))
-            if character.subclass_id in {"draconic-sorcery", "college-of-dance"}:
-                ac = max(ac, 10 + dex_mod + rules.get_ability_modifier(character, "charisma"))
-    return ac
+    return rules.recompute_character_ac(character)
 
 
 def _eligible_feats_for_character(character: Character, new_level: int, has_spellcasting: bool) -> List[Dict[str, Any]]:

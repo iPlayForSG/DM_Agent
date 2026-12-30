@@ -27,7 +27,7 @@ def hiding_patch(logic, actor):
         if mirror:
             patch["encounter"] = {"combatants": {mirror.combatant_id: {"hiding": data}}}
         return patch
-    return {"encounter": {"combatants": {actor.combatant_id: {"hiding": data}}}}
+    return logic._route_actor_patch(actor.combatant_id, {"hiding": data})
 
 
 def end_hiding(logic, ref):

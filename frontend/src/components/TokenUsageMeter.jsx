@@ -1,8 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-
-const CONFIGURED_BACKEND_BASE = (import.meta.env?.VITE_BACKEND_URL || "").replace(/\/$/, "");
-const BACKEND_BASE = import.meta.env?.DEV ? "" : CONFIGURED_BACKEND_BASE;
-const API_PREFIX = BACKEND_BASE ? `${BACKEND_BASE}/api/v1` : "/api/v1";
+import { resetGameTokenUsage } from "../api";
 
 function formatCompactTokens(count) {
   const num = Number(count || 0);
@@ -102,10 +99,12 @@ function cacheTierClass(hitRate) {
   return "is-zero";
 }
 
-export function TurnTokenBadge({ usage }) {
+export const TurnTokenBadge = React.memo(function TurnTokenBadge({ usage }) {
   if (!usage || Number(usage.total_tokens || 0) <= 0) return null;
   const isEstimated = Number(usage.estimated_calls || 0) > 0 && Number(usage.exact_calls || 0) === 0;
   const hasCache = usage.cache_hit_rate !== null && usage.cache_hit_rate !== undefined;
+  const cachedTokens = Math.max(0, Number(usage.cached_input_tokens || 0));
+  const uncachedInput = Math.max(0, Number(usage.input_tokens || 0) - cachedTokens);
   const calls = Number(usage.llm_calls || 0);
 
   return (
@@ -114,17 +113,18 @@ export function TurnTokenBadge({ usage }) {
         {isEstimated ? "≈ " : ""}Token {formatExactTokens(usage.total_tokens)}
       </span>
       <span className="turn-token-detail">
-        输入 {formatExactTokens(usage.input_tokens)}
-        {hasCache ? `（缓存 ${Number(usage.cache_hit_rate).toFixed(1)}%）` : ""} · 输出{" "}
-        {formatExactTokens(usage.output_tokens)}
+        {hasCache && cachedTokens > 0
+          ? `新输入 ${formatExactTokens(uncachedInput)} · 缓存复用 ${formatExactTokens(cachedTokens)}（${Number(usage.cache_hit_rate).toFixed(1)}%）`
+          : `输入 ${formatExactTokens(usage.input_tokens)}${hasCache ? `（缓存 ${Number(usage.cache_hit_rate).toFixed(1)}%）` : ""}`}{" "}
+        · 输出 {formatExactTokens(usage.output_tokens)}
         {Number(usage.reasoning_tokens || 0) > 0 ? `（含推理 ${formatExactTokens(usage.reasoning_tokens)}）` : ""}
         {calls > 1 ? ` · ${calls} 步请求` : ""}
       </span>
     </div>
   );
-}
+});
 
-export default function TokenUsageMeter({
+const TokenUsageMeter = React.memo(function TokenUsageMeter({
   gameId,
   gameState,
   liveTurnUsage = null,
@@ -177,21 +177,7 @@ export default function TokenUsageMeter({
     setResetting(true);
     setResetError("");
     try {
-      const resp = await fetch(`${API_PREFIX}/games/${encodeURIComponent(gameId)}/token-usage/reset`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-      if (!resp.ok) {
-        let detail = "";
-        try {
-          const body = await resp.json();
-          detail = typeof body.detail === "string" ? body.detail : "";
-        } catch {
-          // ignore
-        }
-        throw new Error(detail || `重置失败（HTTP ${resp.status}）`);
-      }
-      const data = await resp.json();
+      const data = await resetGameTokenUsage(gameId);
       if (data?.game_state && onSyncGameState) {
         await onSyncGameState(data.game_state);
       }
@@ -373,4 +359,6 @@ export default function TokenUsageMeter({
       )}
     </div>
   );
-}
+});
+
+export default TokenUsageMeter;

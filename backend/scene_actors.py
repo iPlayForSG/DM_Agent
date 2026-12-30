@@ -225,6 +225,8 @@ def upsert_companion_actor(logic, name, *, template=None, role="", source="å‰§æƒ
 
 def archive_inactive_encounter(state):
     if state.encounter and not state.encounter.active:
+        if getattr(state.encounter, "archived_to_scene", False):
+            return
         for key, actor in state.encounter.combatants.items():
             if not actor.linked_character_id:
                 existing = state.scene_actors.get(key)
@@ -236,6 +238,7 @@ def archive_inactive_encounter(state):
                     if not copied.companion_role:
                         copied.companion_role = existing.companion_role
                 state.scene_actors[key] = copied
+        state.encounter.archived_to_scene = True
 
 
 def clear_non_companion_scene_actors(state, *, keep_refs=None):
@@ -243,6 +246,7 @@ def clear_non_companion_scene_actors(state, *, keep_refs=None):
     keep_keys = {str(ref).strip().casefold() for ref in (keep_refs or []) if str(ref).strip()}
 
     if state.encounter and not state.encounter.active:
+        archive_inactive_encounter(state)
         kept_combatants = {}
         for key, actor in state.encounter.combatants.items():
             if actor.linked_character_id:
@@ -252,15 +256,7 @@ def clear_non_companion_scene_actors(state, *, keep_refs=None):
             is_comp = bool(actor.is_companion or (existing and existing.is_companion))
             is_kept = key.casefold() in keep_keys or actor.name.strip().casefold() in keep_keys
             if is_comp or is_kept:
-                copied = actor.model_copy(deep=True)
-                if is_comp:
-                    copied.is_companion = True
-                    copied.side = "ally"
-                    if existing:
-                        copied.conceal_companion_stats = existing.conceal_companion_stats
-                        if not copied.companion_role:
-                            copied.companion_role = existing.companion_role
-                state.scene_actors[key] = copied
+                kept_combatants[key] = (existing or actor).model_copy(deep=True)
         state.encounter.combatants = kept_combatants
         state.encounter.initiative_order = [
             cid for cid in state.encounter.initiative_order if cid in kept_combatants

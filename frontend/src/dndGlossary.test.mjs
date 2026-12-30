@@ -61,8 +61,23 @@ test("abilities, origin feats, species, classes, weapon properties, and core ter
     assert.ok(tip.description.length >= 15, `${prop} missing weapon property description`);
   }
 
-  for (const term of ["护甲等级", "先攻加值", "生命骰", "熟练加值", "英雄激励", "力竭等级", "专注", "优势", "附赠动作"]) {
+  for (const term of [
+    "护甲等级",
+    "先攻加值",
+    "生命骰",
+    "熟练加值",
+    "英雄激励",
+    "力竭等级",
+    "专注",
+    "优势",
+    "附赠动作",
+    "受擒",
+    "擒抱",
+    "耳聋",
+    "石化",
+  ]) {
     const tip = getTermTooltip(term);
     assert.ok(tip.description.length >= 15, `${term} missing core term description`);
   }
+  assert.equal(getTermTooltip("擒抱").description, getTermTooltip("受擒").description);
 });

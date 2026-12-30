@@ -578,6 +578,7 @@
       ],
       "save": "constitution",
       "target_base": 6,
+      "fail_note": "推离10尺",
       "effects": [
         {
           "kind": "damage",
@@ -642,6 +643,7 @@
         {
           "kind": "damage",
           "dice": "1d8",
+          "cantrip_scale": true,
           "damage_type": "radiant",
           "save_multiplier": 0
         }
@@ -656,15 +658,58 @@
       ],
       "save": "wisdom",
       "target_base": 1,
+      "fail_note": "附加下次攻击劣势",
       "effects": [
         {
           "kind": "damage",
           "dice": "1d6",
+          "cantrip_scale": true,
           "damage_type": "psychic",
           "save_multiplier": 0
         }
       ],
       "description": "D&D 2024：感知豁免失败受到1d6心灵伤害，且下一次攻击检定处于劣势。"
+    },
+    {
+      "id": "toll_the_dead",
+      "names": [
+        "Toll the Dead",
+        "亡者丧钟"
+      ],
+      "save": "wisdom",
+      "target_base": 1,
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "1d8",
+          "injured_dice": "1d12",
+          "cantrip_scale": true,
+          "damage_type": "necrotic",
+          "save_multiplier": 0
+        }
+      ],
+      "description": "D&D 2024：感知豁免失败受1d8暗蚀伤害；若目标已损失生命值则改为1d12。"
+    },
+    {
+      "id": "dissonant_whispers",
+      "names": [
+        "Dissonant Whispers",
+        "不谐低语"
+      ],
+      "save": "wisdom",
+      "target_base": 1,
+      "fail_note": "须用反应尽力远离",
+      "effects": [
+        {
+          "kind": "damage",
+          "dice": "3d6",
+          "upcast_dice": "1d6",
+          "slot_base": 1,
+          "damage_type": "psychic",
+          "save_multiplier": 0.5
+        }
+      ],
+      "description": "D&D 2024：感知豁免失败受3d6心灵伤害并立即用反应逃离，成功伤害减半且不移动；每升一环加1d6。"
     },
     {
       "id": "lesser_restoration",

@@ -1,7 +1,15 @@
 import React, { useEffect, useState } from "react";
-import DescriptionTooltip from "../DescriptionTooltip";
+import DescriptionTooltip, { TooltipSpellProvider } from "../DescriptionTooltip";
 import { formatRollDetail, rollOutcomeLabel, rollOutcomeTone, rollSettlementLabel } from "../rollUi";
-import { SpellNames } from "./CharacterSheetDetail";
+import { BackpackLedger, SpellNames } from "./CharacterSheetDetail";
+import {
+  equipSlotLabel,
+  equipSlotOrder,
+  formatEquipStatLine,
+  isBodyArmorLockedInCombat,
+  isShieldItem,
+  normalizeActiveInventory,
+} from "../inventoryUi";
 import { IconD20, IconSpark, IconSwords } from "./Icons";
 import MarkdownBlock from "./MarkdownBlock";
 import {
@@ -14,8 +22,8 @@ import {
   formatAbilityModifier,
   formatAttackSummary,
   formatCombatantStateLine,
-  formatEquipmentLine,
   formatHpBarLabel,
+  formatMagicInitiateChoiceSummary,
   formatResourceRecovery,
   formatSigned,
   formatSpellSlotStatus,
@@ -23,7 +31,6 @@ import {
   localizeClassResource,
   localizeCreatureType,
   localizeDefeatState,
-  localizeEquipmentType,
   localizeName,
   localizeOriginFeat,
   localizeSide,
@@ -42,6 +49,7 @@ import {
   getSpeciesTooltip,
   getSpeciesTraitTooltip,
   getTermTooltip,
+  getWeaponPropertyTooltip,
   resolveSkillKey,
 } from "../dndGlossary";
 
@@ -261,7 +269,7 @@ function stripRedundantChapterPrefix(title) {
     .trim();
 }
 
-export function CampaignChroniclePanel({
+export const CampaignChroniclePanel = React.memo(function CampaignChroniclePanel({
   campaign,
   initialOpen = true,
   onCompactContext,
@@ -437,7 +445,7 @@ export function CampaignChroniclePanel({
       </div>
     </CollapsiblePanelCard>
   );
-}
+});
 
 export function TimelinePanel({ timeline, title = "时间线", emptyText = "还没有记录。", initialOpen = true }) {
   return (
@@ -747,23 +755,11 @@ function CompanionStatusCard({
               <h4>物品栏</h4>
               <span>{inventory.length} 项</span>
             </summary>
-            {inventory.length === 0 ? (
-              <p className="empty-text">暂无携带物品。</p>
-            ) : (
-              inventory.map((item, index) => (
-                <div key={`${actorRef}-item-${item.name}-${index}`} className="inventory-row">
-                  <DescriptionTooltip
-                    label={item.name_display || item.name}
-                    description={item.description_display || item.description || item.notes_display || item.notes}
-                    metadata={[item.type_display || localizeEquipmentType(item.type)]}
-                  />
-                  <small>
-                    {formatEquipmentLine(item) || item.type_display || localizeEquipmentType(item.type)}
-                    {item.effect_summary && <span className="item-effect-summary">{item.effect_summary}</span>}
-                  </small>
-                </div>
-              ))
-            )}
+            <BackpackLedger
+              compact
+              items={normalizeActiveInventory(inventory)}
+              emptyText="暂无携带物品。"
+            />
           </details>
         )}
       </div>
@@ -771,7 +767,7 @@ function CompanionStatusCard({
   );
 }
 
-export function CompanionPanel({
+export const CompanionPanel = React.memo(function CompanionPanel({
   companions = [],
   encounter,
   onToggleControl,
@@ -799,9 +795,9 @@ export function CompanionPanel({
       </div>
     </section>
   );
-}
+});
 
-export function CombatantPanel({
+export const CombatantPanel = React.memo(function CombatantPanel({
   encounter,
   combatants,
   statusByRef = {},
@@ -928,7 +924,7 @@ export function CombatantPanel({
       )}
     </section>
   );
-}
+});
 
 export function TurnActionResources({ character, actor, encounter }) {
   const inCombat = Boolean(encounter?.active);
@@ -936,15 +932,37 @@ export function TurnActionResources({ character, actor, encounter }) {
     (entry) => entry.linked_character_id === character.character_id,
   );
   const ownTurn = Boolean(combatant && encounter?.current_combatant_id === combatant.combatant_id);
+  const actionsMax = ownTurn ? Math.max(1, Number(encounter?.turn_actions_max || 1)) : 1;
+  const actionsUsed = ownTurn
+    ? Number(encounter?.turn_actions_used ?? (encounter?.turn_action_used ? actionsMax : 0))
+    : 0;
+  const actionsRemaining = encounter?.turn_action_used ? 0 : Math.max(1, actionsMax - actionsUsed);
   const slots = [
-    { label: "动作", used: encounter?.turn_action_used },
-    { label: "附赠动作", used: encounter?.turn_bonus_action_used },
-    { label: "反应", used: combatant && encounter?.reactions_used?.[combatant.combatant_id], reaction: true },
+    {
+      label: "动作",
+      used: encounter?.turn_action_used,
+      total: actionsMax,
+      remaining: actionsRemaining,
+      hasExtra: ownTurn && actionsMax > 1,
+    },
+    {
+      label: "附赠动作",
+      used: encounter?.turn_bonus_action_used,
+      total: 1,
+      remaining: encounter?.turn_bonus_action_used ? 0 : 1,
+    },
+    {
+      label: "反应",
+      used: combatant && encounter?.reactions_used?.[combatant.combatant_id],
+      reaction: true,
+      total: 1,
+      remaining: combatant && encounter?.reactions_used?.[combatant.combatant_id] ? 0 : 1,
+    },
   ];
   return (
     <section className="sheet-section turn-resources" aria-label="行动额度">
       <h4>
-        行动额度 <span>{inCombat ? "剩余 / 基础额度" : "战斗中的基础额度"}</span>
+        行动额度 <span>{inCombat ? "剩余 / 本轮额度" : "战斗中的基础额度"}</span>
       </h4>
       <div className="turn-resource-grid">
         {slots.map((slot) => {
@@ -952,12 +970,12 @@ export function TurnActionResources({ character, actor, encounter }) {
           let note = "每次自己的回合";
           let stateClass = "ready";
           if (inCombat) {
-            value = "— / 1";
+            value = `— / ${slot.total}`;
             stateClass = "waiting";
             if (!encounter.turn_order_started) note = "等待先攻";
             else if (!combatant || !actor) note = "等待状态";
             else if (!actor.can_act) {
-              value = "0 / 1";
+              value = `0 / ${slot.total}`;
               note = "无法行动";
               stateClass = "spent";
             }
@@ -966,8 +984,14 @@ export function TurnActionResources({ character, actor, encounter }) {
               note = "等待回合";
               stateClass = "waiting";
             } else {
-              value = slot.used ? "0 / 1" : "1 / 1";
-              note = slot.used ? "已使用" : slot.reaction ? "需满足触发条件" : "可用";
+              value = `${slot.used ? 0 : slot.remaining} / ${slot.total}`;
+              note = slot.used
+                ? "已使用"
+                : slot.reaction
+                  ? "需满足触发条件"
+                  : slot.hasExtra
+                    ? "含额外动作"
+                    : "可用";
               stateClass = slot.used ? "spent" : "ready";
             }
           }
@@ -982,12 +1006,12 @@ export function TurnActionResources({ character, actor, encounter }) {
           );
         })}
       </div>
-      <p className="turn-resource-note">在自己回合开始时恢复。附赠动作与反应需有对应能力或触发条件。</p>
+      <p className="turn-resource-note">在自己回合开始时恢复。动作如潮或加速术提供的额外动作自动计入本轮额度。</p>
     </section>
   );
 }
 
-export function CharacterStatusCard({
+export const CharacterStatusCard = React.memo(function CharacterStatusCard({
   character,
   actor,
   encounter,
@@ -996,15 +1020,24 @@ export function CharacterStatusCard({
   controlDisabled,
   onOpenLevelUp,
   levelUpDisabled = false,
+  onToggleEquip,
+  equipDisabled = false,
   statusReady = true,
 }) {
   const [isOpen, setIsOpen] = useState(primary);
   const [inventoryOpen, setInventoryOpen] = useState(true);
   const stats = character?.stats || {};
   const resources = Object.entries(actor?.resources || character?.resources || {});
-  const inventory = (actor?.items?.length ? actor.items : character?.inventory || []).filter(
-    (item) => Number(item?.quantity ?? 1) > 0,
-  );
+  const inventory = normalizeActiveInventory(actor?.items?.length ? actor.items : character?.inventory || []);
+  const equippedItems = inventory
+    .filter((item) => Boolean(item.is_equipped))
+    .sort((a, b) => equipSlotOrder(a) - equipSlotOrder(b));
+  const backpackItems = inventory.filter((item) => !item.is_equipped);
+  const hasEquippedShield = equippedItems.some((it) => isShieldItem(it));
+  const equippedLightTotal = equippedItems
+    .filter((it) => it.type === "weapon" && (it.properties || []).some((p) => p === "Light" || p === "轻型"))
+    .reduce((sum, it) => sum + Number(it.quantity || 1), 0);
+  const dualWieldReady = !hasEquippedShield && equippedLightTotal >= 2;
   const spells = actor?.spells || character?.spells || {};
   const cantrips = spells.cantrips || [];
   const prepared = spells.prepared || [];
@@ -1054,11 +1087,13 @@ export function CharacterStatusCard({
     const resolved = resolveSkillKey(expSkill);
     if (resolved && rankBySkillKey[resolved] > 0) rankBySkillKey[resolved] = 2;
   }
-  const attacks = actor?.attacks || [];
   const statuses = character?.status_effects || [];
   const defeatState = character?.defeat_state || "active";
 
   return (
+    <TooltipSpellProvider
+      spells={[spells.options, actor?.referenced_spells, character?.referenced_spells]}
+    >
     <details
       className={`party-card ${primary ? "party-card-primary" : ""}`}
       open={isOpen}
@@ -1282,16 +1317,85 @@ export function CharacterStatusCard({
             )}
           </section>
         )}
-        {attacks.length > 0 && (
-          <section className="sheet-section">
-            <h4>攻击</h4>
-            {attacks.slice(0, 5).map((attack) => (
-              <div key={`${character.character_id}-${localizeName(attack)}`} className="sheet-row">
-                <span>{formatAttackSummary(attack)}</span>
-              </div>
-            ))}
-          </section>
-        )}
+        <section className="sheet-section equip-section">
+          <div className="equip-section-head">
+            <h4>装备栏</h4>
+            <span>{equippedItems.length} 项</span>
+          </div>
+          {equippedItems.length === 0 ? (
+            <p className="empty-text">未穿戴武器或护甲（可在下方行囊点击「装备」）。</p>
+          ) : (
+            <div className="equipment-slot-list compact">
+              {equippedItems.map((item) => {
+                const rawProps = item.properties || [];
+                const displayProps = item.properties_display || rawProps;
+                const qty = Number(item.quantity || 1);
+                const statLine = formatEquipStatLine(item, { dualWieldReady });
+                const isBodyArmorLocked = isBodyArmorLockedInCombat(item, inCombat);
+                return (
+                  <div key={`${character.character_id}-eq-${item._invIndex}-${item.name}`} className="equip-slot-card compact">
+                    <div className="equip-slot-main">
+                      <div className="equip-slot-title-row">
+                        <span className="equip-slot-tag">{equipSlotLabel(item)}</span>
+                        <strong>
+                          <DescriptionTooltip
+                            label={item.name_display || item.name}
+                            metadata={[equipSlotLabel(item), statLine].filter(Boolean)}
+                            description={
+                              item.description_display || item.description || item.notes_display || item.notes
+                            }
+                          />
+                        </strong>
+                        {qty > 1 && <em className="equip-qty">×{qty}</em>}
+                      </div>
+                      {statLine && <span className="equip-stat-line">{statLine}</span>}
+                      {(displayProps.length > 0 || item.weapon_mastery) && (
+                        <small className="equip-prop-line">
+                          {displayProps.map((prop, propIndex) => {
+                            const propTip = getWeaponPropertyTooltip(prop || rawProps[propIndex]);
+                            return (
+                              <React.Fragment key={`${item.name}-${prop}`}>
+                                {propIndex > 0 && " · "}
+                                <DescriptionTooltip
+                                  label={propTip.label}
+                                  metadata={propTip.metadata}
+                                  description={propTip.description}
+                                />
+                              </React.Fragment>
+                            );
+                          })}
+                          {item.weapon_mastery && (
+                            <>
+                              {displayProps.length > 0 && " · "}
+                              <span className="equip-mastery-pill">精通：{item.weapon_mastery}</span>
+                            </>
+                          )}
+                        </small>
+                      )}
+                    </div>
+                    {onToggleEquip && (
+                      <button
+                        type="button"
+                        className="equip-toggle-btn is-unequip"
+                        disabled={equipDisabled || isBodyArmorLocked}
+                        title={isBodyArmorLocked ? "战斗进行中无法穿脱护甲" : "卸下并收回行囊"}
+                        onClick={() =>
+                          onToggleEquip(character.character_id, {
+                            item_name: item.name,
+                            item_index: item._invIndex,
+                            is_equipped: false,
+                          })
+                        }
+                      >
+                        卸下
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
         {(character.appearance || character.personality || character.backstory) && (
           <details className="sheet-section">
             <summary>人设扮演卷宗</summary>
@@ -1348,13 +1452,17 @@ export function CharacterStatusCard({
             <div className="timeline-content">
               {[...(character.origin_feat ? [character.origin_feat] : []), ...earnedFeats].map((featName, idx) => {
                 const info = getFeatTooltip(featName);
+                const miSummary = formatMagicInitiateChoiceSummary(character, featName);
+                const mergedDesc = miSummary
+                  ? [miSummary, info.description].filter(Boolean).join("\n\n")
+                  : info.description;
                 return (
                   <React.Fragment key={`${featName}-${idx}`}>
                     {idx > 0 && "、"}
                     <DescriptionTooltip
                       label={info.label || localizeOriginFeat(featName)}
                       metadata={info.metadata}
-                      description={info.description}
+                      description={mergedDesc}
                     />
                   </React.Fragment>
                 );
@@ -1478,28 +1586,29 @@ export function CharacterStatusCard({
           onToggle={(event) => setInventoryOpen(event.currentTarget.open)}
         >
           <summary>
-            <h4>物品栏</h4>
-            <span>{inventory.length} 项</span>
+            <h4>物品栏（行囊）</h4>
+            <span>{backpackItems.length} 项</span>
           </summary>
-          {inventory.length === 0 ? (
-            <p className="empty-text">没有记录物品。</p>
-          ) : (
-            inventory.map((item, index) => (
-              <div key={`${character.character_id}-item-${item.name}-${index}`} className="inventory-row">
-                <DescriptionTooltip
-                  label={item.name_display || item.name}
-                  description={item.description_display || item.description || item.notes_display || item.notes}
-                  metadata={[item.type_display || localizeEquipmentType(item.type)]}
-                />
-                <small>
-                  {formatEquipmentLine(item) || item.type_display || localizeEquipmentType(item.type)}
-                  {item.effect_summary && <span className="item-effect-summary">{item.effect_summary}</span>}
-                </small>
-              </div>
-            ))
-          )}
+          <BackpackLedger
+            compact
+            items={backpackItems}
+            inCombat={inCombat}
+            dualWieldReady={dualWieldReady}
+            equipDisabled={equipDisabled}
+            onToggleEquip={
+              onToggleEquip
+                ? (item) =>
+                    onToggleEquip(character.character_id, {
+                      item_name: item.name,
+                      item_index: item._invIndex,
+                      is_equipped: true,
+                    })
+                : undefined
+            }
+          />
         </details>
       </div>
     </details>
+    </TooltipSpellProvider>
   );
-}
+});

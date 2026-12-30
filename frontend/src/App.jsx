@@ -160,6 +160,8 @@ import {
   spawnEncounterTemplate,
   startEncounter,
   streamTurn,
+  toggleGameCharacterEquip,
+  toggleStandaloneCharacterEquip,
   updateCharacterPersona,
   updateCombatControl,
   updateModelConfig,
@@ -199,6 +201,7 @@ export default function App() {
     species: [],
     backgrounds: [],
     origin_feats: [],
+    magic_initiate_options: {},
     classes: [],
     equipment_shop_items: [],
   });
@@ -240,6 +243,7 @@ export default function App() {
   const [selectedCharacter, setSelectedCharacter] = useState(null);
   const [isCharacterLoading, setIsCharacterLoading] = useState(false);
   const [isPersonaSaving, setIsPersonaSaving] = useState(false);
+  const [isEquipSaving, setIsEquipSaving] = useState(false);
   const [adventureOpeningDrafts, setAdventureOpeningDrafts] = useState({});
   const [rewriteTarget, setRewriteTarget] = useState(null);
   const [retryingMessageIndex, setRetryingMessageIndex] = useState(null);
@@ -262,6 +266,10 @@ export default function App() {
   const activeGameIdRef = useRef(null);
   const currentStateVersionRef = useRef("");
   const activeStreamAbortRef = useRef(null);
+  const localTurnMutationRef = useRef(null);
+  const activeInFlightWatchGameRef = useRef(null);
+  const lastFocusCheckAtRef = useRef(0);
+  const prevMessageCountRef = useRef(0);
   const inFlightPollTokenRef = useRef(0);
   const latestTurnNumberRef = useRef(0);
   const gameLifecycleRef = useRef(0);
@@ -274,6 +282,7 @@ export default function App() {
       species: rules.species || [],
       backgrounds: rules.backgrounds || [],
       origin_feats: rules.origin_feats || [],
+      magic_initiate_options: rules.magic_initiate_options || {},
       classes: rules.classes || [],
       equipment_shop_items: rules.equipment_shop_items || [],
     });
@@ -370,10 +379,18 @@ export default function App() {
   }, [activeGameId]);
 
   useEffect(() => {
+    const messageCountChanged = messages.length !== prevMessageCountRef.current;
+    prevMessageCountRef.current = messages.length;
+    const container = chatWindowRef.current;
+    if (container && isLoading && !messageCountChanged) {
+      const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (distanceFromBottom > 140) return;
+    }
     messagesEndRef.current?.scrollIntoView({ behavior: isLoading ? "auto" : "smooth" });
-  }, [messages, workflowEvents, isLoading, dmThinking.output]);
+  }, [messages, isLoading, dmThinking.output]);
 
   useEffect(() => {
+    if (!SHOW_DM_CONTROLS_IN_PLAYER_SESSION) return;
     const nextDrafts = {};
     for (const combatant of gameState?.encounter?.initiative_order
       ?.map((id) => gameState?.encounter?.combatants?.[id])
@@ -389,6 +406,7 @@ export default function App() {
     species: charDraft.species || "Human",
     origin_feat: charDraft.origin_feat || "",
     species_choices: charDraft.species_choices || {},
+    feat_choices: charDraft.feat_choices || {},
     level: Number(charDraft.level || 1),
     subclass_id: charDraft.subclass_id || "",
     stats: charDraft.stats,
@@ -1215,6 +1233,8 @@ export default function App() {
 
   function beginGameLifecycle(gameId) {
     abortActiveStreamSession("reset");
+    localTurnMutationRef.current = null;
+    activeInFlightWatchGameRef.current = null;
     inFlightPollTokenRef.current += 1;
     const lifecycleToken = gameLifecycleRef.current + 1;
     gameLifecycleRef.current = lifecycleToken;
@@ -1232,6 +1252,8 @@ export default function App() {
 
   function leaveGame() {
     abortActiveStreamSession("reset");
+    localTurnMutationRef.current = null;
+    activeInFlightWatchGameRef.current = null;
     inFlightPollTokenRef.current += 1;
     gameLifecycleRef.current += 1;
     gameSyncRequestRef.current += 1;
@@ -1266,15 +1288,24 @@ export default function App() {
     { manageLoading = true, statusNotice = "" } = {},
   ) {
     const pollToken = ++inFlightPollTokenRef.current;
+    activeInFlightWatchGameRef.current = gameId;
     const baseStateVersion = String(initialInFlight?.base_state_version || currentStateVersionRef.current || "");
     const submittedMessage = String(initialInFlight?.player_message || "").trim();
     const turnKind = String(initialInFlight?.kind || "turn");
+    const makePreviewFingerprint = (snap) =>
+      snap
+        ? `${snap.turn_id || ""}:${snap.updated_at_ms || 0}:${(snap.output_preview || "").length}:${snap.waiting_for_model}:${snap.retry_message || ""}:${(snap.roll_records || []).length}`
+        : "";
+    let lastPreviewKey = makePreviewFingerprint(initialInFlight);
+    let pollAttempt = 0;
     if (manageLoading && isCurrentGameLifecycle(gameId, lifecycleToken)) {
       setIsLoading(true);
     }
     try {
       while (isCurrentGameLifecycle(gameId, lifecycleToken) && inFlightPollTokenRef.current === pollToken) {
-        await new Promise((resolve) => setTimeout(resolve, 1600));
+        const delayMs = pollAttempt < 4 ? 1600 : pollAttempt < 12 ? 2400 : 3200;
+        pollAttempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         if (!isCurrentGameLifecycle(gameId, lifecycleToken) || inFlightPollTokenRef.current !== pollToken) {
           return { committed: false, cancelled: true };
         }
@@ -1289,9 +1320,14 @@ export default function App() {
           return { committed: false, cancelled: true };
         }
         if (latest?.in_flight_turn) {
-          applyGameSnapshot(latest, undefined, { statusNotice });
+          const nextPreviewKey = makePreviewFingerprint(latest.in_flight_turn);
+          if (nextPreviewKey !== lastPreviewKey) {
+            lastPreviewKey = nextPreviewKey;
+            applyGameSnapshot(latest, undefined, { statusNotice });
+          }
           continue;
         }
+        activeInFlightWatchGameRef.current = null;
         await syncGame(gameId, latest, { lifecycleToken, skipInFlightWatch: true });
         const committed = Boolean(
           baseStateVersion && latest?.state_version && latest.state_version !== baseStateVersion,
@@ -1329,6 +1365,9 @@ export default function App() {
       }
       return { committed: false, cancelled: true };
     } finally {
+      if (inFlightPollTokenRef.current === pollToken && activeInFlightWatchGameRef.current === gameId) {
+        activeInFlightWatchGameRef.current = null;
+      }
       if (manageLoading && isCurrentGameLifecycle(gameId, lifecycleToken) && inFlightPollTokenRef.current === pollToken) {
         setIsLoading(false);
       }
@@ -1341,6 +1380,9 @@ export default function App() {
 
     if (!state?.in_flight_turn) {
       inFlightPollTokenRef.current += 1;
+      if (activeInFlightWatchGameRef.current === gameId) {
+        activeInFlightWatchGameRef.current = null;
+      }
     }
 
     const syncRequestId = gameSyncRequestRef.current + 1;
@@ -1355,13 +1397,23 @@ export default function App() {
         statusNotice: options.statusNotice || "",
       });
     }
+    const hasFreshProvidedOptions = Boolean(
+      options.actionOptions &&
+        state?.state_version &&
+        options.actionOptions.state_version === state.state_version,
+    );
+    if (hasFreshProvidedOptions || state?.in_flight_turn) {
+      return;
+    }
     const expectedTurnNumber = Number(state?.turn_number || 0);
+    const expectedStateVersion = String(state?.state_version || "");
     void loadActionOptions(gameId)
       .then((nextActionOptions) => {
         if (
           isCurrentGameLifecycle(gameId, lifecycleToken) &&
           gameSyncRequestRef.current === syncRequestId &&
-          latestTurnNumberRef.current === expectedTurnNumber
+          latestTurnNumberRef.current === expectedTurnNumber &&
+          (!expectedStateVersion || currentStateVersionRef.current === expectedStateVersion)
         ) {
           setActionOptions(nextActionOptions || { actors: [] });
         }
@@ -1377,6 +1429,16 @@ export default function App() {
       const gameId = activeGameIdRef.current;
       const lifecycleToken = gameLifecycleRef.current;
       if (!gameId) return;
+      if (
+        activeStreamAbortRef.current?.gameId === gameId ||
+        localTurnMutationRef.current === gameId ||
+        activeInFlightWatchGameRef.current === gameId
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastFocusCheckAtRef.current < 2000) return;
+      lastFocusCheckAtRef.current = now;
       void loadGame(gameId)
         .then(async (latest) => {
           if (!isCurrentGameLifecycle(gameId, lifecycleToken) || !latest) return;
@@ -1399,7 +1461,12 @@ export default function App() {
                 : current,
             );
             setError("");
-          } else if (latest.in_flight_turn && !activeStreamAbortRef.current) {
+          } else if (
+            latest.in_flight_turn &&
+            !activeStreamAbortRef.current &&
+            localTurnMutationRef.current !== gameId &&
+            activeInFlightWatchGameRef.current !== gameId
+          ) {
             await syncGame(gameId, latest, {
               lifecycleToken,
               statusNotice: "已切回页面，正在同步后台主持进度…",
@@ -1769,6 +1836,18 @@ export default function App() {
     setError("");
     setCharDraft((p) => {
       const nextChoices = { ...(p.species_choices || {}), [key]: value };
+      if (key === "origin_feat") {
+        const miOpt = builder.magic_initiate_options?.[value];
+        if (miOpt) {
+          nextChoices.magic_initiate_ability = miOpt.default_ability || "INT";
+          nextChoices.magic_initiate_cantrips = [];
+          nextChoices.magic_initiate_spell = "";
+        } else {
+          delete nextChoices.magic_initiate_ability;
+          delete nextChoices.magic_initiate_cantrips;
+          delete nextChoices.magic_initiate_spell;
+        }
+      }
       const nextProf = { ...(p.skill_proficiencies || {}) };
       if ((key === "skill" || key === "keen_senses_skill") && value) {
         delete nextProf[value];
@@ -1777,6 +1856,24 @@ export default function App() {
         ...p,
         species_choices: nextChoices,
         skill_proficiencies: nextProf,
+      };
+    });
+  }
+
+  function updateOriginMagicInitiate(patch) {
+    setError("");
+    setCharDraft((p) => {
+      const prevOrigin = p.feat_choices?.origin || {};
+      return {
+        ...p,
+        feat_choices: {
+          ...(p.feat_choices || {}),
+          origin: {
+            ...prevOrigin,
+            feat_id: p.origin_feat,
+            ...patch,
+          },
+        },
       };
     });
   }
@@ -1839,11 +1936,26 @@ export default function App() {
       ) {
         nextSpChoices.keen_senses_skill = "";
       }
+      const nextFeatChoices = { ...(p.feat_choices || {}) };
+      const bgMiOpt = builder.magic_initiate_options?.[bg?.origin_feat || ""];
+      if (bgMiOpt) {
+        if (nextFeatChoices.origin?.feat_id !== bg?.origin_feat) {
+          nextFeatChoices.origin = {
+            feat_id: bg.origin_feat,
+            spellcasting_ability: bgMiOpt.default_ability || "WIS",
+            cantrips: [],
+            spell: "",
+          };
+        }
+      } else {
+        delete nextFeatChoices.origin;
+      }
       return {
         ...p,
         background_name: name,
         origin_feat: bg?.origin_feat || "",
         species_choices: nextSpChoices,
+        feat_choices: nextFeatChoices,
         skill_proficiencies: nextSkills,
         expertise_skills: [],
       };
@@ -1946,6 +2058,24 @@ export default function App() {
           return `请先完成种族特性选择：${field.label}。`;
         }
       }
+      const spMiOpt = builder.magic_initiate_options?.[charDraft.species_choices?.origin_feat || ""];
+      if (charDraft.species === "Human" && spMiOpt) {
+        const cList = charDraft.species_choices?.magic_initiate_cantrips || [];
+        if (cList.length !== 2) return `请为人类博才多艺【${spMiOpt.feat_display}】选择 2 道戏法。`;
+        if (!String(charDraft.species_choices?.magic_initiate_spell || "").trim()) {
+          return `请为人类博才多艺【${spMiOpt.feat_display}】选择 1 道一环法术。`;
+        }
+      }
+      const bgMiOpt = builder.magic_initiate_options?.[charDraft.origin_feat || ""];
+      if (bgMiOpt) {
+        const origSpec = charDraft.feat_choices?.origin || {};
+        if ((origSpec.cantrips || []).length !== 2) {
+          return `请为出身背景【${bgMiOpt.feat_display}】选择 2 道戏法。`;
+        }
+        if (!String(origSpec.spell || "").trim()) {
+          return `请为出身背景【${bgMiOpt.feat_display}】选择 1 道一环法术。`;
+        }
+      }
     }
 
     if (stepIndex === 1) {
@@ -2039,6 +2169,7 @@ export default function App() {
         backstory: String(charDraft.backstory || "").trim(),
         species: charDraft.species,
         species_choices: charDraft.species_choices || {},
+        feat_choices: charDraft.feat_choices || {},
         background_name: charDraft.background_name,
         origin_feat: charDraft.origin_feat,
         class_name: charDraft.class_name,
@@ -2167,6 +2298,23 @@ export default function App() {
     }
   }
 
+  async function handleToggleStandaloneEquip(characterId, equipPayload) {
+    if (!characterId || isEquipSaving) return;
+    setIsEquipSaving(true);
+    setError("");
+    try {
+      const result = await toggleStandaloneCharacterEquip(characterId, equipPayload);
+      if (result?.character) {
+        setSelectedCharacter(result.character);
+      }
+      await refreshLobby().catch(() => {});
+    } catch (err) {
+      setError(err.message || "切换装备状态失败。");
+    } finally {
+      setIsEquipSaving(false);
+    }
+  }
+
   function updateAdventureOpeningDraft(key, patch) {
     setAdventureOpeningDrafts((prev) => ({
       ...prev,
@@ -2183,19 +2331,28 @@ export default function App() {
     if (!gameId || isGameMutationBusy || localActionsLocked || !isCurrentGameLifecycle(gameId, lifecycleToken)) {
       return;
     }
+    localTurnMutationRef.current = gameId;
     setIsLoading(true);
     setPendingAdventureId(pendingKey);
     setError("");
     try {
       const result = await selectAdventure(gameId, adventureId, options);
+      if (localTurnMutationRef.current === gameId) {
+        localTurnMutationRef.current = null;
+      }
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
       await syncGame(gameId, result.game_state, { lifecycleToken });
     } catch (err) {
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) setError(err.message || "选择冒险失败。");
     } finally {
+      if (localTurnMutationRef.current === gameId) {
+        localTurnMutationRef.current = null;
+      }
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
         setPendingAdventureId(null);
-        setIsLoading(false);
+        if (activeInFlightWatchGameRef.current !== gameId) {
+          setIsLoading(false);
+        }
       }
     }
   }
@@ -2203,7 +2360,9 @@ export default function App() {
   function createTurnStreamHandlers(gameId, lifecycleToken) {
     const pushWorkflowEvent = (event) => {
       if (!isCurrentGameLifecycle(gameId, lifecycleToken)) return;
-      setWorkflowEvents((prev) => [...prev.slice(-29), event]);
+      if (SHOW_WORKFLOW_TRACE_IN_PLAYER_SESSION) {
+        setWorkflowEvents((prev) => [...prev.slice(-29), event]);
+      }
       setDmThinking((current) => {
         const previous = current.events[current.events.length - 1];
         if (
@@ -2519,7 +2678,7 @@ export default function App() {
       }
     } finally {
       clearStreamSession(streamSession);
-      if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
+      if (isCurrentGameLifecycle(gameId, lifecycleToken) && activeInFlightWatchGameRef.current !== gameId) {
         setDmThinking((current) =>
           current.status === "running" ? { ...current, status: "completed", expanded: false } : current,
         );
@@ -2605,7 +2764,7 @@ export default function App() {
       }
     } finally {
       clearStreamSession(streamSession);
-      if (isCurrentGameLifecycle(gameId, lifecycleToken)) {
+      if (isCurrentGameLifecycle(gameId, lifecycleToken) && activeInFlightWatchGameRef.current !== gameId) {
         setIsLoading(false);
         setRetryingMessageIndex(null);
       }
@@ -2718,7 +2877,9 @@ export default function App() {
       }
     } finally {
       clearStreamSession(streamSession);
-      if (isCurrentGameLifecycle(gameId, lifecycleToken)) setIsLoading(false);
+      if (isCurrentGameLifecycle(gameId, lifecycleToken) && activeInFlightWatchGameRef.current !== gameId) {
+        setIsLoading(false);
+      }
     }
   }
 
@@ -2760,6 +2921,26 @@ export default function App() {
       if (isCurrentGameLifecycle(gameId, lifecycleToken)) setError(err.message || "切换控制失败。");
     } finally {
       setIsControlSaving(false);
+    }
+  }
+
+  async function handleToggleGameEquip(characterId, equipPayload) {
+    if (!activeGameId || !gameState || isEquipSaving) return;
+    if (!allowLocalMutation()) return;
+    const gameId = activeGameId;
+    const lifecycleToken = gameLifecycleRef.current;
+    setIsEquipSaving(true);
+    setError("");
+    try {
+      const result = await toggleGameCharacterEquip(gameId, characterId, {
+        ...equipPayload,
+        state_version: gameState.state_version || "",
+      });
+      await syncGame(gameId, result.game_state, { lifecycleToken, actionOptions: result.action_options });
+    } catch (err) {
+      if (isCurrentGameLifecycle(gameId, lifecycleToken)) setError(err.message || "切换装备状态失败。");
+    } finally {
+      setIsEquipSaving(false);
     }
   }
 
@@ -3478,6 +3659,8 @@ export default function App() {
                     character={selectedCharacter}
                     onSavePersona={handleSaveCharacterPersona}
                     isPersonaSaving={isPersonaSaving}
+                    onToggleEquip={handleToggleStandaloneEquip}
+                    equipDisabled={isEquipSaving}
                   />
                 )}
               </section>
@@ -3758,6 +3941,13 @@ export default function App() {
                             {(selectedSpeciesDef.choice_schema.fields || []).map((field) => {
                               const currentVal = charDraft.species_choices?.[field.key] || "";
                               if (field.kind === "origin_feat") {
+                                const humanMiOpt = builder.magic_initiate_options?.[currentVal];
+                                const humanMiCantrips = charDraft.species_choices?.magic_initiate_cantrips || [];
+                                const humanMiSpell = charDraft.species_choices?.magic_initiate_spell || "";
+                                const humanMiAbility =
+                                  charDraft.species_choices?.magic_initiate_ability ||
+                                  humanMiOpt?.default_ability ||
+                                  "INT";
                                 return (
                                   <div key={field.key} className="species-subchoice-group">
                                     <label>{field.label}</label>
@@ -3790,6 +3980,90 @@ export default function App() {
                                         );
                                       })}
                                     </div>
+                                    {humanMiOpt && (
+                                      <div className="species-subchoice-box" style={{ marginTop: "0.75rem" }}>
+                                        <div className="species-subchoice-group">
+                                          <label>{humanMiOpt.feat_display} · 施法属性</label>
+                                          <div className="btn-row">
+                                            {[
+                                              { id: "INT", label: "智力" },
+                                              { id: "WIS", label: "感知" },
+                                              { id: "CHA", label: "魅力" },
+                                            ].map((ab) => (
+                                              <button
+                                                key={ab.id}
+                                                type="button"
+                                                className={humanMiAbility === ab.id ? "btn-primary" : "btn-secondary"}
+                                                onClick={() =>
+                                                  updateDraftSpeciesChoice("magic_initiate_ability", ab.id)
+                                                }
+                                              >
+                                                {ab.label}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        </div>
+                                        <div className="species-subchoice-group">
+                                          <label>
+                                            {humanMiOpt.feat_display} · 选择 2 道戏法（已选 {humanMiCantrips.length}/2）
+                                          </label>
+                                          <div className="class-grid skill-choice-grid">
+                                            {(humanMiOpt.cantrips || []).map((sp) => {
+                                              const isSel = humanMiCantrips.includes(sp.name);
+                                              return (
+                                                <ChoiceButton
+                                                  key={sp.name}
+                                                  className="skill-choice-card"
+                                                  selected={isSel}
+                                                  disabled={!isSel && humanMiCantrips.length >= 2}
+                                                  onClick={() => {
+                                                    const next = isSel
+                                                      ? humanMiCantrips.filter((x) => x !== sp.name)
+                                                      : [...humanMiCantrips, sp.name].slice(0, 2);
+                                                    updateDraftSpeciesChoice("magic_initiate_cantrips", next);
+                                                  }}
+                                                >
+                                                  <strong>
+                                                    <DescriptionTooltip
+                                                      insideButton
+                                                      label={sp.name}
+                                                      metadata={[sp.casting_time, sp.range, sp.duration].filter(Boolean)}
+                                                      description={sp.description}
+                                                    />
+                                                  </strong>
+                                                  <span className="choice-note">{sp.casting_time || "戏法"}</span>
+                                                </ChoiceButton>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                        <div className="species-subchoice-group">
+                                          <label>{humanMiOpt.feat_display} · 选择 1 道常驻一环法术（每长休免费 1 次）</label>
+                                          <div className="class-grid skill-choice-grid">
+                                            {(humanMiOpt.level1_spells || []).map((sp) => (
+                                              <ChoiceButton
+                                                key={sp.name}
+                                                className="skill-choice-card"
+                                                selected={humanMiSpell === sp.name}
+                                                onClick={() =>
+                                                  updateDraftSpeciesChoice("magic_initiate_spell", sp.name)
+                                                }
+                                              >
+                                                <strong>
+                                                  <DescriptionTooltip
+                                                    insideButton
+                                                    label={sp.name}
+                                                    metadata={[sp.casting_time, sp.range, sp.duration].filter(Boolean)}
+                                                    description={sp.description}
+                                                  />
+                                                </strong>
+                                                <span className="choice-note">{sp.casting_time || "1环法术"}</span>
+                                              </ChoiceButton>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               }
@@ -3959,6 +4233,94 @@ export default function App() {
                         "选择背景后自动获得对应起源专长与两项技能熟练"
                       )}
                     </div>
+                    {(() => {
+                      const bgMiOpt = builder.magic_initiate_options?.[charDraft.origin_feat || ""];
+                      if (!bgMiOpt) return null;
+                      const origSpec = charDraft.feat_choices?.origin || {};
+                      const selCantrips = origSpec.cantrips || [];
+                      const selSpell = origSpec.spell || "";
+                      const selAb = origSpec.spellcasting_ability || bgMiOpt.default_ability || "WIS";
+                      return (
+                        <div className="species-subchoice-box" style={{ marginTop: "0.75rem" }}>
+                          <div className="species-subchoice-group">
+                            <label>{bgMiOpt.feat_display} · 施法属性</label>
+                            <div className="btn-row">
+                              {[
+                                { id: "INT", label: "智力" },
+                                { id: "WIS", label: "感知" },
+                                { id: "CHA", label: "魅力" },
+                              ].map((ab) => (
+                                <button
+                                  key={ab.id}
+                                  type="button"
+                                  className={selAb === ab.id ? "btn-primary" : "btn-secondary"}
+                                  onClick={() => updateOriginMagicInitiate({ spellcasting_ability: ab.id })}
+                                >
+                                  {ab.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="species-subchoice-group">
+                            <label>
+                              {bgMiOpt.feat_display} · 选择 2 道戏法（已选 {selCantrips.length}/2）
+                            </label>
+                            <div className="class-grid skill-choice-grid">
+                              {(bgMiOpt.cantrips || []).map((sp) => {
+                                const isSel = selCantrips.includes(sp.name);
+                                return (
+                                  <ChoiceButton
+                                    key={sp.name}
+                                    className="skill-choice-card"
+                                    selected={isSel}
+                                    disabled={!isSel && selCantrips.length >= 2}
+                                    onClick={() => {
+                                      const next = isSel
+                                        ? selCantrips.filter((x) => x !== sp.name)
+                                        : [...selCantrips, sp.name].slice(0, 2);
+                                      updateOriginMagicInitiate({ cantrips: next });
+                                    }}
+                                  >
+                                    <strong>
+                                      <DescriptionTooltip
+                                        insideButton
+                                        label={sp.name}
+                                        metadata={[sp.casting_time, sp.range, sp.duration].filter(Boolean)}
+                                        description={sp.description}
+                                      />
+                                    </strong>
+                                    <span className="choice-note">{sp.casting_time || "戏法"}</span>
+                                  </ChoiceButton>
+                                );
+                              })}
+                            </div>
+                          </div>
+                          <div className="species-subchoice-group">
+                            <label>{bgMiOpt.feat_display} · 选择 1 道常驻一环法术（每长休免费 1 次）</label>
+                            <div className="class-grid skill-choice-grid">
+                              {(bgMiOpt.level1_spells || []).map((sp) => (
+                                <ChoiceButton
+                                  key={sp.name}
+                                  className="skill-choice-card"
+                                  selected={selSpell === sp.name}
+                                  onClick={() => updateOriginMagicInitiate({ spell: sp.name })}
+                                >
+                                  <strong>
+                                    <DescriptionTooltip
+                                      insideButton
+                                      label={sp.name}
+                                      metadata={[sp.casting_time, sp.range, sp.duration].filter(Boolean)}
+                                      description={sp.description}
+                                    />
+                                  </strong>
+                                  <span className="choice-note">{sp.casting_time || "1环法术"}</span>
+                                </ChoiceButton>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <details className="persona-creator-card" open>
@@ -6596,6 +6958,8 @@ export default function App() {
                                 setLevelUpCharacterId(charId);
                               }}
                               levelUpDisabled={isGameMutationBusy || localActionsLocked}
+                              onToggleEquip={handleToggleGameEquip}
+                              equipDisabled={isGameMutationBusy || localActionsLocked || isEquipSaving}
                               statusReady={statusProjectionCurrent}
                             />
                           ))}

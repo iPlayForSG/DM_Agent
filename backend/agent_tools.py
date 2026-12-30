@@ -35,6 +35,105 @@ def merge_patch(current: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any
     return merged
 
 
+_IGNORED_DELTA_FIELDS = frozenset({
+    "chat_history",
+    "timeline",
+    "turn_traces",
+    "latest_tool_results",
+    "token_usage",
+    "last_turn_token_usage",
+    "state_version",
+    "updated_at",
+    "pending_turn",
+})
+
+
+def reconcile_state_delta(
+    accumulated: Dict[str, Any],
+    before_state: GameState,
+    after_state: GameState,
+    explicit_patch: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """合并显式 state_patch 与真实前后快照差异，自动补齐遗漏的原地修改并剔除已被删除的实体键。"""
+    merged = merge_patch(accumulated, explicit_patch) if explicit_patch else dict(accumulated)
+    before_raw = before_state.model_dump(mode="json")
+    after_raw = after_state.model_dump(mode="json")
+
+    for top_key, after_val in after_raw.items():
+        if top_key in _IGNORED_DELTA_FIELDS:
+            continue
+        before_val = before_raw.get(top_key)
+        if before_val == after_val:
+            continue
+        if top_key in ("characters", "scene_actors") and isinstance(after_val, dict) and isinstance(before_val, dict):
+            sub_delta = dict(merged.get(top_key) or {}) if isinstance(merged.get(top_key), dict) else {}
+            for eid, edata in after_val.items():
+                if before_val.get(eid) != edata:
+                    sub_delta[eid] = merge_patch(sub_delta[eid], edata) if isinstance(sub_delta.get(eid), dict) and isinstance(edata, dict) else edata
+            for stale_id in list(sub_delta.keys()):
+                if stale_id not in after_val:
+                    sub_delta.pop(stale_id, None)
+            if set(before_val.keys()) - set(after_val.keys()):
+                merged[top_key] = dict(after_val)
+            elif sub_delta:
+                merged[top_key] = sub_delta
+        elif top_key == "encounter" and isinstance(after_val, dict):
+            enc_before = before_val if isinstance(before_val, dict) else {}
+            enc_delta = dict(merged.get("encounter") or {}) if isinstance(merged.get("encounter"), dict) else {}
+            for ek, ev in after_val.items():
+                if ek == "combatants" and isinstance(ev, dict):
+                    cb_before = enc_before.get("combatants") if isinstance(enc_before.get("combatants"), dict) else {}
+                    cb_delta = dict(enc_delta.get("combatants") or {}) if isinstance(enc_delta.get("combatants"), dict) else {}
+                    for cid, cdata in ev.items():
+                        if cb_before.get(cid) != cdata:
+                            cb_delta[cid] = merge_patch(cb_delta[cid], cdata) if isinstance(cb_delta.get(cid), dict) and isinstance(cdata, dict) else cdata
+                    for stale_cid in list(cb_delta.keys()):
+                        if stale_cid not in ev:
+                            cb_delta.pop(stale_cid, None)
+                    if set(cb_before.keys()) - set(ev.keys()):
+                        enc_delta["combatants"] = dict(ev)
+                    elif cb_delta:
+                        enc_delta["combatants"] = cb_delta
+                elif enc_before.get(ek) != ev:
+                    enc_delta[ek] = ev
+            if enc_delta:
+                merged["encounter"] = enc_delta
+        elif top_key == "world" and isinstance(after_val, dict) and isinstance(before_val, dict):
+            w_delta = dict(merged.get("world") or {}) if isinstance(merged.get("world"), dict) else {}
+            for wk in ("entries", "prepared_encounters"):
+                w_after_map = after_val.get(wk) if isinstance(after_val.get(wk), dict) else {}
+                w_before_map = before_val.get(wk) if isinstance(before_val.get(wk), dict) else {}
+                if w_after_map != w_before_map:
+                    if set(w_before_map.keys()) - set(w_after_map.keys()):
+                        w_delta[wk] = dict(w_after_map)
+                    else:
+                        sub_w = dict(w_delta.get(wk) or {}) if isinstance(w_delta.get(wk), dict) else {}
+                        for wid, wdata in w_after_map.items():
+                            if w_before_map.get(wid) != wdata:
+                                sub_w[wid] = wdata
+                        for stale_wid in list(sub_w.keys()):
+                            if stale_wid not in w_after_map:
+                                sub_w.pop(stale_wid, None)
+                        w_delta[wk] = sub_w
+            if w_delta:
+                merged["world"] = w_delta
+        elif top_key not in merged:
+            merged[top_key] = after_val
+
+    # 最终一致性清理：若本回合较早步改过某实体、较晚步将其删除，确保删除态不被旧增量覆盖
+    for map_key in ("characters", "scene_actors"):
+        if isinstance(merged.get(map_key), dict) and isinstance(after_raw.get(map_key), dict):
+            for k in list(merged[map_key].keys()):
+                if k not in after_raw[map_key]:
+                    merged[map_key].pop(k, None)
+    if isinstance(merged.get("encounter"), dict) and isinstance(after_raw.get("encounter"), dict):
+        if isinstance(merged["encounter"].get("combatants"), dict) and isinstance(after_raw["encounter"].get("combatants"), dict):
+            for k in list(merged["encounter"]["combatants"].keys()):
+                if k not in after_raw["encounter"]["combatants"]:
+                    merged["encounter"]["combatants"].pop(k, None)
+    return merged
+
+
 @dataclass
 class AgentToolExecution:
     ok: bool
@@ -853,7 +952,7 @@ class AgentToolService:
         except ValueError as exc:
             return self._error(str(exc))
         # 合法检定失败仍保留动作消耗；参数/前提错误则完全不采用工作快照。
-        state.characters, state.encounter = work.characters, work.encounter
+        state.characters, state.encounter, state.scene_actors = work.characters, work.encounter, work.scene_actors
         state.granted_dice = work.granted_dice
         patch['granted_dice'] = [b.model_dump(mode='json') for b in state.granted_dice]
         spent_combat_action = bool(
@@ -890,7 +989,7 @@ class AgentToolService:
             patch = end_hiding(logic, actor_ref)
         except ValueError as exc:
             return self._error(str(exc))
-        state.characters, state.encounter = work.characters, work.encounter
+        state.characters, state.encounter, state.scene_actors = work.characters, work.encounter, work.scene_actors
         return self._success(tool_name="end_hiding", summary=f"{actor.name} 结束躲藏：{reason}",
                              payload={"actor_name": actor.name, "reason": reason, "ended": bool(patch)},
                              event_type="stealth_resolved", state_patch=patch)
@@ -1485,6 +1584,7 @@ class AgentToolService:
         distance_feet: Optional[float] = None,
         equivalent_weapon: str = "",
         roll_mode: str = "normal",
+        action_cost: str = "auto",
         cast_id: str = "",
         attacker_sees_invisible: bool = False,
         target_sees_invisible: bool = False,
@@ -1527,7 +1627,6 @@ class AgentToolService:
         logic = GameLogic(state)
         try:
             logic.require_current_actor(attacker_ref)
-            logic.require_turn_action_available("attack_target")
         except ValueError as exc:
             return self._error(str(exc))
 
@@ -1539,30 +1638,66 @@ class AgentToolService:
         requested_attack_bonus = attack_bonus
         requested_damage_expression = damage_expression
         attacker = self._linked_character(state, logic, attacker_ref)
+        effective_slot = "action"
+        is_offhand_light = False
+        is_light_weapon = False
         if attacker:
             try:
-                profile = {} if attack_mode != "normal" else self.rules_catalog.resolve_character_attack_profile(
+                base_profile = {} if attack_mode != "normal" else self.rules_catalog.resolve_character_attack_profile(
                     attacker,
                     attack_name=attack_name,
                     requested_attack_bonus=attack_bonus,
                     requested_damage_expression=damage_expression,
+                    offhand_light=False,
                 )
             except ValueError as exc:
                 return self._error(str(exc))
             if attack_mode != "normal":
                 from weapon_use import profile as use_profile
                 try:
-                    profile = use_profile(self.rules_catalog, attacker, attack_name, attack_mode, distance_feet,
-                                          damage_type, equivalent_weapon, reason, roll_mode)
+                    base_profile = use_profile(self.rules_catalog, attacker, attack_name, attack_mode, distance_feet,
+                                               damage_type, equivalent_weapon, reason, roll_mode)
                 except ValueError as exc:
                     return self._error(str(exc))
-                # 射程劣势留到规则层与躲藏、不可见等全部来源一起抵消。
+            w_props = {str(p).strip() for p in (base_profile.get("properties") or [])}
+            is_light_weapon = bool(w_props & {"Light", "轻型"})
+            is_two_handed = bool(w_props & {"Two-Handed", "双手"})
+            is_ranged = bool(w_props & {"Ranged", "远程"})
+            try:
+                effective_slot, is_offhand_light = logic.resolve_attack_action_slot(
+                    attacker,
+                    action_cost,
+                    is_light_weapon=is_light_weapon,
+                    is_two_handed=is_two_handed,
+                    is_ranged=is_ranged,
+                )
+            except ValueError as exc:
+                return self._error(str(exc))
+            if is_offhand_light and attack_mode == "normal":
+                profile = self.rules_catalog.resolve_character_attack_profile(
+                    attacker,
+                    attack_name=attack_name,
+                    requested_attack_bonus=attack_bonus,
+                    requested_damage_expression=damage_expression,
+                    offhand_light=True,
+                )
+            elif is_offhand_light and attack_mode == "thrown" and not self.rules_catalog.character_has_two_weapon_fighting(attacker):
+                profile = dict(base_profile)
+                m_die = re.match(r"^(\d+d\d+)([+-]\d+)?$", str(profile.get("damage_expression") or "").strip())
+                if m_die and m_die.group(2) and int(m_die.group(2)) > 0:
+                    profile["damage_expression"] = m_die.group(1)
+            else:
+                profile = base_profile
             attack_bonus = int(profile["attack_bonus"])
             damage_expression = str(profile["damage_expression"])
             damage_type = str(profile["damage_type"])
             resolved_attack_name = str(profile["attack_name"])
             modifier_source = "character_sheet"
         else:
+            try:
+                effective_slot, is_offhand_light = logic.resolve_attack_action_slot(None, action_cost)
+            except ValueError as exc:
+                return self._error(str(exc))
             from actor_gear import resolve_non_character_attack_profile
 
             cmb_attacker = logic.get_combatant(attacker_ref)
@@ -1637,23 +1772,37 @@ class AgentToolService:
         if concentration_check:
             payload["concentration_check"] = concentration_check
         try:
-            action_patch = logic.mark_current_action_used("attack_target")
+            action_patch = logic.mark_current_turn_slot_used(
+                effective_slot,
+                "attack_target",
+                is_light_weapon=is_light_weapon,
+            )
         except ValueError as exc:
             return self._error(str(exc))
+        payload["action_cost"] = effective_slot
+        payload["offhand_light"] = bool(is_offhand_light)
         in_combat = bool(state.encounter and state.encounter.active)
         atk_name_disp = self.library.localize_game_terms(resolved_attack_name) if resolved_attack_name else ""
         tag_parts: List[str] = []
         if atk_name_disp:
             tag_parts.append(atk_name_disp)
         if in_combat and state.encounter:
-            used_atks = int(state.encounter.turn_attacks_used or 1)
-            max_atks = int(state.encounter.turn_attacks_max or 1)
-            if max_atks > 1:
-                tag_parts.append(
-                    f"动作 · 多段攻击 1/{max_atks}" if used_atks == 1 else f"同动作追击 {used_atks}/{max_atks}"
-                )
+            if effective_slot == "bonus_action":
+                tag_parts.append("附赠动作 · 双持副手" if is_offhand_light else "附赠动作")
             else:
-                tag_parts.append("动作")
+                used_atks = int(state.encounter.turn_attacks_used or 1)
+                max_atks = int(state.encounter.turn_attacks_max or 1)
+                if max_atks > 1:
+                    sub_label = (
+                        f"动作 · 多段攻击 1/{max_atks}"
+                        if used_atks == 1
+                        else f"同动作追击 {used_atks}/{max_atks}"
+                    )
+                    if is_offhand_light:
+                        sub_label += " · 迅击副手"
+                    tag_parts.append(sub_label)
+                else:
+                    tag_parts.append("动作")
         tag_text = f"（{' · '.join(tag_parts)}）" if tag_parts else ""
         hit_display = attack_outcome_text(result)
         summary = (
@@ -1665,6 +1814,8 @@ class AgentToolService:
             summary += f"，{attack_damage_text(result)}"
             if damage_type:
                 summary += f" {damage_type_display}"
+            if result.get("damage_modifier_note"):
+                summary += f"（{result['damage_modifier_note']}）"
             summary += self._concentration_summary(concentration_check)
             if result["target_defeat_state"] != "active":
                 summary += f" | 目标{target_defeat_state_display}"
@@ -1751,7 +1902,7 @@ class AgentToolService:
             payload=payload,
             event_type="skill_check",
             content=reason,
-            state_patch=action_patch,
+            state_patch=GameLogic._merge_patches(result.get("patch") or {}, action_patch),
         )
 
     @staticmethod
@@ -1936,6 +2087,8 @@ class AgentToolService:
             damage_roll_total = 0
             damage_detail = ""
             damage_total = 0
+            dmg_mod_note = ""
+            clean_dmg_type = str(damage_type or "").strip()
             actor_label = logic.get_actor_name(source_ref) if source_ref else "豁免效果"
             if (not save_succeeded) or half_on_success:
                 with dice_context(
@@ -1948,6 +2101,12 @@ class AgentToolService:
                     raw_dmg, damage_detail = DiceRoller.roll(clean_damage_expr)
                 damage_roll_total = max(0, int(raw_dmg))
                 damage_total = (damage_roll_total // 2) if (save_succeeded and half_on_success) else damage_roll_total
+                if damage_total > 0 and clean_dmg_type:
+                    damage_total, dmg_mod_note = logic._apply_target_damage_modifiers(
+                        target_ref,
+                        damage_total,
+                        clean_dmg_type,
+                    )
             if damage_total > 0:
                 hp_result = logic.update_target_hp(target_ref, -damage_total)
                 if hp_result:
@@ -1958,7 +2117,6 @@ class AgentToolService:
                         dispatch(logic, "damage", source_ref=source_ref, target_ref=target_ref, amount=damage_total)
                         state_patch = GameLogic._merge_patches(state_patch, effect_patch(logic))
             final_actor = self._linked_character(state, logic, target_ref) or logic.get_combatant(target_ref)
-            clean_dmg_type = str(damage_type or "").strip()
             dmg_type_display = self.library.localize_game_terms(clean_dmg_type) if clean_dmg_type else ""
             payload.update(
                 {
@@ -1968,6 +2126,7 @@ class AgentToolService:
                     "damage_total": damage_total,
                     "damage_type": clean_dmg_type,
                     "damage_type_display": dmg_type_display,
+                    **({"damage_modifier_note": dmg_mod_note} if dmg_mod_note else {}),
                     "half_on_success": bool(half_on_success),
                     "target_hp_current": final_actor.hp_current if final_actor else None,
                     "target_defeat_state": getattr(final_actor, "defeat_state", "active") if final_actor else "active",
@@ -1975,14 +2134,29 @@ class AgentToolService:
             )
             if damage_total > 0:
                 type_suffix = f" {dmg_type_display}" if dmg_type_display else ""
-                hp_suffix = f"（HP {final_actor.hp_current}/{final_actor.hp_max}）" if final_actor else ""
+                mod_suffix = f"（{dmg_mod_note}）" if dmg_mod_note else ""
+                expr_suffix = f"（{clean_damage_expr}）" if clean_damage_expr else ""
+                show_hp = bool(
+                    final_actor
+                    and (
+                        hasattr(final_actor, "character_id")
+                        or str(getattr(final_actor, "linked_character_id", "") or "") in state.characters
+                        or (
+                            getattr(final_actor, "is_companion", False)
+                            and not getattr(final_actor, "conceal_companion_stats", False)
+                        )
+                    )
+                )
+                hp_suffix = f"（HP {final_actor.hp_current}/{final_actor.hp_max}）" if show_hp else ""
                 if save_succeeded and half_on_success:
-                    summary += f"，减半伤害 {damage_total}{type_suffix}{hp_suffix}"
+                    summary += f"，减半伤害 {damage_total}{type_suffix}{mod_suffix}{expr_suffix}{hp_suffix}"
                 else:
-                    summary += f"，伤害 {damage_total}{type_suffix}{hp_suffix}"
+                    summary += f"，伤害 {damage_total}{type_suffix}{mod_suffix}{expr_suffix}{hp_suffix}"
                 if final_actor and getattr(final_actor, "defeat_state", "active") != "active":
                     defeat_disp = self.library.localize_game_terms(final_actor.defeat_state.title())
                     defeat_suffix = f" | 目标{defeat_disp}"
+            elif dmg_mod_note:
+                summary += f"，免受伤害（{dmg_mod_note}）"
             else:
                 summary += "，免受伤害"
 
@@ -2065,10 +2239,19 @@ class AgentToolService:
                     cost_parts.append(f"消耗 {slot_lvl} 环法术位，余 {rem}/{tot}")
                 else:
                     cost_parts.append(f"消耗 {slot_lvl} 环法术位")
+            elif payload.get("free_cast_resource") or int(payload.get("spell_level") or 0) > 0:
+                cost_parts.append("免费施法 · 不耗法术位")
             elif in_combat:
                 cost_parts.append("戏法")
             cost_note = f"（{' · '.join(cost_parts)}）" if cost_parts else ""
         summary = f"{payload['caster_name']} 施放 {spell_display}{cost_note}"
+        direct_summaries = [
+            str(event.get("direct_summary")).strip()
+            for event in payload.get("effect_events", [])
+            if str(event.get("direct_summary") or "").strip()
+        ]
+        if direct_summaries:
+            summary += f" -> {'；'.join(direct_summaries)}"
         summaries = [event.get("summary") or (f"{event.get('spell_name', '')}：{event.get('reason', '')}" if event.get("type") == "effect_ended" else "") for event in payload.get("effect_events", [])]
         if any(summaries):
             summary += " | " + " | ".join(text for text in summaries if text)
@@ -2108,8 +2291,9 @@ class AgentToolService:
         item_name: str,
         quantity: int = 1,
         reason: str = "",
+        target_ref: str = "",
     ) -> AgentToolExecution:
-        from item_effects import item_action_cost
+        from item_effects import enrich_effect_fields, item_action_cost
         logic = GameLogic(state)
         user_preview, _ = logic._resolve_inventory_owner(user_ref)
         item_preview = logic.find_inventory_item(user_preview, item_name, require_positive_quantity=True)
@@ -2132,7 +2316,35 @@ class AgentToolService:
             and (not getattr(user, "is_companion", False) or getattr(user, "conceal_companion_stats", False))
         )
         item = result["item"]
-        action_cost = item_action_cost(item, item.name)
+        enriched_item, _ = enrich_effect_fields(item, library=self.library)
+        action_cost = item_action_cost(enriched_item, item.name)
+        merged_patch = dict(result["patch"] or {})
+        heal_total = 0
+        heal_details: List[str] = []
+        heal_target_name = ""
+        heal_hp_suffix = ""
+        if enriched_item.healing_expression:
+            eff_target_ref = str(target_ref or user_id).strip()
+            target_actor = logic.get_character(eff_target_ref) or logic.get_combatant(eff_target_ref)
+            if target_actor is not None:
+                heal_target_name = target_actor.name
+                for _ in range(max(1, int(result["quantity"] or 1))):
+                    with dice_context(
+                        kind="healing",
+                        actor=user.name,
+                        target=heal_target_name,
+                        label=self.library.localize_game_terms(item.name),
+                        dc=None,
+                    ):
+                        rolled_amt, rolled_det = DiceRoller.roll(enriched_item.healing_expression)
+                    heal_total += max(0, int(rolled_amt))
+                    heal_details.append(rolled_det)
+                if heal_total > 0:
+                    hp_res = logic.update_target_hp(eff_target_ref, heal_total)
+                    if hp_res and hp_res.get("patch"):
+                        merged_patch = GameLogic._merge_patches(merged_patch, hp_res["patch"])
+                    refreshed_target = logic.get_character(eff_target_ref) or logic.get_combatant(eff_target_ref) or target_actor
+                    heal_hp_suffix = f" -> {refreshed_target.name} HP +{heal_total} -> {refreshed_target.hp_current}/{refreshed_target.hp_max}"
         payload = {
             "user_id": user_id,
             "user_name": user.name,
@@ -2142,6 +2354,16 @@ class AgentToolService:
             "quantity_remaining": item.quantity,
             "action_cost": action_cost,
             "reason": reason,
+            **(
+                {
+                    "healing_expression": enriched_item.healing_expression,
+                    "healing_total": heal_total,
+                    "healing_detail": " + ".join(heal_details),
+                    "target_name": heal_target_name,
+                }
+                if enriched_item.healing_expression and heal_target_name
+                else {}
+            ),
         }
         in_combat = bool(state.encounter and state.encounter.active)
         if in_combat:
@@ -2152,7 +2374,7 @@ class AgentToolService:
             )
         else:
             item_cost_note = ""
-        summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}{item_cost_note}"
+        summary = f"{user.name} 使用 {result['quantity']} x {self.library.localize_game_terms(item.name)}{item_cost_note}{heal_hp_suffix}"
         if reason:
             summary += f" | {self.library.localize_game_terms(reason)}"
         try:
@@ -2165,7 +2387,7 @@ class AgentToolService:
             payload=payload,
             event_type="item_used",
             content=reason,
-            state_patch=GameLogic._merge_patches(result["patch"], action_patch),
+            state_patch=GameLogic._merge_patches(merged_patch, action_patch),
         )
 
     def use_feature(
@@ -2552,6 +2774,87 @@ class AgentToolService:
             status="success" if not errors else "warning",
         )
 
+    def _build_validated_party_character_draft(
+        self,
+        *,
+        clean_name: str,
+        class_name: str,
+        species: str,
+        background_name: str,
+        ability_scores: Optional[Dict[str, int]],
+        ability_generation_method: str,
+        skill_proficiencies: Optional[List[str]],
+        cantrips: Optional[List[str]],
+        prepared_spells: Optional[List[str]],
+        starter_option_id: str,
+        starter_choice_ids: Optional[Dict[str, str]],
+        alignment: str,
+        level: int,
+        subclass_id: str,
+        subclass_spell_variant: str,
+        bonus_spells: Optional[List[str]],
+        ability_increases: Optional[Dict[str, List[str]]],
+        expertise_skills: Optional[List[str]],
+        mystic_arcanum: Optional[Dict[str, str]],
+        gender: str,
+        appearance: str,
+        personality: str,
+        backstory: str,
+        species_choices: Optional[Dict[str, Any]],
+    ) -> tuple[Optional[Character], Optional[AgentToolExecution]]:
+        draft = Character(
+            name=clean_name,
+            gender=" ".join(str(gender or "").split()).strip(),
+            appearance=str(appearance or "").strip(),
+            personality=str(personality or "").strip(),
+            backstory=str(backstory or "").strip(),
+            level=level,
+            subclass_id=subclass_id,
+            subclass_spell_variant=subclass_spell_variant,
+            bonus_spells=bonus_spells or [],
+            ability_increases=ability_increases or {},
+            expertise_skills=[_canonical_skill_name(s) for s in (expertise_skills or []) if _canonical_skill_name(s)],
+            mystic_arcanum=mystic_arcanum or {},
+            species=str(species or "Human").strip() or "Human",
+            race=str(species or "Human").strip() or "Human",
+            species_choices=dict(species_choices or {}),
+            background_name=str(background_name or "").strip(),
+            class_name=str(class_name or "").strip(),
+            ability_generation_method=str(ability_generation_method or "standard_array").strip().lower(),
+            skill_proficiencies={
+                _canonical_skill_name(skill): 1
+                for skill in (skill_proficiencies or [])
+                if _canonical_skill_name(skill)
+            },
+            starter_option_id=str(starter_option_id or "").strip(),
+            starter_choice_ids={str(key): str(value) for key, value in (starter_choice_ids or {}).items()},
+            alignment=str(alignment or "Neutral").strip() or "Neutral",
+        )
+        if ability_scores:
+            draft.stats = Stats(
+                **{
+                    key: int(value)
+                    for key, value in ability_scores.items()
+                    if key in Stats.model_fields
+                }
+            )
+        draft.spells.cantrips = [str(item) for item in (cantrips or []) if str(item).strip()]
+        draft.spells.prepared = [str(item) for item in (prepared_spells or []) if str(item).strip()]
+
+        try:
+            draft = self.rules_catalog.apply_builder_defaults(draft)
+        except ValueError as exc:
+            return None, self._error(str(exc))
+        errors = self.rules_catalog.validate_character(draft, for_creation=True)
+        if errors:
+            return None, self._error(
+                "Character validation failed: " + "; ".join(errors),
+                response={"ok": False, "error": "Character validation failed", "errors": errors},
+            )
+
+        self.rules_catalog.unpack_character_equipment_packs(draft)
+        return draft, None
+
     def create_party_character(
         self,
         state: GameState,
@@ -2596,48 +2899,36 @@ class AgentToolService:
 
         if type(level) is not int or not 1 <= level <= 20:
             return self._error("角色等级必须为1到20的整数")
-        draft = Character(
-            name=clean_name, gender=" ".join(str(gender or "").split()).strip(),
-            appearance=str(appearance or "").strip(),
-            personality=str(personality or "").strip(),
-            backstory=str(backstory or "").strip(),
-            level=level, subclass_id=subclass_id,
-            subclass_spell_variant=subclass_spell_variant, bonus_spells=bonus_spells or [],
-            ability_increases=ability_increases or {}, expertise_skills=[_canonical_skill_name(s) for s in (expertise_skills or []) if _canonical_skill_name(s)],
-            mystic_arcanum=mystic_arcanum or {},
-            species=str(species or "Human").strip() or "Human",
-            race=str(species or "Human").strip() or "Human",
-            species_choices=dict(species_choices or {}),
-            background_name=str(background_name or "").strip(),
-            class_name=str(class_name or "").strip(),
-            ability_generation_method=str(ability_generation_method or "standard_array").strip().lower(),
-            skill_proficiencies={_canonical_skill_name(skill): 1 for skill in (skill_proficiencies or []) if _canonical_skill_name(skill)},
-            starter_option_id=str(starter_option_id or "").strip(),
-            starter_choice_ids={str(key): str(value) for key, value in (starter_choice_ids or {}).items()},
-            alignment=str(alignment or "Neutral").strip() or "Neutral",
+
+        draft, validation_error = self._build_validated_party_character_draft(
+            clean_name=clean_name,
+            class_name=class_name,
+            species=species,
+            background_name=background_name,
+            ability_scores=ability_scores,
+            ability_generation_method=ability_generation_method,
+            skill_proficiencies=skill_proficiencies,
+            cantrips=cantrips,
+            prepared_spells=prepared_spells,
+            starter_option_id=starter_option_id,
+            starter_choice_ids=starter_choice_ids,
+            alignment=alignment,
+            level=level,
+            subclass_id=subclass_id,
+            subclass_spell_variant=subclass_spell_variant,
+            bonus_spells=bonus_spells,
+            ability_increases=ability_increases,
+            expertise_skills=expertise_skills,
+            mystic_arcanum=mystic_arcanum,
+            gender=gender,
+            appearance=appearance,
+            personality=personality,
+            backstory=backstory,
+            species_choices=species_choices,
         )
-        if ability_scores:
-            draft.stats = Stats(**{
-                key: int(value)
-                for key, value in ability_scores.items()
-                if key in Stats.model_fields
-            })
-        draft.spells.cantrips = [str(item) for item in (cantrips or []) if str(item).strip()]
-        draft.spells.prepared = [str(item) for item in (prepared_spells or []) if str(item).strip()]
+        if validation_error is not None or draft is None:
+            return validation_error  # type: ignore[return-value]
 
-        try:
-            draft = self.rules_catalog.apply_builder_defaults(draft)
-        except ValueError as exc:
-            return self._error(str(exc))
-        errors = self.rules_catalog.validate_character(draft, for_creation=True)
-        if errors:
-            # 校验失败时绝不落地半成品角色，让模型带着具体错误重试。
-            return self._error(
-                "Character validation failed: " + "; ".join(errors),
-                response={"ok": False, "error": "Character validation failed", "errors": errors},
-            )
-
-        self.rules_catalog.unpack_character_equipment_packs(draft)
         state.characters[draft.character_id] = draft
         if set_active or not state.active_character_id:
             state.active_character_id = draft.character_id
@@ -2717,51 +3008,35 @@ class AgentToolService:
         if type(level) is not int or not 1 <= level <= 20:
             return self._error("角色等级必须为 1 到 20 的整数。")
 
-        draft = Character(
-            name=clean_name,
-            gender=" ".join(str(gender or "").split()).strip(),
-            appearance=str(appearance or "").strip(),
-            personality=str(personality or "").strip(),
-            backstory=str(backstory or "").strip(),
+        draft, validation_error = self._build_validated_party_character_draft(
+            clean_name=clean_name,
+            class_name=class_name,
+            species=species,
+            background_name=background_name,
+            ability_scores=ability_scores,
+            ability_generation_method=ability_generation_method,
+            skill_proficiencies=skill_proficiencies,
+            cantrips=cantrips,
+            prepared_spells=prepared_spells,
+            starter_option_id=starter_option_id,
+            starter_choice_ids=starter_choice_ids,
+            alignment=alignment,
             level=level,
             subclass_id=subclass_id,
             subclass_spell_variant=subclass_spell_variant,
-            bonus_spells=bonus_spells or [],
-            ability_increases=ability_increases or {},
-            expertise_skills=[_canonical_skill_name(s) for s in (expertise_skills or []) if _canonical_skill_name(s)],
-            mystic_arcanum=mystic_arcanum or {},
-            species=str(species or "Human").strip() or "Human",
-            race=str(species or "Human").strip() or "Human",
-            species_choices=dict(species_choices or {}),
-            background_name=str(background_name or "").strip(),
-            class_name=str(class_name or "").strip(),
-            ability_generation_method=str(ability_generation_method or "standard_array").strip().lower(),
-            skill_proficiencies={_canonical_skill_name(skill): 1 for skill in (skill_proficiencies or []) if _canonical_skill_name(skill)},
-            starter_option_id=str(starter_option_id or "").strip(),
-            starter_choice_ids={str(key): str(value) for key, value in (starter_choice_ids or {}).items()},
-            alignment=str(alignment or "Neutral").strip() or "Neutral",
+            bonus_spells=bonus_spells,
+            ability_increases=ability_increases,
+            expertise_skills=expertise_skills,
+            mystic_arcanum=mystic_arcanum,
+            gender=gender,
+            appearance=appearance,
+            personality=personality,
+            backstory=backstory,
+            species_choices=species_choices,
         )
-        if ability_scores:
-            draft.stats = Stats(**{
-                key: int(value)
-                for key, value in ability_scores.items()
-                if key in Stats.model_fields
-            })
-        draft.spells.cantrips = [str(item) for item in (cantrips or []) if str(item).strip()]
-        draft.spells.prepared = [str(item) for item in (prepared_spells or []) if str(item).strip()]
+        if validation_error is not None or draft is None:
+            return validation_error  # type: ignore[return-value]
 
-        try:
-            draft = self.rules_catalog.apply_builder_defaults(draft)
-        except ValueError as exc:
-            return self._error(str(exc))
-        errors = self.rules_catalog.validate_character(draft, for_creation=True)
-        if errors:
-            return self._error(
-                "Character validation failed: " + "; ".join(errors),
-                response={"ok": False, "error": "Character validation failed", "errors": errors},
-            )
-
-        self.rules_catalog.unpack_character_equipment_packs(draft)
         primary_before = state.get_primary_character_id()
         state.characters[draft.character_id] = draft
         if primary_before and not state.primary_character_id:

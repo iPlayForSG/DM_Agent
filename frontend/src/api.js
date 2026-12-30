@@ -74,8 +74,18 @@ function parseSseBlock(block) {
 function streamErrorMessage(data) {
   if (!data) return "流式回合请求失败。";
   if (data.code === "turn_not_committed") {
-    const reason = /连接|connection|httpConnectionFailed/i.test(String(data.detail || "")) ? "模型连接失败" : "本次尝试未能完成";
-    return `${reason}，所有待定变化均未提交，原剧情已保留。可以重新尝试。`;
+    const rawDetail = String(data.detail || "").trim();
+    const isConn = /连接|connection|httpConnectionFailed/i.test(rawDetail);
+    const reason = isConn ? "模型连接失败" : "本次尝试未能完成";
+    const cleanDetail = !isConn
+      ? rawDetail
+          .replace(/^回合失败，原剧情分支未改变。?$/, "")
+          .replace(/^连续工具调用失败，本回合已回滚[：:]\s*/, "规则工具结算冲突：")
+          .replace(/^本回合执行失败，已保留回合前状态[：:]\s*/, "")
+          .trim()
+      : "";
+    const detailSuffix = cleanDetail ? `（${cleanDetail}）` : "";
+    return `${reason}${detailSuffix}，所有待定变化均未提交，原剧情已保留。可以重新尝试。`;
   }
   const detail = typeof data === "string" ? data : data.detail || data.error || JSON.stringify(data);
   if (/connection error|connection reset|peer closed|timed?\s*out|network|dm agent request failed|model invocation failed/i.test(String(detail))) {
@@ -136,6 +146,23 @@ export async function updateCharacterPersona(identifier, payload) {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function toggleStandaloneCharacterEquip(identifier, payload) {
+  return request(`/characters/${encodeURIComponent(identifier)}/equip`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function toggleGameCharacterEquip(gameId, characterId, payload) {
+  return request(
+    `/games/${encodeURIComponent(gameId)}/characters/${encodeURIComponent(characterId)}/equip`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function deleteCharacter(identifier) {
@@ -268,6 +295,12 @@ export async function compactGameContext(gameId, { archiveChapter = false, expec
   return request(`/games/${encodeURIComponent(gameId)}/compact`, {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function resetGameTokenUsage(gameId) {
+  return request(`/games/${encodeURIComponent(gameId)}/token-usage/reset`, {
+    method: "POST",
   });
 }
 
